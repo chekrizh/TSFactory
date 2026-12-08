@@ -1,0 +1,32 @@
+# Task folder
+
+One task is one folder (for example `forecast/sales/`), its own git repository:
+AutoHelix commits every iteration there, so the user's repository stays clean.
+Nothing is deleted: every branch and iteration stays in its history.
+
+```
+forecast/sales/
+  raw/                the files as given, never changed
+  REQUEST.md          the request the preparation agent reads (answers from `tsf prep --redo -m` are added)
+  prep.py, PREP.md    data preparation and one line per decision with its source
+  data/               history.csv, future.csv, static.csv, task.json (the passport)
+  zero/<family>/      zero run: every model of the family with defaults
+  recipes/<family>.yaml   each family's current recipe
+  champion/           recipe.yaml, forecast.py, score.json
+  RESULT.md           the report
+  licenses.yaml       whether non-commercial model weights may run (`tsf train --allow-noncommercial`)
+  autohelix/          run configs (prep and one per family); .autohelix/ holds the runs
+  .tsf/               prep/train .json and .log: the background run, its exit code and output (not in git)
+  README.md           which files are the user's, and what kit/ is
+  kit/                the tool's own code and docs (forecast.py, validate.py, MENU.md, ...), copied in by `tsf init`; not edited
+```
+
+A folder is a task when it has `kit/zero_models.yaml` and `autohelix/`. Its state:
+
+| State | Sign on disk | Next |
+| --- | --- | --- |
+| new | `prep.py` still the stub | `tsf prep DIR` |
+| prepared | `data/task.json` | `tsf train DIR ...` |
+| training | `.tsf/train.json` without `exit` (`tsf status` says RUNNING or STOPPED) | wait; if STOPPED, `tsf train` again |
+| trained | `.tsf/train.json` with `exit` (`tsf status`: finished OK or FAILED, see the log) | `tsf report DIR` |
+| reported | `champion/score.json` | `tsf reproduce DIR`, `tsf forecast DIR ...` |

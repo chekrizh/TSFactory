@@ -1,0 +1,100 @@
+"""A Claude Code agent started from a chat that checks permissions is refused its tools unless it runs in Claude Code's
+sandbox: tsf gives every Claude Code agent the sandbox settings, and a run whose agent is refused anyway stops after
+that iteration and says so."""
+import json
+import sys
+import types
+
+from tsfactory import cli
+from test_background import env, tsf  # noqa: F401 (fixture)
+from test_report import make_task
+
+INIT_DEFAULT = {"type": "system", "subtype": "init", "permissionMode": "default"}
+INIT_SKIP = {"type": "system", "subtype": "init", "permissionMode": "bypassPermissions"}
+RESULT_DENIED = {"type": "result", "permission_denials": [{"tool_name": "Edit"}]}
+RESULT_OK = {"type": "result", "permission_denials": []}
+
+
+def claude_task(tmp_path):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    (t / "autohelix/statistical").mkdir()
+    (t / "autohelix/statistical/config.yaml").write_text("agent:\n  cli: claude-code\n")
+    return t
+
+
+def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
+    raw = tmp_path / "raw.csv"
+    raw.write_text("date,y\n2020-01-01,1\n")
+    for agent in ("claude-code", "opencode"):
+        t = tmp_path / agent
+        r = tsf("init", str(t), str(raw), "-m", "forecast y", "--agent", agent, env=env)
+        assert r.returncode == 0, r.stderr
+        cfgs = [c.read_text() for c in (t / "autohelix").glob("*/config.yaml")]
+        assert len(cfgs) > 1
+        named = ['extra_args: ["--settings", "{\\"sandbox\\": {\\"enabled\\": true' in c for c in cfgs]
+        assert all(named) if agent == "claude-code" else not any(named)
+        assert "{extra_args}" not in "".join(cfgs)
+
+
+def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    s = cli.sandbox_settings()
+    assert s["sandbox"]["enabled"] and s["sandbox"]["autoAllowBashIfSandboxed"]
+    assert s["sandbox"]["allowUnsandboxedCommands"] is False and s["sandbox"]["network"]["allowedDomains"] == ["*"]
+    assert str(tmp_path / "hf") in s["sandbox"]["filesystem"]["allowWrite"]
+    assert "~/.cache/tsfactory" in s["sandbox"]["filesystem"]["allowWrite"] or str(cli.env_dir().parent) in s["sandbox"]["filesystem"]["allowWrite"]
+    assert s["permissions"]["allow"] == ["Edit", "Write"]
+    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0"}
+
+
+def write_log(path, *events):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    return path
+
+
+def test_denied_reads_claude_code_logs(tmp_path):
+    assert cli.denied(write_log(tmp_path / "a.log", INIT_SKIP, RESULT_DENIED))
+    assert not cli.denied(write_log(tmp_path / "b.log", INIT_DEFAULT, RESULT_OK))  # sandboxed: default and fine
+    assert not cli.denied(write_log(tmp_path / "c.log", INIT_SKIP, RESULT_OK))
+    assert not cli.denied(tmp_path / "missing.log")
+    bash1 = {"type": "result", "permission_denials": [{"tool_name": "Bash"}]}  # one refused command: retried, not flagged
+    assert not cli.denied(write_log(tmp_path / "d.log", INIT_DEFAULT, bash1))
+    assert cli.denied(write_log(tmp_path / "e.log", INIT_DEFAULT, {"type": "result", "permission_denials": [{"tool_name": "Bash"}] * 3}))
+
+
+def test_report_and_status_say_the_agent_was_refused(tmp_path):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {"statistical": []}, {"seasonal_naive": 1.68})
+    write_log(t / ".autohelix/runs/r0-statistical/iterations/001/agent.log", INIT_DEFAULT, RESULT_DENIED)
+    cli.report(t)
+    md = (t / "RESULT.md").read_text()
+    assert "WARNING" in md and "1 where the agent was denied permissions" in md
+
+
+FAKE_AUTOHELIX = """import json, pathlib, sys, time
+runs = pathlib.Path(".autohelix/runs")
+if sys.argv[1] == "stop":
+    (runs / sys.argv[2] / "stopped").write_text(" ".join(sys.argv[2:]))
+    sys.exit(0)
+log = runs / "r1" / "iterations/001/agent.log"
+log.parent.mkdir(parents=True)
+log.write_text(json.dumps({"type": "result", "permission_denials": [{"tool_name": "Edit"}]}) + "\\n")
+for _ in range(100):  # the run goes on until it is asked to stop
+    if (runs / "r1" / "stopped").exists():
+        sys.exit(0)
+    time.sleep(0.05)
+sys.exit(3)
+"""
+
+
+def test_run_is_stopped_after_the_refused_iteration(tmp_path, monkeypatch):
+    e = tmp_path / "env"
+    (e / "bin").mkdir(parents=True)
+    (e / "bin/autohelix").write_text(f"#!{sys.executable}\n" + FAKE_AUTOHELIX)
+    (e / "bin/autohelix").chmod(0o755)
+    t = tmp_path / "t"
+    t.mkdir()
+    monkeypatch.setattr(cli, "WATCH", 0.05)
+    a = types.SimpleNamespace(iterations="10", command="train", time=None, cost=None)
+    assert cli.autohelix_run(t, e, "statistical", a) == 1  # stopped: counts as failed
+    assert "agent was denied permissions" in (t / ".autohelix/runs/r1/stopped").read_text()

@@ -1,0 +1,3 @@
+autohelix==0.2.0
+AutoHelix 0.2.0 from PyPI (https://github.com/awslabs/AutoHelix, tag v0.2.0 @ 3c52cee), no fork.
+The first line is the pip spec installed into the shared environment; AUTOHELIX_SPEC overrides it (another version or a local path).

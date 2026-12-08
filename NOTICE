@@ -1,0 +1,8 @@
+TSFactory
+Copyright 2026 the TSFactory authors
+
+TSFactory downloads pretrained forecasting models at runtime; each comes under its own licence, listed in
+THIRD_PARTY_MODELS.md. None of their weights is distributed with TSFactory.
+
+Parts of the skill installer (src/tsfactory/skill.py) follow AutoHelix (https://github.com/awslabs/AutoHelix),
+Copyright Amazon.com, Inc. or its affiliates, licensed under the Apache License 2.0.

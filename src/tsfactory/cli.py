@@ -1,0 +1,808 @@
+"""tsf: TSFactory. One forecasting task = one folder, its own git repository:
+
+  tsf init DIR RAW... -m "what to forecast"   the task folder: raw files, the request, the kit
+  tsf prep DIR        an agent writes prep.py (AutoHelix run `prep`), then prep.py builds data/ and the passport is checked
+  tsf prep DIR --redo -m "answers"   the prep agent again, after the person answered PREP.md's questions
+  tsf train DIR       zero run (every model of each family with defaults), then one AutoHelix run per family branch
+  tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
+  tsf status DIR      where the task is: prep, zero run, branches and their scores
+  tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score)
+
+A task folder: what the user reads and owns at its top level (REQUEST.md, PREP.md, RESULT.md, raw/, prep.py, data/,
+recipes/, champion/), the tool's own files in kit/ (see the task's README.md).
+  tsf reproduce DIR   the champion's validation again: the same score
+  tsf forecast DIR NEW_RAW OUT   the champion's forecast on fresh raw files (named as in raw/)
+  tsf setup           build the shared environment now (otherwise the first prep or train does)
+  tsf skill install --agent claude-code --scope user   the skill, so any agent session can drive tsf
+  tsf                 (in a terminal) the task folders here, then an agent session with the skill
+
+The heavy environment (Darts, torch, AutoHelix; the exact versions of recipe/requirements.lock) is built once and
+shared by all tasks; model weights go to the usual Hugging Face cache. The agent is the user's own CLI
+(claude, codex or opencode) with its own login.
+
+prep, train and batch take minutes to hours, so they run in the background and return at once: their output goes to
+DIR/.tsf/<command>.log and `tsf status DIR` says whether they are still running. A caller with a time limit (an agent's
+shell tool, an ssh session) cannot kill them halfway. --foreground keeps one attached to the terminal.
+
+A Claude Code agent runs inside Claude Code's sandbox (see sandbox_settings), so it works when tsf is started from a chat that
+checks permissions; a run whose agent is refused anyway stops after that iteration and says so."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+
+from tsfactory import entry, skill
+
+PKG = Path(__file__).resolve().parent
+RECIPE, PREP = PKG / "recipe", PKG / "prep"
+FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # foundation, trees, neural, statistical
+RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
+                "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
+                "forecast_new.py")
+PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
+KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
+TASK_README = """# Forecasting task (TSFactory)
+
+Yours to read: REQUEST.md (what was asked), PREP.md (data decisions and open questions), RESULT.md (the result),
+champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as given), prep.py (turns raw/ into data/),
+data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
+family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/).
+licenses.yaml: whether non-commercial model weights may run.
+
+kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
+is not edited. `tsf status .` says where the task is.
+"""
+STUB = entry.STUB  # in the prep.py stub
+LICENSES = """# Pretrained models whose weights are not under a permissive licence (`license` in zero_models.yaml) run only
+# when this is true: a forecast made with them may not be usable commercially. `tsf train --allow-noncommercial` sets it.
+allow_noncommercial: {}
+"""
+PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as recipe/forecast.py
+GIT = ["git", "-c", "user.name=tsf", "-c", "user.email=tsf@localhost"]
+
+
+class Failed(Exception):
+    """A step that failed: main() prints the message, not a traceback."""
+
+
+def sh(*cmd, **kw):
+    try:
+        return subprocess.run([str(c) for c in cmd], check=True, **kw)
+    except subprocess.CalledProcessError as e:
+        raise Failed(f"`{' '.join(str(c) for c in cmd)}` failed (exit {e.returncode}); its output is above") from None
+    except FileNotFoundError as e:
+        raise Failed(f"{e.filename} not found: is it installed and on PATH?") from None
+
+
+# ---- the shared environment
+
+
+def lock() -> Path:
+    return RECIPE / ("requirements.lock" if sys.platform == "darwin" else "requirements-linux.lock")
+
+
+def autohelix_spec() -> str:
+    """First line of AUTOHELIX_VERSION (a pip spec); AUTOHELIX_SPEC overrides it (another version, a local path)."""
+    return os.environ.get("AUTOHELIX_SPEC") or (PKG / "AUTOHELIX_VERSION").read_text().split()[0]
+
+
+def env_dir() -> Path:
+    """One environment per lock + AutoHelix version: an upgrade that changes them builds a new one, tasks keep theirs."""
+    key = hashlib.sha256(lock().read_bytes() + autohelix_spec().encode()).hexdigest()[:12]
+    root = os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsfactory"
+    return Path(root) / f"env-{key}"
+
+
+def relink_libomp(env: Path):
+    """lightgbm/xgboost load Homebrew's libomp, torch its own: two OpenMP runtimes segfault. Point both at torch's."""
+    if sys.platform != "darwin":
+        return
+    sp = next((env / "lib").glob("python3*/site-packages"))
+    for lib in [sp / "lightgbm/lib/lib_lightgbm.dylib", *sp.glob("xgboost/lib/libxgboost*.dylib")]:
+        rel = os.path.relpath(sp / "torch/lib/libomp.dylib", lib.parent)
+        sh("install_name_tool", "-change", "@rpath/libomp.dylib", f"@loader_path/{rel}", lib)
+        sh("codesign", "-f", "-s", "-", lib)
+
+
+def ensure_env() -> Path:
+    env = env_dir()
+    if (env / ".ready").exists():
+        return env
+    env.parent.mkdir(parents=True, exist_ok=True)
+    with open(env.parent / f"{env.name}.lock", "w") as lk:  # two tsf commands at once: the second waits, then reuses
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if not (env / ".ready").exists():
+            build_env(env)
+    return env
+
+
+def build_env(env: Path):
+    if not any(shutil.which(c) for c in ("c++", "g++", "clang++")):  # torch compiles some models' code at run time
+        print("warning: no C/C++ compiler found (Mac: xcode-select --install; Linux: build-essential): models that "
+              "compile at run time, such as TiRex-2, will fail", flush=True)
+    from uv import find_uv_bin
+
+    print(f"Building the shared environment once: {env}\n(from about 5 minutes on a Mac to 45 on Linux, 2 to 7 GB: the "
+          "Linux lock brings PyTorch's CUDA libraries even without a GPU; most of it is download)", flush=True)
+    shutil.rmtree(env, ignore_errors=True)
+    uv = find_uv_bin()
+    sh(uv, "venv", "-q", "--python", "3.12", env)
+    sh(uv, "pip", "install", "--python", env / "bin/python", "-r", lock(), autohelix_spec())  # no -q: a long silent
+    # download looks like a hang
+    relink_libomp(env)
+    (env / ".ready").write_text(autohelix_spec() + "\n")
+
+
+def in_env(env: Path) -> dict:
+    """os.environ with the shared environment first on PATH: `python` in gates, observe commands and the agent's shell."""
+    return {**os.environ, "VIRTUAL_ENV": str(env), "PATH": f"{env / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+
+# ---- long commands in the background
+
+
+LONG = ("prep", "train", "batch")
+
+
+def write_json(path: Path, obj: dict):
+    """Whole or not at all: `tsf status` may read the job file while the run writes it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=2))
+    os.replace(tmp, path)
+
+
+def job_file(where: Path, command: str) -> Path:
+    return where / ".tsf" / f"{command}.json"
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def job_state(where: Path, command: str):
+    """None (never started here), or the job's record with state running / finished / stopped (the process is gone
+    without recording an exit: killed, or the machine restarted)."""
+    f = job_file(where, command)
+    if not f.exists():
+        return None
+    j = json.loads(f.read_text())
+    if "exit" in j:
+        j["state"] = "finished"
+    else:  # no pid yet: it is just starting
+        j["state"] = "running" if j.get("pid") is None or alive(j["pid"]) else "stopped"
+    return j
+
+
+def start_background(a, where: Path):
+    """Start this same command again with --foreground, detached from the caller (own session, output to a log), and
+    return at once. Training outlives the 10-minute limit of an agent's shell tool, which would otherwise kill it."""
+    j = job_state(where, a.command)
+    if j and j["state"] == "running":
+        raise Failed(f"`tsf {a.command}` is already running here (pid {j.get('pid')}, since {j['started']}); "
+                     f"follow it with `tsf status {a.dir}`, its log is {j['log']}")
+    if a.command == "batch":
+        if not where.is_dir():
+            raise Failed(f"{where} is not a folder")
+        if not any((t / "data/task.json").exists() for t in entry.find_tasks(where)):
+            raise Failed(f"no prepared task under {where}: run `tsf prep` on each task first")
+    else:
+        t = task(a.dir)  # not a task folder: say so now, not in a log
+        if a.command == "train" and not (prep_written(t) and (t / "data/task.json").exists()):
+            raise Failed(f"{t}: data/ is not built yet: run `tsf prep {a.dir}` first")  # a check of 0 s, not a job
+    (where / ".tsf").mkdir(exist_ok=True)
+    log, jf = where / ".tsf" / f"{a.command}.log", job_file(where, a.command)
+    write_json(jf, {"command": " ".join(["tsf", *sys.argv[1:]]), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "log": str(log)})  # before the start: the run adds its exit to this file
+    cmd = [sys.executable, "-m", "tsfactory.cli", *sys.argv[1:], "--foreground"]
+    with open(log, "w") as out:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=os.getcwd(),
+                             start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1", "TSF_JOB": str(jf)})
+    write_json(jf, {**json.loads(jf.read_text()), "pid": p.pid})
+    print(f"`tsf {a.command}` runs in the background (pid {p.pid}); it takes minutes to hours.\n"
+          f"log: {log}\nfollow: tsf status {a.dir}")
+
+
+def job_line(where: Path, command: str):
+    j = job_state(where, command)
+    if not j:
+        return None
+    if j["state"] == "running":
+        tail = [x for x in Path(j["log"]).read_text(errors="replace").splitlines() if x.strip()][-1:] \
+            if Path(j["log"]).exists() else []
+        return f"{command}: RUNNING since {j['started']} (pid {j.get('pid')})" + (f"; last log line: {tail[0]}" if tail
+                                                                              else "")
+    if j["state"] == "stopped":
+        return f"{command}: STOPPED before it finished (started {j['started']}): killed or the machine restarted; " \
+               f"see {j['log']}, then run it again (finished steps are kept)"
+    return f"{command}: finished {j['finished']}, " + ("OK" if j["exit"] == 0 else f"FAILED (exit {j['exit']}); see "
+                                                        f"{j['log']}")
+
+
+# ---- the task folder
+
+
+def task(path) -> Path:
+    t = Path(path).resolve()
+    if not entry.is_task(t):
+        sys.exit(f"{t} is not a task folder (make one with `tsf init`)")
+    return t
+
+
+def commit(t: Path, msg: str, *paths):
+    sh(*GIT, "-C", t, "add", "-A", *paths)
+    if subprocess.run(GIT + ["-C", str(t), "diff", "--cached", "--quiet"], check=False).returncode:
+        sh(*GIT, "-C", t, "commit", "-qm", msg)
+
+
+def render(tmpl: Path, **values) -> str:
+    s = tmpl.read_text()
+    for k, v in values.items():
+        s = s.replace("{" + k + "}", v)
+    return s.replace("  model: \n", "")  # no model: the agent CLI's default
+
+
+def prep_written(t: Path) -> bool:
+    return STUB not in (t / "prep.py").read_text()
+
+
+def autohelix_run(t: Path, env: Path, config: str, a) -> int:
+    """One AutoHelix run of autohelix/CONFIG; it lands its accepted code on the checked-out branch (--land auto).
+    Watched: once an iteration's agent is refused its tools, the run is asked to stop after that iteration (the rest
+    would be refused too and cost money for nothing); it then counts as failed."""
+    cmd = [env / "bin/autohelix", "run", config, "-n", a.iterations, "--why", f"tsf {a.command}"]
+    cmd += ["--time", a.time] if a.time else []
+    cmd += ["--cost", a.cost] if a.cost else []
+    runs = t / ".autohelix/runs"
+    before = set(runs.glob("*"))
+    p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env))
+    stopped = False
+    while p.poll() is None:
+        time.sleep(WATCH)
+        rd = next(iter(set(runs.glob("*")) - before), None)
+        if not stopped and rd and any(denied(x) for x in rd.glob("iterations/*/agent.log")):
+            print(f"{config}: the {DENIED}; stopping the run after this iteration", flush=True)
+            subprocess.run([str(env / "bin/autohelix"), "stop", rd.name, "--why", DENIED], cwd=t, env=in_env(env),
+                           check=False)
+            stopped = True
+    return p.returncode or int(stopped)
+
+
+# ---- the agent's permissions
+
+
+DENIED = "agent was denied permissions"
+WATCH = 10  # seconds between looks at a running AutoHelix run's agent logs
+def denied(log: Path) -> bool:
+    """The agent's log (Claude Code's stream-json) shows it could not work: its result's permission_denials hold a refused
+    file edit, or 3 or more refusals. One refused command is normal in the sandbox (the agent retries it in another
+    form and goes on), so it is not flagged. Its permission mode says nothing: a sandboxed agent started from a chat
+    reports `default` and works. Other CLIs' logs have none: never flagged."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    for x in lines:
+        if '"permission' not in x:
+            continue
+        try:
+            e = json.loads(x)
+        except ValueError:
+            continue
+        d = e.get("permission_denials") or []
+        if len(d) >= 3 or any(x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") for x in d if isinstance(x, dict)):
+            return True
+    return False
+
+
+def sandbox_settings() -> dict:
+    """The settings every Claude Code agent of the task starts with (AutoHelix merges its own hooks into them). Why:
+    AutoHelix starts the agent with --dangerously-skip-permissions, but a `claude` started from a Claude Code chat that
+    checks permissions does not get that skip, and every edit and command would be refused. In the sandbox its shell
+    commands run without asking but can write only to its working copy, the temp folder and the caches below (the
+    shared environment, model weights, uv, AutoHelix's copies); the network stays open (external data); its file
+    tools are allowed by name; worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
+    agents in copies of the task (its report step), where a task-relative file would be missing."""
+    home = str(Path.home())
+    def short(p):  # ~ keeps the configs the same on every machine in the usual case
+        return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    write = {str(cache), str(env_dir().parent)}
+    write |= {os.environ[v] for v in ("HF_HOME", "UV_CACHE_DIR", "AUTOHELIX_COPIES_ROOT") if os.environ.get(v)}
+    return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+                        "network": {"allowedDomains": ["*"]}, "filesystem": {"allowWrite": sorted(map(short, write))}},
+            "permissions": {"allow": ["Edit", "Write"]},
+            # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
+            # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
+            # outside the sandbox with the recipe's n_jobs.
+            "env": {"JOBLIB_MULTIPROCESSING": "0"}}
+
+
+def sandbox_tools() -> str:
+    """Linux: Claude Code's sandbox needs bubblewrap and socat (macOS has its own). A warning, or ''."""
+    missing = [c for c in ("bwrap", "socat") if sys.platform.startswith("linux") and not shutil.which(c)]
+    return (f"warning: {' and '.join(missing)} not found: Claude Code's sandbox, which the agents run in, needs them "
+            "(Debian/Ubuntu: sudo apt-get install bubblewrap socat; Fedora: sudo dnf install bubblewrap socat)"
+            if missing else "")
+
+
+def cmd_init(a):
+    t = Path(a.dir).resolve()
+    if t.exists() and any(t.iterdir()):
+        sys.exit(f"{t} exists and is not empty")
+    if missing := [p for p in a.raw if not Path(p).exists()]:
+        sys.exit(f"not found: {', '.join(missing)}")
+    try:
+        make_task(t, a)
+    except BaseException:  # a half-made folder would block the next `tsf init` of the same name
+        shutil.rmtree(t, ignore_errors=True)
+        raise
+    print(f"{t}\nnext: tsf prep {a.dir}")
+
+
+def make_task(t: Path, a):
+    request = Path(a.request_file).read_text() if a.request_file else a.request
+    raw = t / "raw"
+    raw.mkdir(parents=True)
+    for p in map(Path, a.raw):  # a folder's contents, or single files, go into raw/
+        if p.is_dir():
+            shutil.copytree(p, raw, dirs_exist_ok=True)
+        else:
+            shutil.copy2(p, raw / p.name)
+    (t / "REQUEST.md").write_text(request.strip() + "\n")
+    (t / KIT).mkdir()
+    for f in RECIPE_FILES:
+        shutil.copy(RECIPE / f, t / KIT / f)
+    for f in PREP_FILES:
+        shutil.copy(PREP / f, t / KIT / f)
+    shutil.copy(PREP / "prep.py", t / "prep.py")  # the task's own code (the agent writes it): top level, with its data
+    (t / "README.md").write_text(TASK_README)
+    (t / "PREP.md").write_text("# Data preparation decisions\n")
+    (t / "licenses.yaml").write_text(LICENSES.format("false"))
+    shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
+    claude = a.agent == "claude-code"
+    extra = f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings())])}\n" if claude else ""
+    (t / "autohelix/prep").mkdir(parents=True)
+    (t / "autohelix/prep/config.yaml").write_text(render(
+        PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
+        model=a.prep_model or a.model or ("claude-opus-5-5" if claude else "")))  # prep errors are about meaning, silent
+    for family in FAMILIES:
+        (t / "autohelix" / family).mkdir()
+        (t / "autohelix" / family / "config.yaml").write_text(render(
+            RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
+            pipeline_timeout=a.pipeline_timeout, model=a.model or ("claude-sonnet-5-5" if claude else "")))
+    sh(*GIT, "-C", t, "init", "-q", "-b", "main")
+    commit(t, f"Task: raw files, request, TSFactory kit (AutoHelix {autohelix_spec()})")
+
+
+def cmd_prep(a):
+    t, env = task(a.dir), ensure_env()
+    if a.request and not a.redo:
+        sys.exit("-m goes with --redo: the answers are for a new prep run")
+    if a.redo:  # the agent writes prep.py again; the earlier one stays in git history, PREP.md keeps its questions
+        if a.request:
+            with open(t / "REQUEST.md", "a") as f:
+                f.write(f"\n## Answers to the prep questions\n\n{a.request.strip()}\n")
+        shutil.copy(PREP / "prep.py", t / "prep.py")
+        commit(t, "Prep redo: prep.py back to the stub" + (", answers in REQUEST.md" if a.request else ""))
+    if not prep_written(t):
+        autohelix_run(t, env, "prep", a)
+        if not prep_written(t):
+            sys.exit("prep.py is still the stub: the prep run did not land it (see `tsf status`, `autohelix view`)")
+    with tempfile.TemporaryDirectory() as tmp:  # prep.py into a fresh folder, checked, then it becomes data/
+        sh("python", "prep.py", Path(tmp) / "task", cwd=t, env=in_env(env))
+        sh("python", f"{KIT}/check_passport.py", Path(tmp) / "task", cwd=t, env=in_env(env))
+        shutil.rmtree(t / "data", ignore_errors=True)
+        shutil.copytree(Path(tmp) / "task", t / "data")
+    commit(t, "Prepared data: prep.py -> data/ (passport OK)", "data", "prep.py", "PREP.md")  # a prep.py written by
+    # hand (no agent) is committed too: AutoHelix runs refuse uncommitted changes
+    print(f"data/ ready ({t / 'data'})\nnext: tsf train {a.dir}")
+
+
+def noncommercial(t: Path) -> list:
+    """(name, licence) of the zero-run models whose weights are not under a permissive licence."""
+    zm = yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
+    return [(n, e["license"]) for fam in zm.values() for n, e in fam.items()
+            if e.get("license") and e["license"] not in PERMISSIVE]
+
+
+def cmd_train(a):
+    t = task(a.dir)
+    failed = train(t, ensure_env(), a)
+    if a.zero_only:
+        print(f"zero run done\nnext: tsf train {a.dir} (the branches), or copy the folder first to compare agent models")
+        sys.exit(0)
+    print(f"branches done{'; failed: ' + ', '.join(failed) if failed else ''}\nnext: tsf report {a.dir}")
+    sys.exit(1 if failed else 0)
+
+
+def train(t: Path, env: Path, a) -> list:
+    """Zero run of each family not run yet, then one AutoHelix run per family; returns the families whose run failed."""
+    if not (t / "data/task.json").exists():
+        raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
+    if a.allow_noncommercial:
+        (t / "licenses.yaml").write_text(LICENSES.format("true"))
+        commit(t, "Licences: non-commercial model weights allowed", "licenses.yaml")
+    lic = t / "licenses.yaml"
+    allowed = lic.exists() and (yaml.safe_load(lic.read_text()) or {}).get("allow_noncommercial")
+    if nc := noncommercial(t):
+        print(("Allowed" if allowed else "Not run (--allow-noncommercial runs them)") + ": "
+              + ", ".join(f"{n} ({l})" for n, l in nc), flush=True)
+    fams = a.family or FAMILIES
+    unscored = []
+    for f in fams:  # the zero run: no agent, deterministic; once per family (it would overwrite a landed recipe)
+        if zero_best(t, f):
+            continue  # a zero run that scored no model is not done: it runs again
+        sh("python", f"{KIT}/zero_run.py", f, cwd=t, env=in_env(env))
+        commit(t, f"Zero run: {f}", "zero", "recipes")
+        if not zero_best(t, f):  # a branch would start from an unscored recipe and its gate has nothing to compare
+            print(f"{f}: no model of the zero run was scored (see zero/{f}/RESULTS.md); no branch for it", flush=True)
+            unscored.append(f)
+    if getattr(a, "zero_only", False):
+        return unscored
+    failed = unscored + [f for f in fams if f not in unscored and autohelix_run(t, env, f, a)]
+    runs = branch_runs(t)
+    for f in fams:  # a run whose every iteration lost its agent (not signed in, no quota) did nothing: say so
+        last = (runs.get(f) or [None])[-1]
+        if f not in failed and last and last["iterations"] and last["failed"] == last["iterations"]:
+            print(f"{f}: every iteration's agent failed (signed in? quota?); see `autohelix view {last['id']}`")
+            failed.append(f)
+        if last and last["denied"]:
+            print(f"{f}: the {DENIED} (see `tsf status`); nothing it did counts", flush=True)
+    return failed
+
+
+def zero_best(t: Path, family: str):
+    """The best model of the family's zero run, or None (not run yet, or no model scored)."""
+    try:
+        return json.loads((t / "zero" / family / "results.json").read_text()).get("best")
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_batch(a):
+    """Every task under ROOT that has data/ and no report yet: train, then report; one at a time (memory), a failed
+    task does not stop the others. Tasks still at prep are listed, not prepared: prep needs the person's answers."""
+    root = Path(a.dir).resolve()
+    tasks = entry.find_tasks(root)
+    if not tasks:
+        sys.exit(f"no task folders under {root} (make them with `tsf init` and `tsf prep`)")
+    env, rows = ensure_env(), []
+    for t in tasks:
+        name = str(t.relative_to(root)) if t != root else t.name
+        if (t / "champion/score.json").exists():
+            rows.append((name, "skipped: already reported (tsf train + tsf report it by hand to go on)"))
+            continue
+        if not (t / "data/task.json").exists():
+            rows.append((name, "skipped: not prepared (tsf prep)"))
+            continue
+        print(f"\n=== {name}", flush=True)
+        try:
+            failed = train(t, env, a)
+            report(t)
+            s = json.loads((t / "champion/score.json").read_text())
+            rows.append((name, f"{s['metric']} {s['valid_score']} ({s['family']})"
+                         + (f"; failed branches: {', '.join(failed)}" if failed else "")))
+        except (Failed, SystemExit) as e:
+            rows.append((name, f"FAILED: {e}"))
+    print("\n| task | result |\n|---|---|\n" + "\n".join(f"| {n} | {r} |" for n, r in rows))
+    sys.exit(1 if any(r.startswith("FAILED") for _, r in rows) else 0)
+
+
+# ---- reading the results
+
+
+def branch_runs(t: Path) -> dict:
+    """config name -> its runs (oldest first). Per run: iterations and accepted (the baseline not counted), score =
+    valid_score of the last accepted iteration (the baseline's when none was accepted), tip = that iteration's number,
+    noise = its noise-check verdict (validate.py), failed = iterations whose agent failed (no change was tried)."""
+    out = {}
+    for rd in sorted((t / ".autohelix/runs").glob("*/run.json")):
+        run, d = json.loads(rd.read_text()), rd.parent
+        hist = [json.loads(x) for x in (d / "history.jsonl").read_text().splitlines() if x.strip()] \
+            if (d / "history.jsonl").exists() else []
+        acc = [h for h in hist if h.get("accepted") and (h.get("metrics") or {}).get("valid_score") is not None]
+        tip = acc[-1] if acc else None
+        noise, vr = None, None
+        if tip and tip.get("iteration"):
+            vr = d / "iterations" / f"{tip['iteration']:03d}" / "observe/pipeline/output/valid_results.json"
+            try:
+                noise = (json.loads(vr.read_text()).get("noise_check") or {}).get("verdict")
+            except (OSError, ValueError):
+                pass
+        out.setdefault(Path(run["config_path"]).parent.name, []).append(
+            {"id": run["id"], "iterations": max(0, len(hist) - 1),
+             "accepted": sum(1 for h in hist if h.get("accepted") and h.get("iteration")),
+             "failed": sum(1 for h in hist if h.get("agent_error") or "agent failed" in (h.get("reason") or "")),
+             "denied": sum(map(denied, d.glob("iterations/*/agent.log"))),
+             "score": tip["metrics"]["valid_score"] if tip else None, "tip": tip.get("iteration") if tip else None,
+             "noise": noise, "results": vr, "created_at": run["created_at"]})
+    return {k: sorted(v, key=lambda r: r["created_at"]) for k, v in out.items()}
+
+
+def families(t: Path) -> list:
+    """Per family: the zero run's best, the branch runs, and the family's result: the branch's recipe when the branch
+    improved on the zero run, else the zero run's best model (the branch then ran idle). The metric gate keeps a branch
+    from getting worse than its start; older runs without it are covered by taking the better of the two here."""
+    runs, rows = branch_runs(t), []
+    for f in FAMILIES:
+        zp = t / "zero" / f / "results.json"
+        z = json.loads(zp.read_text()) if zp.exists() else None
+        zmodel = (z or {}).get("best")
+        zbest = next((m["score"] for m in (z or {}).get("models", []) if m["model"] == zmodel), None)
+        rs = runs.get(f, [])
+        last = rs[-1] if rs else None
+        bscore = last["score"] if last else None
+        row = {"family": f, "zero": z, "zero_model": zmodel, "zero_best": zbest, "runs": rs, "branch_score": bscore,
+               "iterations": sum(x["iterations"] for x in rs), "accepted": sum(x["accepted"] for x in rs),
+               "failed": sum(x["failed"] for x in rs), "denied": sum(x["denied"] for x in rs)}
+        if bscore is not None and last["tip"] and (zbest is None or bscore < zbest):
+            row.update(score=bscore, source="branch", recipe=t / "recipes" / f"{f}.yaml",
+                       where=f"branch run {last['id']}, iteration {last['tip']}",
+                       noise=last["noise"], results=last["results"])
+        elif zbest is not None:
+            row.update(score=zbest, source="zero", recipe=t / "zero" / f / "recipes" / f"{zmodel}.yaml",
+                       where=f"zero run, model {zmodel}", noise=None, results=t / "zero" / f / "runs" / f"{zmodel}.json")
+        else:
+            row.update(score=None, source=None, recipe=None, where="", noise=None, results=None)
+        rows.append(row)
+    return rows
+
+
+def branch_note(r: dict) -> str:
+    """One line on what the family's branch did, so an idle branch is never mistaken for a working one."""
+    if not r["runs"]:
+        return "no branch run"
+    n, k, fl = r["iterations"], r["accepted"], r["failed"]
+    s = f"{n} iterations, {k} accepted" + (f", {fl} with a failed agent (no change tried)" if fl else "")
+    if r["denied"]:
+        s += f"; {r['denied']} where the {DENIED} (its edits were refused)"
+    if r["source"] == "branch":
+        gain = (f", {1 - r['score'] / r['zero_best']:.1%} better than the zero run" if r["zero_best"] else "")
+        within = r["noise"] and r["noise"].startswith("within noise")
+        return s + gain + ("; the last accepted step is within noise: it may be chance on these windows" if within else "")
+    return s + "; idle: no iteration improved on the zero run"
+
+
+def cmd_status(a):
+    where = Path(a.dir).resolve()
+    jobs = [x for x in (job_line(where, c) for c in LONG) if x]
+    if jobs and not entry.is_task(where):  # a folder of tasks: `tsf batch` runs here
+        print("\n".join(jobs))
+        return
+    t = task(a.dir)
+    if jobs:
+        print("\n".join(jobs))
+    data = "ready" if (t / "data/task.json").exists() else "not built"
+    print(f"{t}\nprep.py: {'written' if prep_written(t) else 'stub'}; data/: {data}")
+    for p in branch_runs(t).get("prep", []):
+        print(f"  prep run {p['id']}: {p['iterations']} iterations")
+    for r in families(t):
+        z = f"zero best {r['zero']['best']} {r['zero_best']}" if r["zero"] else "zero run not done"
+        print(f"  {r['family']}: {z}; branch: {branch_note(r)}" + (f"; now {r['score']} from the {r['where']}"
+                                                                     if r["score"] is not None else ""))
+    print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
+
+
+def cmd_report(a):
+    print(report(task(a.dir)))
+
+
+def classes(v) -> set:
+    """Every model class named in a recipe (ensembles name several)."""
+    if isinstance(v, dict):
+        return ({v["class"]} if isinstance(v.get("class"), str) else set()).union(*map(classes, v.values()))
+    return set().union(*map(classes, v)) if isinstance(v, list) else set()
+
+
+def report(t: Path) -> str:
+    """RESULT.md and champion/. The champion is the family result with the lowest score; it is accepted only if it
+    beats the best simple baseline (otherwise a plain baseline forecasts better, and the report says so and fails)."""
+    rows = families(t)
+    scored = [r for r in rows if r["score"] is not None]
+    if not scored:
+        raise Failed(f"{t}: nothing scored yet: run `tsf train`")
+    best = min(scored, key=lambda r: r["score"])
+    z = next((r["zero"] for r in scored if r["zero"]), {})
+    metric = z.get("metric", "MASE")
+    bases = {k: v for k, v in (z.get("simple_baselines") or {}).items() if k != "metric" and v is not None}
+    base_name = min(bases, key=bases.get) if bases else None
+    beats = base_name is None or best["score"] < bases[base_name]
+    ch = t / "champion"
+    shutil.rmtree(ch, ignore_errors=True)
+    ch.mkdir()
+    shutil.copy(best["recipe"], ch / "recipe.yaml")
+    for f in ("forecast.py", "metrics.py"):  # with recipe.yaml: run from the task folder as
+        shutil.copy(t / KIT / f, ch / f)  # RECIPE=champion/recipe.yaml python champion/forecast.py WINDOW_DIR
+    (ch / "score.json").write_text(json.dumps({
+        "family": best["family"], "metric": metric, "valid_score": best["score"], "source": best["source"],
+        "from": best["where"], "best_simple_baseline": {base_name: bases[base_name]} if base_name else None,
+        "beats_best_simple_baseline": beats}, indent=2) + "\n")
+    md = [f"# Result: {json.loads((t / 'data/task.json').read_text()).get('task_name', t.name)}", ""]
+    if any(r["denied"] for r in rows):
+        md += [f"WARNING: in some branch runs the {DENIED}, so they could not try anything (see the table and "
+               ".tsf/train.log); on Linux check that bubblewrap and socat are installed, then train again.", ""]
+    if not beats:
+        md += [f"NOT ACCEPTED: no model beats the best simple baseline, {base_name} {bases[base_name]} {metric}; the "
+               f"best model scores {best['score']}. Forecast with {base_name} or rework the task (data, covariates, "
+               "passport) before training again.", ""]
+    md += [(f"Champion: {best['family']} family, {metric} {best['score']} on the validation windows (lower is "
+            f"better), from the {best['where']}. Recipe: champion/recipe.yaml; `tsf reproduce` reruns it."), ""]
+    try:  # shown, never gated: a score can improve while the forecast drifts low (MAPE rewards that) or high
+        bias = json.loads(Path(best["results"]).read_text()).get("bias")
+    except (OSError, TypeError, ValueError):
+        bias = None
+    if bias is not None:
+        md += [f"Bias of the champion on the validation windows: {bias:+.1%} (forecast minus actual, of the actual "
+               f"level; {'it forecasts low' if bias < -0.02 else 'it forecasts high' if bias > 0.02 else 'about even'}).",
+               ""]
+    if base_name:
+        md += [f"Best simple baseline: {base_name} {bases[base_name]}"
+               + (f"; the champion is {1 - best['score'] / bases[base_name]:.1%} better." if beats and bases[base_name]
+                  else "."),
+               "Simple baselines: " + ", ".join(f"{k} {v}" for k, v in bases.items()), ""]
+    zm = yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
+    lic = {e["model"]["class"]: e["license"] for fam in zm.values() for e in fam.values() if e.get("license")}
+    used = sorted(classes(yaml.safe_load((ch / "recipe.yaml").read_text())) & set(lic))
+    if used:
+        md += ["Pretrained weights in the champion: " + ", ".join(f"{c} ({lic[c]})" for c in used)
+               + ("; NOT a permissive licence: check before commercial use" if any(lic[c] not in PERMISSIVE
+                                                                                  for c in used) else ""), ""]
+    md += [f"| family | zero run best | {metric} | branch {metric} | result from | branch |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        md.append(f"| {r['family']} | {r['zero_model'] or ''} | {r['zero_best'] or ''} | "
+                  f"{r['branch_score'] if r['branch_score'] is not None else ''} | {r['source'] or ''} | "
+                  f"{branch_note(r)} |")
+    (t / "RESULT.md").write_text("\n".join(md) + "\n")
+    commit(t, f"Report: champion {best['family']} {best['score']} ({best['source']})", "RESULT.md", "champion")
+    out = (t / "RESULT.md").read_text()
+    if not beats:
+        print(out)
+        raise Failed(f"no model beats the best simple baseline ({base_name}); see {t / 'RESULT.md'}")
+    return out
+
+
+def champion(t: Path, d: str) -> dict:
+    """The champion's score.json, or a plain next step."""
+    if not prep_written(t):
+        raise Failed(f"{t}: prep.py is still the stub: run `tsf prep {d}` first")
+    try:
+        return json.loads((t / "champion/score.json").read_text())
+    except (OSError, ValueError):
+        raise Failed(f"{t}: no champion yet: run `tsf report {d}` (after `tsf train {d}`)") from None
+
+
+def cmd_reproduce(a):
+    t = task(a.dir)
+    want = champion(t, a.dir)
+    env = ensure_env()
+    sh("python", f"{KIT}/validate.py", cwd=t, env={**in_env(env), "RECIPE": "champion/recipe.yaml",
+                                                   "AUTOHELIX_CALL": "tsf-reproduce", "AUTOHELIX_PREVIOUS": "/nonexistent"})
+    got = json.loads((t / "output/valid_results.json").read_text())["valid_score"]
+    same = abs(got - want["valid_score"]) <= 1e-4 * max(1.0, abs(want["valid_score"]))
+    print(f"{want['metric']}: recorded {want['valid_score']}, now {got}: {'the same' if same else 'DIFFERENT'}")
+    sys.exit(0 if same else 1)
+
+
+def cmd_forecast(a):
+    """OUT is a folder (forecast.csv and the inputs it was made from go there) or a .csv file (only the forecast).
+    NEW_RAW holds the fresh raw files under the same names as raw/: prep.py reads them by name."""
+    t = task(a.dir)
+    champion(t, a.dir)
+    raw, out = Path(a.raw).resolve(), Path(a.out).resolve()
+    if not raw.is_dir():
+        raise Failed(f"{raw} is not a folder: give the folder with the fresh raw files, named as in {t / 'raw'}")
+    old = [p.relative_to(t / "raw") for p in (t / "raw").rglob("*") if p.is_file()]
+    if missing := [str(p) for p in old if not (raw / p).exists()]:
+        raise Failed(f"{raw} lacks {', '.join(missing)}: prep.py reads the raw files by name, so the fresh ones need "
+                     f"the same names as in {t / 'raw'}")
+    env = ensure_env()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) if out.suffix.lower() == ".csv" else out
+        sh("python", f"{KIT}/forecast_new.py", raw, folder, cwd=t, env=in_env(env), stdout=subprocess.DEVNULL)
+        if folder != out:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(folder / "forecast.csv", out)
+    print(out / "forecast.csv" if folder == out else out)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="tsf", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"tsf {skill.version()}")
+    sub = ap.add_subparsers(dest="command")
+    p = sub.add_parser("init", help="make a task folder from raw files and a request")
+    p.add_argument("dir")
+    p.add_argument("raw", nargs="+", help="raw files, or a folder whose contents go into raw/")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("-m", "--request", help="what to forecast, in your words")
+    g.add_argument("-f", "--request-file")
+    p.add_argument("--agent", default="claude-code", choices=["claude-code", "codex", "opencode"])
+    p.add_argument("--model", help="agent model [claude-sonnet-5-5 for claude-code, else the CLI's default]")
+    p.add_argument("--prep-model", help="model for the prep agent [claude-opus-5-5 for claude-code, else --model]")
+    p.add_argument("--agent-timeout", default="20m", help="one agent turn [20m]")
+    p.add_argument("--pipeline-timeout", default="60m", help="one validation of a recipe, all windows [60m]")
+    for name, n, more, hlp in (("prep", "3", "", "agent writes prep.py, then data/"),
+                               ("train", "10", " per family", "zero run and branches"),
+                               ("batch", "10", " per family", "train and report every prepared task under DIR")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("dir")
+        p.add_argument("-n", "--iterations", default=n, help=f"agent iterations per run [{n}]")
+        p.add_argument("--time", help=f"wall clock per run{more}, e.g. 2h")
+        p.add_argument("--cost", help=f"USD per run{more}")
+        p.add_argument("--foreground", action="store_true",
+                       help="stay attached to the terminal (default: run in the background, see `tsf status`)")
+        if name == "prep":
+            p.add_argument("--redo", action="store_true", help="the prep agent again (prep.py back to the stub)")
+            p.add_argument("-m", "--request", help="with --redo: the person's answers, added to REQUEST.md")
+        else:
+            p.add_argument("--family", action="append", choices=FAMILIES, help="only this family (repeatable)")
+            p.add_argument("--zero-only", action="store_true",
+                           help="only the zero run, no branches (e.g. before copying the task to compare agent models)")
+            p.add_argument("--allow-noncommercial", action="store_true",
+                           help="also models whose weights are not under a permissive licence (kept for the task)")
+    for name in ("status", "report", "reproduce"):
+        sub.add_parser(name).add_argument("dir")
+    p = sub.add_parser("forecast", help="the champion's forecast on fresh raw files")
+    p.add_argument("dir")
+    p.add_argument("raw", help="folder with the fresh raw files: same names and columns as in the task's raw/")
+    p.add_argument("out", help="a folder (forecast.csv and its inputs) or a .csv file (the forecast only)")
+    sub.add_parser("setup", help="build the shared environment now")
+    skill.add_parser(sub)
+    a = ap.parse_args()
+    if a.command is None:  # bare `tsf`: the tasks here and an agent session with the skill (as bare `autohelix`)
+        entry.entry(ap)
+        return
+    if a.command == "skill":
+        skill.cmd_skill(a)
+        return
+    if a.command == "setup":
+        print(ensure_env())
+        if sandbox_tools():
+            print(sandbox_tools(), file=sys.stderr)
+        return
+    job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
+    code = 0
+    try:
+        if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
+            print(sandbox_tools(), file=sys.stderr, flush=True)
+        if a.command in LONG and not a.foreground:
+            start_background(a, Path(a.dir).resolve())
+        else:
+            globals()[f"cmd_{a.command}"](a)
+    except SystemExit as e:  # how commands end: sys.exit(code or message)
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        raise
+    except Failed as e:
+        code = 1
+        sys.exit(f"tsf: {e}")
+    except OSError as e:  # a file the step needs is missing or unreadable: say which, no traceback
+        code = 1
+        sys.exit(f"tsf: {e.strerror}: {e.filename}" if e.filename else f"tsf: {e}")
+    except KeyboardInterrupt:
+        code = 1
+        sys.exit("tsf: interrupted")
+    except BaseException:
+        code = 1
+        raise
+    finally:
+        if job:  # the background run records how it ended, for `tsf status`
+            j = json.loads(Path(job).read_text())
+            write_json(Path(job), {**j, "exit": code, "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+
+
+if __name__ == "__main__":
+    main()

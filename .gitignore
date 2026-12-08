@@ -1,0 +1,17 @@
+# Python / tools
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# Run output
+*.log
+*.pid
+
+
+# Build output
+dist/
+build/
+uv.lock

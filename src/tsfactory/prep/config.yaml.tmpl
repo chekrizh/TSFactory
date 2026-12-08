@@ -1,0 +1,23 @@
+goal: |
+  Prepare the forecasting task: write prep.py and PREP.md
+  as kit/PREP_TASK.md says.
+  The person's request is in REQUEST.md, their files in raw/. You are done when `bash kit/check_prep.sh` prints passport OK.
+  Put multi-statement Python in a file and run one command per shell call (no `;` or `&&` chains): your commands run
+  in a sandbox that asks approval for compound commands, and nobody answers.
+
+scope:
+  editable: [prep.py, PREP.md]
+
+observe:
+  - name: passport
+    command: bash kit/check_prep.sh
+    timeout: 10m
+
+stop:
+  - bash kit/check_prep.sh
+
+agent:
+  cli: {agent}
+  model: {model}
+  timeout: {agent_timeout}
+{extra_args}

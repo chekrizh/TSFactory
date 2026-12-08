@@ -1,0 +1,33 @@
+# The recipe: forecast.py trains and forecasts from this file on every window. Every key: MENU.md.
+seed: 0
+series:
+  train_length: null
+  joint_targets: false
+  log1p: false
+  diff: 0
+  fill: auto
+  clip_nonneg: true
+  mase_scale: false
+  group_by: null
+covariates:
+  past: true
+  future: true
+  static: false
+  scale: true
+  fourier: []
+features:
+  rolling: []
+transforms: []
+model:
+  class: NaiveSeasonal
+  params: {K: $season}
+  search: null
+  search_windows: 3
+fit:
+  val_length: 0
+  sample_weight: null
+  n_jobs: null
+  accelerator: auto
+predict:
+  num_samples: null
+ensemble: null

@@ -1,0 +1,78 @@
+"""Long commands run in the background: a caller's time limit (an agent's shell tool kills a command after 10 minutes)
+cannot stop them, and `tsf status` tells running, finished and killed apart."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+from tsfactory import cli
+from test_report import make_task
+
+
+def tsf(*args, env):
+    return subprocess.run([sys.executable, "-m", "tsfactory.cli", *args], capture_output=True, text=True, env=env)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """A shared environment that counts as built, so no test builds the real one."""
+    monkeypatch.setenv("TSF_HOME", str(tmp_path / "home"))
+    e = cli.env_dir()
+    (e / "bin").mkdir(parents=True)
+    (e / ".ready").write_text("test\n")
+    return {**os.environ, "TSF_HOME": str(tmp_path / "home")}
+
+
+def test_train_returns_at_once_and_status_shows_how_it_ended(tmp_path, env):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    r = tsf("train", str(t), "--family", "neural", env=env)  # neural has no zero run: it starts and fails (no zero_run.py)
+    assert r.returncode == 0 and "runs in the background" in r.stdout
+    for _ in range(100):
+        if "exit" in json.loads((t / ".tsf/train.json").read_text()):
+            break
+        time.sleep(0.1)
+    out = tsf("status", str(t), env=env).stdout
+    assert "train: finished" in out and "FAILED (exit 1)" in out
+    assert "zero_run.py" in (t / ".tsf/train.log").read_text()  # the failure is in the log, for the agent to read
+
+
+def test_second_start_while_running_is_refused(tmp_path, env):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    (t / ".tsf").mkdir()
+    (t / ".tsf/train.json").write_text(json.dumps({"pid": os.getpid(), "started": "now", "log": "x"}))
+    r = tsf("train", str(t), env=env)
+    assert r.returncode != 0 and "already running" in r.stderr
+
+
+def test_killed_run_shows_as_stopped(tmp_path, env):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    p = subprocess.Popen(["true"])
+    p.wait()  # a pid that is gone, and no exit recorded: killed, or the machine restarted
+    (t / ".tsf").mkdir()
+    (t / ".tsf/train.json").write_text(json.dumps({"pid": p.pid, "started": "then", "log": str(t / "x.log")}))
+    assert "train: STOPPED before it finished" in tsf("status", str(t), env=env).stdout
+
+
+def test_zero_only_stops_before_the_branches(tmp_path, env):
+    # the zero run is done (results.json), so --zero-only must end without starting any AutoHelix run
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    r = tsf("train", str(t), "--family", "statistical", "--zero-only", "--foreground", env=env)
+    assert r.returncode == 0 and "zero run done" in r.stdout, r.stderr
+
+
+def test_failed_init_leaves_no_folder(tmp_path, env):
+    r = tsf("init", str(tmp_path / "t"), str(tmp_path / "missing.csv"), "-m", "x", env=env)
+    assert r.returncode != 0 and "not found" in r.stderr
+    assert not (tmp_path / "t").exists()  # so the next `tsf init` of the same name works
+
+
+def test_zero_run_without_a_scored_model_is_not_done(tmp_path):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    assert cli.zero_best(t, "statistical") == "AutoTheta"
+    res = json.loads((t / "zero/statistical/results.json").read_text())
+    (t / "zero/statistical/results.json").write_text(json.dumps({**res, "best": None}))
+    assert cli.zero_best(t, "statistical") is None  # `tsf train` runs it again
+    assert cli.zero_best(t, "neural") is None

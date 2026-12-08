@@ -1,0 +1,146 @@
+"""Zero run: score every out-of-the-box model of one family (zero_models.yaml) on the task's validation windows.
+
+Runs before the agent's branch for that family, with no agent: deterministic code, fixed seeds.
+Usage: python kit/zero_run.py FAMILY   (from the task folder)
+  Models go in zero_models.yaml order, each on all windows and to the end: no time limit, because this table is run
+  once per task, costs no agent, and a model cut for time would silently drop out of it (the time of a model's first
+  window includes downloading and loading its weights, so it says little about the rest). A model whose every forecast
+  was the fallback (history too short for it) gets no score.
+Writes zero/FAMILY/: RESULTS.md (the table the branch's agent reads), results.json, recipes/<model>.yaml,
+runs/<model>.json (validate.py's valid_results.json), logs/<model>.txt; and recipes/FAMILY.yaml = the best model's
+recipe, the branch's starting point (the family's first model when none was scored: `tsf train` then runs the
+family's zero run again rather than start a branch from an unscored recipe)."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent  # kit/: the tool's own files
+ROOT = Path.cwd()  # the task folder: kit scripts run from it (tsf, AutoHelix's checks)
+PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as forecast.py
+OCL_MAX = {"TiRex2Model": 320, "Chronos2Model": 1024, "TimesFM2p5Model": 1024}  # DARTS_REFERENCE.md, foundation table
+
+
+def numbers(v, H, S, L):
+    """Placeholders of zero_models.yaml -> the task's numbers."""
+    if isinstance(v, str) and re.fullmatch(r"[HSL](\+[HSL])*", v):
+        return sum({"H": H, "S": S, "L": L}[x] for x in v.split("+"))
+    if isinstance(v, list):
+        return [numbers(x, H, S, L) for x in v]
+    if isinstance(v, dict):
+        return {k: numbers(x, H, S, L) for k, x in v.items()}
+    return v
+
+
+def recipe_for(entry, base, meta):
+    H, S = meta["horizon"], max(1, meta["seasonality"])
+    m = numbers(entry["model"], H, S, max(5 * H, 2 * S))
+    p = m.setdefault("params", {})
+    if "lags" in p:  # trees: covariates enter only through their lags
+        if meta.get("known_dynamic_columns"):
+            p.setdefault("lags_future_covariates", [0])
+        if meta.get("past_dynamic_columns"):
+            p.setdefault("lags_past_covariates", p["lags"])
+    if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
+        p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
+    return {**base, "model": m}
+
+
+def run(recipe, log):
+    """validate.py on all windows with this recipe; returns (status, seconds)."""
+    t0 = time.time()
+    with open(log, "w") as f:
+        p = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
+                           env={**os.environ, "RECIPE": str(recipe), "AUTOHELIX_PREVIOUS": "/nonexistent",
+                                "AUTOHELIX_CALL": "zero_run"})
+    if p.returncode:
+        lines = [x.strip() for x in Path(log).read_text().splitlines() if x.strip()]
+        why = [x for x in lines if re.match(r"[\w.]*(Error|Exception)\b", x)] or lines or ["?"]  # the error line
+        return f"failed: {why[-1][:200]}", time.time() - t0
+    return "ok", time.time() - t0
+
+
+def write_table(out, res):
+    """RESULTS.md, the table the branch's agent reads, from results.json's content."""
+    fam, n_win, base, best, metric = res["family"], res["windows"], res["simple_baselines"], res["best"], res["metric"]
+    rows = sorted(res["models"], key=lambda r: (r["score"] is None, r["score"] or 0))
+    md = [f"# Zero run: {fam}", "",
+          (f"Every {fam} model with library defaults (zero_models.yaml), scored by validate.py on the same "
+           f"{n_win} validation windows as your iterations; {metric}, lower is better."),
+          (f"Your recipe file starts as the best of them: {best}." if best else
+           f"None was scored (see the status column); your recipe file starts as {res['start']}, not yet scored."),
+          f"Recipes: zero/{fam}/recipes/; full validate.py output: zero/{fam}/runs/.", ""]
+    if base:
+        md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
+    md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        md.append(f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
+                  f"{'' if r['spread'] is None else r['spread']} | {r['minutes']} | {r['status']} |")
+    (out / "RESULTS.md").write_text("\n".join(md) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("family")
+    a = ap.parse_args()
+    models = yaml.safe_load((HERE / "zero_models.yaml").read_text())[a.family]
+    meta = json.loads((ROOT / "data/task.json").read_text())
+    base = yaml.safe_load((HERE / "train_config.yaml").read_text())
+    cut = (meta.get("validation") or {}).get("cutoffs")
+    n_win = len(cut) if cut else min(max(meta.get("test_windows", 2), 2), 10)  # as validate.py
+    out = ROOT / "zero" / a.family
+    shutil.rmtree(out, ignore_errors=True)
+    for d in ("recipes", "runs", "logs"):
+        (out / d).mkdir(parents=True)
+    rows, baselines = [], None
+    allowed = ROOT / "licenses.yaml"
+    allow_nc = allowed.exists() and (yaml.safe_load(allowed.read_text()) or {}).get("allow_noncommercial")
+    for name, entry in models.items():
+        lic = entry.get("license")
+        if lic and lic not in PERMISSIVE and not allow_nc:  # opt-in: see the header of zero_models.yaml
+            rows.append({"model": name, "class": entry["model"]["class"], "score": None, "spread": None, "minutes": 0.0,
+                         "status": f"not run: weights under {lic} (tsf train --allow-noncommercial runs it)"})
+            print(f"{a.family} {name}: skipped, weights under {lic}", flush=True)
+            continue
+        rp = out / "recipes" / f"{name}.yaml"
+        rp.write_text(yaml.safe_dump(recipe_for(entry, base, meta), sort_keys=False))
+        log = out / "logs" / f"{name}.txt"
+        row = {"model": name, "class": entry["model"]["class"], "status": "", "score": None, "spread": None,
+               "minutes": None}
+        st, t1 = run(rp.relative_to(ROOT), log)
+        row["status"], row["minutes"] = st, round(t1 / 60, 1)
+        if st == "ok":
+            res = json.loads((ROOT / "output/valid_results.json").read_text())
+            shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
+            fb = res.get("fallback_share", 0.0)
+            if fb >= 1:  # every forecast came from the fallback: the model never forecast (history too short for it)
+                row["status"] = "no forecast of its own: every series got the fallback (history too short?)"
+            else:
+                row.update(score=res["valid_score"], spread=res["spread_over_windows"], fallback_share=fb)
+                if fb:
+                    row["status"] = f"ok; {fb:.0%} of forecasts are the fallback (seasonal naive), not the model"
+            baselines = baselines or {"metric": res["metric"], **res["simple_baselines"]}
+        rows.append(row)
+        print(f"{a.family} {name}: {st} {row['score'] or ''} ({row['minutes']} min)", flush=True)
+    done = sorted([r for r in rows if r["score"] is not None], key=lambda r: r["score"])
+    best = done[0]["model"] if done else None
+    (ROOT / "recipes").mkdir(exist_ok=True)
+    start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
+    shutil.copy(out / "recipes" / f"{start}.yaml", ROOT / "recipes" / f"{a.family}.yaml")
+    res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
+        "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
+           "models": rows}
+    (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
+    write_table(out, res)
+    print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")
+
+
+if __name__ == "__main__":
+    main()

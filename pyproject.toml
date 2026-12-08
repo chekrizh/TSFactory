@@ -1,0 +1,23 @@
+[project]
+name = "tsfactory"
+version = "0.1.0"
+description = "Time-series forecasting factory: finds a forecasting recipe for your data with a coding agent, on top of AutoHelix and Darts"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+dependencies = ["pyyaml", "uv"]  # the heavy environment (Darts, torch, AutoHelix) is built once by `tsf setup`
+
+[project.scripts]
+tsf = "tsfactory.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639 license fields
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tsfactory"]  # everything in it ships, .py or not: the kit, the skill (skills/tsfactory/)
+
+# The README ships inside the package too, so bare `tsf` can point the agent at it (as AutoHelix ships its docs).
+[tool.hatch.build.targets.wheel.force-include]
+"README.md" = "tsfactory/README.md"

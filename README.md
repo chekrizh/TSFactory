@@ -1,0 +1,83 @@
+# TSFactory: time-series forecasting factory
+
+Finds a forecasting recipe for your data with a coding agent. You give raw files and a sentence about what to
+forecast; an agent prepares the data and writes the task passport, every model family runs with defaults (the zero
+run), then one agent branch per family (foundation, trees, neural, statistical) improves its recipe on validation
+windows; a step is kept only if it does not make the validation score worse. The result is the champion (the best
+recipe, from the zero run or a branch) with a report that says whether it beats the simple baselines, and one
+command that reproduces its score.
+Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
+and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
+
+## Requirements
+
+- [uv](https://docs.astral.sh/uv/): installs `tsf` and builds its environment (Python 3.12 and the exact package
+  versions of the lock files; uv fetches Python itself if needed).
+- git 2.29 or newer.
+- A C/C++ compiler: on a Mac the Xcode command line tools (`xcode-select --install`), on Linux `build-essential` or
+  `g++`. Some models compile code at run time (TiRex-2 fails without a compiler).
+- A coding agent CLI with your own login: Claude Code (`claude`, the default), Codex or OpenCode.
+
+Tested on macOS (Apple silicon) and Linux (x86_64, arm64 in Docker).
+
+## Install
+
+    uv tool install git+https://github.com/chekrizh/TSFactory
+    tsf setup        # builds the shared environment once: Darts, torch, AutoHelix, exact versions from the lock
+                     # (Mac ~5 min, ~2 GB; Linux up to ~45 min, ~7 GB with PyTorch's CUDA libraries)
+    tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
+
+Then in any repository with data, either type `tsf` (it lists the task folders and starts your agent with the skill)
+or open your agent and say "use TSFactory to forecast ...".
+
+## Use
+
+One task = one folder (its own git repository, so AutoHelix's iteration commits stay out of your repo):
+
+    tsf init forecast/sales data/*.csv -m "Daily sales per store, forecast 28 days ahead"
+    tsf prep forecast/sales      # an agent writes prep.py and PREP.md; data/ and the passport are built from it
+    tsf prep forecast/sales --redo -m "the stores are in Germany"   # answers to PREP.md's questions, prep again
+    tsf train forecast/sales     # zero run, then one AutoHelix run per family (-n iterations, --time, --cost)
+    tsf status forecast/sales    # running / finished / stopped, the log, and the scores so far
+    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json)
+    tsf reproduce forecast/sales # validation of the champion again: the same score
+    tsf forecast forecast/sales new_raw/ out.csv   # the champion's forecast on fresh raw files (same names as raw/)
+    tsf batch forecast/ -n 10    # train and report every prepared task under forecast/, then a summary
+
+`prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
+`DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add
+`--foreground` to watch one in the terminal.
+
+A Claude Code agent runs inside Claude Code's own sandbox: its commands run without asking, but they can write only
+to its working copy of the task and to the caches (shared environment, model weights); the network stays open for
+external data. That is why tsf works from a chat that checks permissions: AutoHelix starts the agent with
+`--dangerously-skip-permissions`, which Claude Code does not grant to an agent started from such a chat. On Linux the
+sandbox needs `bubblewrap` and `socat` (`tsf setup` warns when they are missing). A run whose agent is refused anyway
+stops after that iteration, and `tsf status` and RESULT.md say so.
+
+Options of `tsf init`: `--agent claude-code|codex|opencode`, `--model`, `--prep-model`, `--agent-timeout`,
+`--pipeline-timeout`. Model weights go to the usual Hugging Face cache. `autohelix view` (from the shared
+environment) shows the runs live.
+
+## Not a production system
+
+Failures are not hidden: a model that fails on part of the series counts as failed, with the reason and the share of
+series.
+
+## Layout
+
+- `src/tsfactory/cli.py`: the `tsf` command; `entry.py`: bare `tsf`; `skill.py` and `skills/tsfactory/`: the agent skill
+- `src/tsfactory/recipe/`: the recipe kit (AutoHelix "Training a model", ml-recipe style): forecast.py,
+  validate.py, metrics, zero run, forecast on new data, STRATEGY.md, MENU.md, DARTS_REFERENCE.md, passport check,
+  tests, lock files
+- `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)
+- `src/tsfactory/CONTRACTS.md`: what the stages hand over
+
+In a task folder the kit sits in `kit/`; the top level holds what you read and own (REQUEST.md, PREP.md,
+RESULT.md, raw/, prep.py, data/, recipes/, champion/); the task's own README.md lists it.
+- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
+
+## Licence
+
+Apache-2.0 (LICENSE, NOTICE). Pretrained models are downloaded under their own licences; those that are
+not permissive are off unless you allow them: THIRD_PARTY_MODELS.md.
