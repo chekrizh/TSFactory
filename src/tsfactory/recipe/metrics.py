@@ -5,11 +5,30 @@ in-sample seasonal-naive error; when that scale is undefined (history shorter th
 series is scored with `fallback_error` instead and reported separately, never dropped silently.
 Arrays: actual/pred (h,) or (h, components); hist (n,) or (n, components). Multi-component errors are averaged.
 """
+import functools
+import importlib.util
 import warnings
+from pathlib import Path
 
 import numpy as np
 
-METRICS = ("MASE", "RMSSE", "MAE", "RMSE", "WAPE", "MAPE", "sMAPE", "WQL")
+METRICS = ("MASE", "RMSSE", "MAE", "RMSE", "WAPE", "MAPE", "sMAPE", "WQL", "TheilU", "DirectionMiss")
+# TheilU: RMSE over the RMSE of the last value held flat (< 1: better than no change). DirectionMiss: % of steps whose
+# move from the last value goes the wrong way (up vs down), for when the direction is what is used.
+# A task's own metric: a function name(actual, pred, hist, s) -> float, lower is better, in data/custom_metrics.py;
+# name it in `metric` or `extra_metrics` (check_passport.py finds it there).
+
+
+@functools.lru_cache(None)
+def custom(name, folder="data"):
+    """The task's own metric `name` from <folder>/custom_metrics.py, or None."""
+    p = Path(folder) / "custom_metrics.py"
+    if not p.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("custom_metrics", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, name, None)
 # MAPE: percent of the actual; points whose actual is 0 are left out (a series of zeros goes to the fallback error); it rewards
 # forecasting low (its optimum is below the median), so a gate on it pulls forecasts down: use it when the user asks.
 # sMAPE: as in M3/M4, 0-200 %. RMSSE: M5's scaled RMSE, for when large misses cost more than their size.
@@ -50,8 +69,20 @@ def series_error(metric, actual, pred, hist, s, quantiles=None):
         elif metric == "WAPE":  # per-series WAPE averaged over series, not one pooled sum
             tot = np.nansum(np.abs(np.asarray(actual, float)), axis=0)
             v = np.nansum(e, axis=0) / np.where(tot > 0, tot, np.nan)
+        elif metric in ("TheilU", "DirectionMiss"):
+            hist = np.asarray(hist, float)
+            last = hist[-1] if len(hist) else np.full(actual.shape[1:], np.nan)
+            if metric == "TheilU":
+                base = np.sqrt(np.nanmean((actual - last) ** 2, axis=0))
+                v = np.sqrt(np.nanmean(e ** 2, axis=0)) / np.where(base > 0, base, np.nan)
+            else:
+                da, dp = np.sign(actual - last), np.sign(np.asarray(pred, float) - last)
+                v = 100 * np.nanmean(np.where(da != 0, (da != dp).astype(float), np.nan), axis=0)
+        elif custom(metric):
+            v = custom(metric)(actual, np.asarray(pred, float), np.asarray(hist, float), s)
         else:
-            raise SystemExit(f"task.json: unknown metric {metric!r}, known: {', '.join(METRICS)}")
+            raise SystemExit(f"task.json: unknown metric {metric!r}, known: {', '.join(METRICS)} or a function in "
+                             "data/custom_metrics.py")
     v = np.atleast_1d(v)
     return float(np.nanmean(v)) if np.isfinite(v).any() else float("nan")
 
@@ -76,4 +107,27 @@ if __name__ == "__main__":
     assert abs(series_error("sMAPE", [1, 3], [3, 3], h, 3) - 50.0) < 1e-12
     assert series_error("RMSSE", [1, 2], [1, 2], [1, 2, 3, 2, 3, 4], 3) == 0.0
     assert abs(series_error("WQL", [2, 2], [2, 2], h, 3, {0.5: [1, 3]}) - 0.5) < 1e-12
+    assert series_error("TheilU", [4, 5], [4, 5], h, 3) == 0.0 and series_error("TheilU", [4, 5], [3, 3], h, 3) == 1.0
+    assert series_error("DirectionMiss", [4, 2, 3], [4, 5, 9], h, 3) == 50.0  # last 3: up right, down wrong, flat out
     print("metrics ok")
+
+
+def auto_cuts(lengths, h, end, step):
+    """Default validation windows, AutoGluon's rule (TimeSeriesPredictor._recommend_num_val_windows_auto, its
+    best_quality preset; read in autogluon master fa30f56, 2026-12): 5 windows for fewer than 20 series, 3 for fewer
+    than 100, else 2; at most as many as leave max(2h+1, 10) points before the first one in a series of median length;
+    the last windows, one horizon apart, the last one ending at `end`. Returns each window's cut (the last timestamp of
+    its past). `lengths`: observed target points per series. AutoGluon gives no reason for these numbers; we follow it
+    until we have a better rule (docs/pipeline-stages.md, "Validation windows")."""
+    return [end - k * h * step for k in range(auto_windows(lengths, h), 0, -1)]
+
+
+def auto_windows(lengths, h, n=None, step=None):
+    """How many windows `step` apart (default h) AutoGluon's rule gives (n: a count asked for instead of 5/3/2), capped
+    so that max(2h+1, 10) points stay before the first one in a series of median length. Also the inner windows of
+    tune and ensemble weights inside each validation window (forecast.py)."""
+    n = n or (5 if len(lengths) < 20 else 3 if len(lengths) < 100 else 2)
+    if not len(lengths):
+        return 1
+    return min(n, max(1, int((np.median(lengths) - max(2 * h + 1, 10) - h) // (step or h) + 1)))
+

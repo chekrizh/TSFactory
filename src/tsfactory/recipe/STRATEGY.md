@@ -6,12 +6,18 @@ You do not score variants yourself: the full validation runs only in AutoHelix's
 (`validate.py` refuses otherwise), so these windows stay a check, not a tuning set. Make one change per iteration and
 judge it by the next pipeline output. `RECIPE=recipes/<family>.yaml python kit/validate.py --windows 1` is for timing and smoke tests only.
 
-These are precedence rules, assembled by us from the sources named; the sources give rules, not a ready recipe.
+The recipe has five stages (MENU.md): target, covariates, combine (ensemble), post, tune. Try them in this order;
+each stage gets at least one attempt before the next (the stage gate rejects a candidate that skips the next untried
+stage; once every stage was tried, anything goes). These are precedence rules, assembled by us from the sources
+named; the sources give rules, not a ready recipe.
 
 1. **Start from the zero-run table** (zero/<family>/RESULTS.md): which models lead, how far they are from the best
-   simple baseline, how much their scores spread over windows. A model close to the leader may be worth a try too.
-2. **Features and preprocessing before hyperparameters.** Covariates and their lags, log1p, diff, mase_scale, rolling
-   features, fourier terms, group_by. (Januschowski et al., Forecasting with trees, 2.2-2.3)
+   simple baseline, how much their scores spread over windows, and whether the covariates help (the table's
+   "covariates off" line: the best model without them). A model close to the leader may be worth a try too.
+2. **Target and covariates, 2-3 steps, before hyperparameters.** Target steps (log1p, diff, mase_scale), covariates
+   and their lags, covariate steps (rolling, fourier), group_by. (Januschowski et al., Forecasting with trees, 2.2-2.3)
 3. **Combine models of the family.** A simple mean before weighted schemes. (FPP3 13.4)
-4. **Tune hyperparameters last**, only for the leader, with `model.search` over several windows.
-5. **Noise.** A change the noise check calls "within noise" is not an improvement, even if the score went down.
+4. **Forecast adjustment** (post steps), if the error analysis shows a systematic problem (bias, explosive tails).
+5. **Tune last, as its own step**, only for the leader: `tune` over a few values of its key parameters, on several
+   windows; check the time first (`validate.py --windows 1` prints the estimate).
+6. **Noise.** A change the noise check calls "within noise" is not an improvement, even if the score went down.

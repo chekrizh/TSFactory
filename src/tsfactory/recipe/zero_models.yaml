@@ -5,9 +5,13 @@
 # The naive models are not here: validate.py scores them on every run as the simple baselines.
 # Each entry: name: {model: <model spec>}; the other recipe keys come from train_config.yaml
 # license (foundation models): the licence of the pretrained weights, from the model card. Weights not under a
-# permissive licence (Apache-2.0, MIT, BSD) are not run unless the task allows them (licenses.yaml, set by
+# permissive licence (Apache-2.0, MIT, BSD) are not run unless the task allows them (settings.yaml, set by
 # `tsf train --allow-noncommercial`): a forecast made with them may not be usable commercially. The other families
 # are library code under open-source licences and have no pretrained weights.
+# slow: true marks models that take far longer than the rest of their family on the same data (every neural model;
+# RandomForest, whose sklearn forest grows deep trees on every lag):
+# off unless the task allows them (settings.yaml allow_slow, `tsf train --allow-slow`), so a first run stays short.
+# settings.yaml exclude: names of this file to leave out. forecast.py refuses what the settings rule out.
 foundation:
   Chronos-2: {license: Apache-2.0, model: {class: Chronos2Model, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   TimesFM-2.5: {license: Apache-2.0, model: {class: TimesFM2p5Model, params: {input_chunk_length: [16, 512], output_chunk_length: H,
@@ -23,27 +27,27 @@ trees:  # global, lags as features; covariate lags are added by zero_run.py when
   XGBoost: {model: {class: XGBModel, params: {lags: L, output_chunk_length: H, multi_models: false, random_state: 0}}}
   CatBoost: {model: {class: CatBoostModel, params: {lags: L, output_chunk_length: H, multi_models: false,
                                                     random_state: 0, verbose: 0}}}
-  RandomForest: {model: {class: RandomForestModel, params: {lags: L, output_chunk_length: H, multi_models: false,
+  RandomForest: {slow: true, model: {class: RandomForestModel, params: {lags: L, output_chunk_length: H, multi_models: false,
                                                             random_state: 0}}}
   LinearRegression: {model: {class: LinearRegressionModel, params: {lags: L, output_chunk_length: H,
                                                                     multi_models: false}}}
 neural:  # n_epochs 20 (library default 100) keeps the zero run short; a branch raises it in its own recipe
-  NHiTS: {model: {class: NHiTSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  NBEATS: {model: {class: NBEATSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  TiDE: {model: {class: TiDEModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  TFT: {model: {class: TFTModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0,
+  NHiTS: {slow: true, model: {class: NHiTSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  NBEATS: {slow: true, model: {class: NBEATSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  TiDE: {slow: true, model: {class: TiDEModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  TFT: {slow: true, model: {class: TFTModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0,
                                           add_relative_index: true}}}
-  TSMixer: {model: {class: TSMixerModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  DLinear: {model: {class: DLinearModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  NLinear: {model: {class: NLinearModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  LSTM: {model: {class: RNNModel, params: {model: LSTM, input_chunk_length: L, training_length: L+H, n_epochs: 20,
+  TSMixer: {slow: true, model: {class: TSMixerModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  DLinear: {slow: true, model: {class: DLinearModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  NLinear: {slow: true, model: {class: NLinearModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  LSTM: {slow: true, model: {class: RNNModel, params: {model: LSTM, input_chunk_length: L, training_length: L+H, n_epochs: 20,
                                            random_state: 0}}}
-  BlockLSTM: {model: {class: BlockRNNModel, params: {model: LSTM, input_chunk_length: L, output_chunk_length: H,
+  BlockLSTM: {slow: true, model: {class: BlockRNNModel, params: {model: LSTM, input_chunk_length: L, output_chunk_length: H,
                                                      n_epochs: 20, random_state: 0}}}
-  TCN: {model: {class: TCNModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
-  Transformer: {model: {class: TransformerModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20,
+  TCN: {slow: true, model: {class: TCNModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
+  Transformer: {slow: true, model: {class: TransformerModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20,
                                                           random_state: 0}}}
-  PatchTST: {model: {class: NeuralForecastModel, params: {model: PatchTST, input_chunk_length: L,
+  PatchTST: {slow: true, model: {class: NeuralForecastModel, params: {model: PatchTST, input_chunk_length: L,
                                                           output_chunk_length: H, n_epochs: 20, random_state: 0}}}
 statistical:  # local, one model per series; slowest last
   AutoETS: {model: {class: StatsForecastModel, params: {model: AutoETS, model_kwargs: {season_length: S}}}}

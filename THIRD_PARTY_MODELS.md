@@ -15,7 +15,7 @@ first use and come under the licence of each model, not TSFactory's. The licence
 
 Models whose weights are not under a permissive licence (here TimesFM-3) are off by default: the zero run skips
 them and forecast.py refuses them. `tsf train --allow-noncommercial` turns them on for one task (stored in the task's
-`licenses.yaml`). A forecast made with such weights may carry their restriction (e.g. no commercial use), and
+`settings.yaml`). A forecast made with such weights may carry their restriction (e.g. no commercial use), and
 RESULT.md says when the champion uses them.
 
 Other weights a recipe can name (another hub id, TiRex v1 under the NXAI Community License, ...) are not checked:

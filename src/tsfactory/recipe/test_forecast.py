@@ -1,0 +1,267 @@
+"""forecast.py on a tiny window: own end and own start per series, the guard, and the stages' steps (dev test, not copied to tasks)."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+HERE = Path(__file__).parent
+
+
+def window(d, recipe, tail_gap=0, scale=1.0, head_zeros=0, **meta):
+    ts = pd.date_range("2020-01-01", periods=48, freq="MS")
+    y = np.tile(np.arange(12, dtype=float), 4) + 1
+    a = pd.DataFrame({"id": "a", "t": ts, "y": y * scale})
+    b = pd.DataFrame({"id": "b", "t": ts, "y": y})
+    if tail_gap:
+        b.loc[b.index[-tail_gap:], "y"] = np.nan  # b ends tail_gap steps early
+    b.loc[b.index[:head_zeros], "y"] = 0.0  # b opens head_zeros steps late
+    pd.concat([a, b]).to_csv(d / "past.csv", index=False)
+    fut = pd.date_range("2024-01-01", periods=6, freq="MS")
+    pd.DataFrame({"id": np.repeat(["a", "b"], 6), "t": np.tile(fut, 2)}).to_csv(d / "future.csv", index=False)
+    (d / "task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
+                                             "freq": "MS", "horizon": 6, "seasonality": 12, "metric": "MAE",
+                                             "known_dynamic_columns": [], "past_dynamic_columns": [], **meta}))
+    (d / "r.yaml").write_text(yaml.safe_dump(recipe))
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(d)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(d / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+    return pd.read_csv(d / "forecast.csv"), pd.read_csv(d / "methods.csv")
+
+
+def test_series_ends_at_its_own_last_value(tmp_path):
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}}, tail_gap=3)
+    # b's last observed month is 2023-09 (value 9): seasonal naive from there lands on Jan..Jun = 1..6, not a filled tail
+    assert fc[fc.id == "b"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_series_starts_at_its_first_sale(tmp_path):
+    # b is 0 for two years, then 1..12 twice: the mean of its own history is 6.5, not 3.25 with the zeros counted
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveMean", "params": {}}, "series": {"own_start": True}},
+                   head_zeros=24)
+    assert np.allclose(fc[fc.id == "b"].y, 6.5)
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveMean", "params": {}}}, head_zeros=24)  # off by default
+    assert np.allclose(fc[fc.id == "b"].y, 3.25)
+
+
+def test_guard_replaces_an_explosive_forecast(tmp_path):
+    # drift climbs past the last season's largest value (12): with ratio 1.0 the guard sends it to the fallback, logged
+    fc, m = window(tmp_path, {"model": {"class": "NaiveDrift", "params": {}}, "guard": {"max_ratio_to_last": 1.0}})
+    assert (m.method.str.contains("guard: explosive")).any()
+    assert np.isfinite(fc.y).all()
+
+
+def test_target_steps_round_trip(tmp_path):
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}},
+                              "target": [{"log1p": {}}, {"diff": 12}, {"mase_scale": {}}, {"darts": {"class": "Scaler"}}]})
+    assert np.allclose(fc[fc.id == "a"].y, [1, 2, 3, 4, 5, 6], atol=1e-4)
+
+
+def test_tune_grid_picks_the_right_value(tmp_path):
+    # NaiveSeasonal K: 12 is the true cycle, 1 and 5 are wrong; tuning on the window's past must pick 12
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 1}},
+                              "tune": {"method": "grid", "space": {"model.params.K": [1, 5, 12]}, "windows": 2}})
+    assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_tune_optuna_runs(tmp_path):
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 1}},
+                              "tune": {"method": "optuna", "space": {"model.params.K": [1, 12]}, "n_trials": 4}})
+    assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def cov_window(d, recipe, head_zeros=0, tail_nan=0, second=False, n=36):
+    """One series y = 0.5 q, q a known covariate rising 1 per step (future known), p a past covariate."""
+    ts = pd.date_range("2020-01-01", periods=n, freq="MS")
+    q = np.arange(n, dtype=float) + 10
+    y = 0.5 * q
+    y[:head_zeros] = 0.0
+    y[len(y) - tail_nan:] = np.nan
+    ids = ["b", "a"] if second else ["a"]  # b: a second series ending at the cut, first in the list
+    pd.concat([pd.DataFrame({"id": i, "t": ts, "y": 0.5 * q if i == "b" else y, "q": q, "p": q % 5}) for i in ids]
+              ).to_csv(d / "past.csv", index=False)
+    fut = pd.date_range(ts[-1], periods=7, freq="MS")[1:]
+    pd.concat([pd.DataFrame({"id": i, "t": fut, "q": np.arange(n, n + 6, dtype=float) + 10}) for i in ids]
+              ).to_csv(d / "future.csv", index=False)
+    (d / "task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
+                                             "freq": "MS", "horizon": 6, "seasonality": 12, "metric": "MAE",
+                                             "known_dynamic_columns": ["q"], "past_dynamic_columns": ["p"]}))
+    (d / "r.yaml").write_text(yaml.safe_dump(recipe))
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(d)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(d / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+    (d / "stderr.txt").write_text(r.stderr)
+    fc = pd.read_csv(d / "forecast.csv")
+    return fc[fc.id == "a"].y.to_numpy()
+
+
+FLAT = {"model": {"class": "NaiveMean", "params": {}}}  # forecasts the mean: 0.5 * mean(q) = 13.75 without tricks
+LAST = 0.5 * 45
+
+
+def test_relative_to_known_future(tmp_path):
+    y = cov_window(tmp_path, {**FLAT, "target": [{"relative_to": {"column": "q", "future": "known"}}]})
+    assert np.allclose(y, 0.5 * (np.arange(36, 42) + 10))
+
+
+def test_relative_to_last(tmp_path):
+    y = cov_window(tmp_path, {**FLAT, "target": [{"relative_to": {"column": "q", "future": "last"}}]})
+    assert np.allclose(y, LAST)
+    y = cov_window(tmp_path, {**FLAT, "target": [{"relative_to": {"column": "q", "future": "last", "log": True}}]})
+    assert np.allclose(y, LAST)  # log(y / q) = log 0.5 everywhere: the same forecast
+    # the target ends 2 steps before the cut: the anchor is the reference at the cut (q = 45), not at the target's end
+    y = cov_window(tmp_path, {**FLAT, "target": [{"relative_to": {"column": "q", "future": "last"}}]}, tail_nan=2)
+    assert np.allclose(y, LAST)
+
+
+def test_post_shrink_curve_and_cap(tmp_path):
+    assert np.allclose(cov_window(tmp_path, {**FLAT, "post": [{"shrink_to_last": {"k": 1.0}}]}), LAST)
+    y = cov_window(tmp_path, {**FLAT, "post": [{"curve_shape": {"column": "q", "weight": 1.0, "form": "blend"}}]})
+    assert np.allclose(y, LAST * (np.arange(36, 42) + 10) / 45)
+    y = cov_window(tmp_path, {**FLAT, "series": {"own_start": True},  # the target starts later than the covariate
+                              "post": [{"curve_shape": {"column": "q", "weight": 1.0, "form": "blend"}}]}, head_zeros=6)
+    assert np.allclose(y, LAST * (np.arange(36, 42) + 10) / 45)
+    # overlay (default): the model's level (13.75) keeps, the curve's shape from its first forecast step is added
+    y = cov_window(tmp_path, {**FLAT, "post": [{"curve_shape": {"column": "q", "weight": 1.0}}]})
+    assert np.allclose(y, 13.75 * (np.arange(36, 42) + 10) / 46)
+    drift = {"model": {"class": "NaiveDrift", "params": {}}}  # steady climb, no jump: the cap leaves it
+    assert (cov_window(tmp_path, {**drift, "post": [{"cap_after_jump": {"k": 3}}]}) > LAST).all()
+
+
+def test_covariate_steps_and_by_horizon(tmp_path):
+    lgb = {"class": "LightGBMModel", "params": {"lags": 6, "lags_past_covariates": 2, "lags_future_covariates": [0],
+                                                "output_chunk_length": 6, "random_state": 0, "verbose": -1}}
+    y = cov_window(tmp_path, {"model": lgb, "covariates": {"steps": [
+        {"columns": {"past": ["p", "q"], "future": ["q"]}}, {"hold_last": {"columns": ["p"]}},
+        {"covariate_changes": {"columns": ["q", "p"], "steps": [1, 2], "deviation_from_mean": True}}]}})
+    assert np.isfinite(y).all()
+    ens = {"models": [{"class": "NaiveMean", "params": {}}, {"class": "NaiveDrift", "params": {}}], "combine": "mean",
+           "by_horizon": [{"steps": [1, 3], "members": [0]}]}
+    y = cov_window(tmp_path, {"ensemble": ens, "model": ens["models"][0]})
+    assert np.allclose(y[:3], 13.75) and (y[3:] > 13.75).all()
+
+
+def test_cap_after_jump_ignores_steps_without_change():
+    sys.path.insert(0, str(HERE))
+    from stages.post import cap_after_jump
+    flat = np.array([[5.0]] * 20 + [[6.0]])  # a price that rarely moves, then one ordinary move
+    assert np.allclose(cap_after_jump(np.full(3, 7.0), flat, {"k": 3}, {}), 7.0)  # not a jump: left alone
+    jump = np.array([[5.0], [5.5], [5.0], [5.5], [5.0], [9.0]])
+    assert np.allclose(cap_after_jump(np.full(3, 11.0), jump, {"k": 3}, {}), 9.0)  # a jump: capped at the last value
+
+
+def test_tune_on_wql(tmp_path):
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 1}},
+                              "tune": {"method": "grid", "space": {"model.params.K": [1, 12]}, "windows": 2}},
+                   metric="WQL", quantile_levels=[0.1, 0.5, 0.9])
+    assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_hold_last_holds_the_value_at_the_cut():
+    sys.path.insert(0, str(HERE))
+    from stages.covariates import hold_last
+    meta = {"timestamp_column": "t", "past_dynamic_columns": ["p"], "known_dynamic_columns": []}
+    p = pd.DataFrame({"t": range(4), "p": [1.0, 2.0, 3.0, np.nan]})
+    f = pd.DataFrame({"t": range(4, 7)})
+    _, f2, cols = hold_last(p, f, {"past": ["p"], "future": []}, {"columns": ["p"]}, {"meta": meta})
+    assert f2.p.tolist() == [3.0, 3.0, 3.0] and cols["future"] == ["p"]
+    assert meta["known_dynamic_kind"] == {"p": "as_of"}  # inner checks hold it at their cuts too
+
+
+
+def test_own_end_with_past_covariates(tmp_path):
+    # one target ends 2 steps before the cut, the other at the cut; a global model with past covariates and output_chunk_length = horizon
+    # forecasts h + 2 steps: its past covariates are held at their value at the cut for the extra steps
+    lgb = {"class": "LightGBMModel", "params": {"lags": 6, "lags_past_covariates": 6, "output_chunk_length": 6,
+                                                "random_state": 0, "verbose": -1, "multi_models": False}}
+    y = cov_window(tmp_path, {"model": lgb}, tail_nan=2, second=True)
+    m = pd.read_csv(tmp_path / "methods.csv")
+    assert np.isfinite(y).all() and not m.method.str.startswith("fallback").any(), m.to_string()
+
+
+def test_post_forms():
+    sys.path.insert(0, str(HERE))
+    from stages.post import cap_after_jump, shrink_to_last
+    hist = np.array([[100.0], [100.0], [200.0]])
+    assert np.allclose(shrink_to_last(np.full(2, 400.0), hist, {"k": 0.5, "form": "geometric"}, {}), 200 * 2 ** 0.5)
+    assert np.allclose(shrink_to_last(np.full(2, 400.0), hist, {"k": 0.5}, {}), 300.0)
+    calm = 100 * np.exp(np.cumsum(np.tile([0.01, -0.01], 20)))  # log changes +-1%
+    jump = np.append(calm, calm[-1] * 1.5)[:, None]  # then +50%: a jump
+    out = cap_after_jump(np.full(4, jump[-1, 0] * 2), jump, {"k": 3, "rule": "sigma"}, {})
+    assert np.allclose(np.log(out / jump[-1, 0]), 3 * 0.01 * np.sqrt(np.arange(1, 5)), rtol=1e-3)
+    assert np.allclose(cap_after_jump(np.full(4, 9.0), calm[:, None], {"k": 3, "rule": "sigma"}, {}), 9.0)  # no jump
+
+
+def test_covariate_changes_log_and_rolling_mean():
+    sys.path.insert(0, str(HERE))
+    from stages.covariates import covariate_changes
+    meta = {"timestamp_column": "t"}
+    p = pd.DataFrame({"t": range(5), "c": [1.0, 2.0, 4.0, 8.0, 16.0]})
+    f = pd.DataFrame({"t": range(5, 7)})
+    p2, _, cols = covariate_changes(p, f, {"past": ["c"], "future": []},
+                                    {"columns": ["c"], "steps": [1], "log": True, "deviation_from_mean": 2},
+                                    {"meta": meta})
+    assert np.allclose(p2.c_chg1.iloc[1:], np.log(2)) and cols["past"] == ["c", "c_chg1", "c_dev"]
+    assert np.allclose(p2.c_dev.iloc[1:], np.log(2) / 2)  # log c minus the mean of its last 2 values
+    p3, _, _ = covariate_changes(p, f, {"past": ["c"], "future": []}, {"columns": ["c"], "deviation_from_mean": True},
+                                 {"meta": meta})
+    assert p3.c_dev.iloc[0] == 0 and np.isclose(p3.c_dev.iloc[1], 0.5)  # mean so far: no later value used
+
+
+
+def test_availability_shifts_a_late_column():
+    sys.path.insert(0, str(HERE))
+    from forecast import load
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    ts = pd.date_range("2020-01-01", periods=6, freq="MS")
+    pd.DataFrame({"id": "a", "t": ts, "y": 1.0, "p": np.arange(6.0)}).to_csv(d / "past.csv", index=False)
+    pd.DataFrame({"id": "a", "t": pd.date_range("2020-07-01", periods=2, freq="MS")}).to_csv(d / "future.csv",
+                                                                                            index=False)
+    meta = {"id_column": "id", "timestamp_column": "t", "target_columns": ["y"], "freq": "MS", "horizon": 2,
+            "seasonality": 1, "known_dynamic_columns": [], "past_dynamic_columns": ["p"],
+            "availability": {"p": {"lag": 2}}}
+    data = load(d, meta, {})
+    assert data["a"]["past"]["p"].values()[2:, 0].tolist() == [0, 1, 2, 3]  # at t: the value of t - 2
+
+
+
+def test_fitted_ensemble_end_to_end(tmp_path):
+    # two members on the covariate window; a fitted combination with selection, by_horizon and quantiles runs through
+    ens = {"models": [{"class": "NaiveDrift", "params": {}}, {"class": "NaiveMean", "params": {}}],
+           "combine": "inverse_error", "select": ["screen"], "windows": 6, "bias_correction": True,
+           "by_horizon": [{"steps": [1, 3], "combine": "best"}]}
+    y = cov_window(tmp_path, {"ensemble": ens, "model": ens["models"][0]}, n=60)
+    assert np.isfinite(y).all() and len(y) == 6
+    log = (tmp_path / "stderr.txt").read_text()
+    assert "walk-forward loss" in log and "bias_correction" in log, log
+
+
+def test_learned_ensemble_with_a_short_series(tmp_path):
+    # series b is too short for the older inner windows: they skip it instead of crashing
+    ens = {"models": [{"class": "NaiveDrift", "params": {}}, {"class": "NaiveMean", "params": {}}],
+           "combine": "best", "windows": 6, "step": 1}
+    cov_window(tmp_path, {"ensemble": ens, "model": ens["models"][0]}, second=True)
+    p = pd.read_csv(tmp_path / "past.csv")
+    p[(p.id == "a") | (p.t >= "2021-09-01")].to_csv(tmp_path / "past.csv", index=False)
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(tmp_path)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(tmp_path / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+
+
+def test_random_forest_uses_all_cores_unless_told(tmp_path, monkeypatch):
+    sys.path.insert(0, str(HERE))
+    import forecast
+    import pytest
+    import settings
+    rf = {"class": "RandomForestModel", "params": {"lags": 3}}
+    monkeypatch.chdir(tmp_path)  # the task folder: its settings.yaml
+    with pytest.raises(SystemExit, match="slow"):  # off by default
+        forecast.make_model(rf, {"cfg": {}})
+    settings.save(tmp_path, dict(settings.DEFAULT, allow_slow=True))
+    assert forecast.make_model(rf, {"cfg": {}}).model.n_jobs == -1
+    assert forecast.make_model(rf, {"cfg": {"fit": {"n_jobs": 2}}}).model.n_jobs == 2

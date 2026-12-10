@@ -22,13 +22,21 @@ Tested on macOS (Apple silicon) and Linux (x86_64, arm64 in Docker).
 
 ## Install
 
+One command (installs uv if missing, then tsf, builds the shared environment, and installs the agent skill for every
+coding agent CLI it finds):
+
+    curl -LsSf https://raw.githubusercontent.com/chekrizh/TSFactory/main/install.sh | sh
+
+Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
+libraries). By hand, the same steps:
+
     uv tool install git+https://github.com/chekrizh/TSFactory
-    tsf setup        # builds the shared environment once: Darts, torch, AutoHelix, exact versions from the lock
-                     # (Mac ~5 min, ~2 GB; Linux up to ~45 min, ~7 GB with PyTorch's CUDA libraries)
+    tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 
-Then in any repository with data, either type `tsf` (it lists the task folders and starts your agent with the skill)
-or open your agent and say "use TSFactory to forecast ...".
+Then in any folder with data open your agent and say "use TSFactory to forecast ...", or type `tsf` (it lists the
+task folders and starts your agent with the skill). The agent asks what to forecast and how far ahead, how much of the
+machine to use and when to stop, and says what stays off unless you turn it on.
 
 ## Use
 
@@ -43,6 +51,18 @@ One task = one folder (its own git repository, so AutoHelix's iteration commits 
     tsf reproduce forecast/sales # validation of the champion again: the same score
     tsf forecast forecast/sales new_raw/ out.csv   # the champion's forecast on fresh raw files (same names as raw/)
     tsf batch forecast/ -n 10    # train and report every prepared task under forecast/, then a summary
+
+Options of `tsf train` (and `tsf batch`); the model choices are kept in the task's `settings.yaml`:
+
+- When to stop: `-n` iterations per family (default 10 when nothing else is given), `--cost` USD and `--time` wall
+  clock per family's run (with only these, no iteration cap), `--target-score` (stop once the validation score
+  reaches it); whichever comes first.
+- Models: slow ones (every neural model, RandomForest) and pretrained weights not under a permissive
+  licence (TimesFM-3) are off by default, so a first run stays short and commercially usable; `--allow-slow` and
+  `--allow-noncommercial` turn them on, `--exclude MODEL` leaves out others. forecast.py refuses what is off, so an
+  agent branch cannot bring it back.
+- Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
+  another.
 
 `prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add

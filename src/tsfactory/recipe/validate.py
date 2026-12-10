@@ -6,8 +6,10 @@ task.json, default MASE; metrics.py), averaged over series and targets, then ove
 its future there is complete; short histories are kept (forecast.py gives them the fallback forecast). Series where the
 metric is undefined are scored with metrics.fallback_error and reported apart, not mixed into the score.
 Prints ##autohelix[valid_score=N] and writes output/valid_results.json (also the seasonal naive score on the same
-windows, the spread over windows, error by horizon third, the 20 worst series, fallback forecasts per window).
-Windows: task.json validation.cutoffs (the passport); without them the last min(max(test_windows, 2), 10) horizons.
+windows, the spread over windows, error by horizon third, the passport's validation.horizon_groups and extra_metrics,
+the 20 worst series, fallback forecasts per window).
+Windows: task.json validation.cutoffs when the request fixed them; else AutoGluon's default (metrics.auto_cuts): the
+last 5, 3 or 2 windows (fewer than 20, fewer than 100, more series), one horizon apart, the last ending at history_end.
 Usage: python kit/validate.py [--windows N]   (from the task folder)      (N: only the last N windows)
 The full check runs only under AutoHelix ($AUTOHELIX_CALL, set for gates and observe entries, not for the agent) or
 the zero run, so the agent cannot choose between its own variants on the validation windows; `--windows 1` (timing,
@@ -27,7 +29,7 @@ HERE = Path(__file__).resolve().parent  # kit/; data/, output/ and the recipe ar
 
 import numpy as np
 import pandas as pd
-from metrics import fallback_error, series_error
+from metrics import auto_cuts, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
 meta = json.loads(Path("data/task.json").read_text())
@@ -54,21 +56,30 @@ one_window = ap.parse_args().windows == 1
 if not one_window and not os.environ.get("AUTOHELIX_CALL"):  # as AutoHelix's soft hold-out (docs/concepts.md)
     sys.exit("the full validation runs only in AutoHelix's checks after each iteration (or the zero run); "
              "`--windows 1` is for timing and smoke tests")
-n_win = ap.parse_args().windows or (len(cutoffs) if cutoffs else min(max(meta.get("test_windows", 2), 2), 10))
 
 hist = pd.read_csv("data/history.csv", parse_dates=[tsc])
 hist[idc] = hist[idc].astype(str)
 static = Path("data/static.csv")
 step = to_offset(meta["freq"])
 end = pd.Timestamp(meta["history_end"])
-pub_meta = {k: v for k, v in meta.items() if k not in ("history_end", "test_windows", "validation")}  # what forecast.py gets on new data
+pub_meta = {k: v for k, v in meta.items() if k not in ("history_end", "validation")}  # what forecast.py gets on new data
 out = Path("output/valid")
 shutil.rmtree(out, ignore_errors=True)
 scores, naive_scores, by_step, per_series, t_total = [], [], [], {}, 0.0
 unscored, fb_errs, fb_forecasts, incomplete, n_forecasts = {}, [], {}, {}, 0
 base_scores = {b: [] for b in BASELINES}
+groups = [tuple(g) for g in (meta.get("validation") or {}).get("horizon_groups") or []]  # [first, last] steps, 1-based
+extras = list(meta.get("extra_metrics") or [])  # reported, never gated
+group_scores, extra_scores = {g: [] for g in groups}, {x: [] for x in extras}
 signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored series: the bias, shown, never gated
-cuts = sorted(pd.Timestamp(c) for c in cutoffs)[-n_win:] if cutoffs else [end - k * h * step for k in range(n_win, 0, -1)]
+
+
+as_of = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and c in known]
+vint = Path("data/vintages.csv")  # optional: past issues of as_of columns (id, timestamp, issued, <columns>)
+vint = pd.read_csv(vint, parse_dates=[tsc, "issued"]).astype({idc: str}) if vint.exists() else None
+cuts = (sorted(pd.Timestamp(c) for c in cutoffs) if cutoffs  # the request fixed them; else AutoGluon's
+        else auto_cuts(hist.groupby(idc)[targets].count().max(axis=1).to_numpy(), h, end, step))
+cuts = cuts[-ap.parse_args().windows:] if ap.parse_args().windows else cuts
 n_win = len(cuts)
 for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the window's past
     stop = cut + h * step
@@ -82,6 +93,14 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
     wd = out / f"w{k}"
     wd.mkdir(parents=True)
     past.to_csv(wd / "past.csv", index=False)
+    fut = fut.copy()
+    for c in as_of:  # an estimate known at forecast time: the window gets what was known at its cut, not the actual:
+        # the latest issue at the cut from data/vintages.csv, else the value at the cut held flat
+        held = fut[idc].map(past.dropna(subset=[c]).groupby(idc)[c].last())
+        if vint is not None and c in vint:
+            v = vint[vint.issued <= cut].dropna(subset=[c]).sort_values("issued").groupby([idc, tsc])[c].last()
+            held = pd.Series(pd.MultiIndex.from_frame(fut[[idc, tsc]]).map(v), index=fut.index).fillna(held)
+        fut[c] = held
     fut[[idc, tsc] + known].to_csv(wd / "future.csv", index=False)
     if static.exists():
         st = pd.read_csv(static)
@@ -101,6 +120,7 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         sys.exit(f"w{k}: forecast.csv has {len(fc)} rows, future.csv has {len(fut)}")
     m = fut[[idc, tsc] + targets].merge(fc, on=[idc, tsc], how="left", suffixes=("", "_fc"))
     errs, nerrs, berrs = [], [], {b: [] for b in BASELINES}
+    gerrs, xerrs = {g: [] for g in groups}, {x: [] for x in extras}
     pg = dict(tuple(past.groupby(idc, sort=False)))
     for t in targets:
         col = f"{t}_fc" if f"{t}_fc" in m else None
@@ -122,6 +142,11 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
                 unscored.setdefault(name, []).append(round(fb_errs[-1], 4))
                 continue
             errs.append(e)
+            for a0, b0 in groups:  # the same series scored on a group of steps only
+                gerrs[(a0, b0)].append(series_error(metric, a[a0 - 1:b0], f[a0 - 1:b0], y, s,
+                                                    {q: v[a0 - 1:b0] for q, v in qf.items()} if qf else None))
+            for x in extras:
+                xerrs[x].append(series_error(x, a, f, y, s))
             signed[0] += float(np.nansum(f - a))
             signed[1] += float(np.nansum(np.abs(a)))
             for b, fb in simple_forecasts(y, h, s).items():  # the simple baselines on the same series and window
@@ -134,6 +159,10 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
                  "choose another metric in the passport (MAE, RMSE, WAPE)")
     scores.append(float(np.nanmean(errs)))
     naive_scores.append(float(np.nanmean(nerrs)))
+    for g in groups:
+        group_scores[g].append(float(np.nanmean(gerrs[g])))
+    for x in extras:
+        extra_scores[x].append(float(np.nanmean(xerrs[x])) if np.isfinite(xerrs[x]).any() else float("nan"))
     for b in BASELINES:
         base_scores[b].append(float(np.nanmean(berrs[b])))
     mf = wd / "methods.csv"
@@ -179,6 +208,29 @@ def noise_check():
 
 
 noise = noise_check()
+
+
+def forecast_hash():
+    """One fingerprint of every window's forecast (rounded): equal fingerprints = the same forecasts."""
+    import hashlib
+    h_ = hashlib.sha1()
+    for w in sorted(out.iterdir()):
+        fc_ = pd.read_csv(w / "forecast.csv").sort_values([idc, tsc])
+        h_.update(fc_.round(6).to_csv(index=False).encode())
+    return h_.hexdigest()
+
+
+def forecast_changed(fp):
+    """1 unless this run's forecasts equal the last accepted run's ($AUTOHELIX_PREVIOUS): a step that changes no
+    forecast is not a step, whatever its recipe diff (the gate `forecast_changed regress 0%` rejects it)."""
+    try:
+        old = json.loads((Path(os.environ["AUTOHELIX_PREVIOUS"]) / "output/valid_results.json").read_text())
+    except (KeyError, OSError, ValueError):
+        return 1
+    return 0 if old.get("forecast_hash") == fp else 1
+
+
+fp = forecast_hash()
 Path("output/valid_results.json").write_text(json.dumps(
     {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(float(np.mean(naive_scores)), 6),
      "skill_vs_seasonal_naive": skill(float(np.mean(naive_scores))), "windows": n_win,
@@ -189,23 +241,38 @@ Path("output/valid_results.json").write_text(json.dumps(
      "spread_over_windows": round(float(np.std(scores)), 6),
      "bias": round(signed[0] / signed[1], 4) if signed[1] else None,  # mean (forecast - actual) / mean |actual|
      "error_by_horizon_third": thirds,
+     "horizon_groups": {f"{a}-{b}": round(float(np.mean(v)), 6) for (a, b), v in group_scores.items()},
+     "extra_metrics": {x: round(float(np.nanmean(v)), 6) if np.isfinite(v).any() else None
+                       for x, v in extra_scores.items()},
      "worst_series": {k_: round(v, 4) for k_, v in worst[:20]},
      "fallback_forecasts_per_window": fb_forecasts,
      "fallback_share": round(sum(fb_forecasts.values()) / n_forecasts, 4) if n_forecasts else 0.0,
      "series_without_complete_future_per_window": incomplete,
      "series_scored_with_fallback_error": {"count": len(unscored), "mean_error": round(float(np.mean(fb_errs)), 4)
                                            if fb_errs else None, "series": dict(list(unscored.items())[:20])},
+     "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_changed": forecast_changed(fp),
      "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
 print(f"{n_win} validation windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
       + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level)" if signed[1] else ""))
 print(f"simple baselines: " + ", ".join(f"{b} {v:.4f}" for b, v in bases.items())
       + f"; best {best_base}, skill against it " + (f"{skill(bases[best_base]):+.1%}" if skill(bases[best_base]) is not None else "n/a"))
+if groups or extras:
+    print(", ".join([f"{metric} steps {a}-{b}: {np.mean(v):.4f}" for (a, b), v in group_scores.items()]
+                    + [f"{x} {np.nanmean(v):.4f}" for x, v in extra_scores.items()]))
 if noise:
     print(f"noise check: {noise['verdict']} (change {noise['mean_change']:+.4f}, noise +-{noise['noise_2se']:.4f})")
 tot = sum(v for _, v in worst) or 1.0
 print("error analysis: worst series " + ", ".join(f"{k_} {v:.3f}" for k_, v in worst[:3])
       + f" ({sum(v for _, v in worst[:3]) / tot:.0%} of the summed error); by horizon third {thirds}; "
       f"worst window w{n_win - int(np.argmax(scores))} {max(scores):.4f}")
+if as_of:
+    print(f"known columns {as_of} are estimates (as_of): each window got " + (
+        "their latest issue at its cut (data/vintages.csv), else their value at the cut held flat" if vint is not None
+        else "their value at its cut, held flat, not their actual future (no data/vintages.csv)"))
 if unscored:
     print(f"{len(unscored)} series scored with the fallback error ({metric} undefined for them): valid_results.json")
+if not forecast_changed(fp):
+    print("forecast unchanged: every window's forecast equals the last accepted run's, so this step changes nothing")
 print(f"##autohelix[valid_score={score:.6f}]")
+# every metric config.yaml.tmpl observes must be printed, the baseline included, or the run stops at setup
+print(f"##autohelix[forecast_changed={forecast_changed(fp)}]")

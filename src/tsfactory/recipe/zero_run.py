@@ -20,11 +20,11 @@ import sys
 import time
 from pathlib import Path
 
+import settings
 import yaml
 
 HERE = Path(__file__).resolve().parent  # kit/: the tool's own files
 ROOT = Path.cwd()  # the task folder: kit scripts run from it (tsf, AutoHelix's checks)
-PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as forecast.py
 OCL_MAX = {"TiRex2Model": 320, "Chronos2Model": 1024, "TimesFM2p5Model": 1024}  # DARTS_REFERENCE.md, foundation table
 
 
@@ -77,6 +77,11 @@ def write_table(out, res):
           (f"Your recipe file starts as the best of them: {best}." if best else
            f"None was scored (see the status column); your recipe file starts as {res['start']}, not yet scored."),
           f"Recipes: zero/{fam}/recipes/; full validate.py output: zero/{fam}/runs/.", ""]
+    off = res.get("covariates_off")
+    if off:
+        md += [f"Covariates off: {off['model']} without past and future covariates scores "
+               + (f"{off['score']} (with them: {next(r['score'] for r in rows if r['model'] == off['model'])})."
+                  if off["score"] is not None else f"nothing ({off['status']})."), ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
@@ -93,21 +98,18 @@ def main():
     models = yaml.safe_load((HERE / "zero_models.yaml").read_text())[a.family]
     meta = json.loads((ROOT / "data/task.json").read_text())
     base = yaml.safe_load((HERE / "train_config.yaml").read_text())
-    cut = (meta.get("validation") or {}).get("cutoffs")
-    n_win = len(cut) if cut else min(max(meta.get("test_windows", 2), 2), 10)  # as validate.py
+    n_win = None  # validate.py's window count, from its first result
     out = ROOT / "zero" / a.family
     shutil.rmtree(out, ignore_errors=True)
     for d in ("recipes", "runs", "logs"):
         (out / d).mkdir(parents=True)
     rows, baselines = [], None
-    allowed = ROOT / "licenses.yaml"
-    allow_nc = allowed.exists() and (yaml.safe_load(allowed.read_text()) or {}).get("allow_noncommercial")
+    chosen = settings.load(ROOT)
     for name, entry in models.items():
-        lic = entry.get("license")
-        if lic and lic not in PERMISSIVE and not allow_nc:  # opt-in: see the header of zero_models.yaml
+        if why := settings.why_not(name, entry, chosen):  # the task's settings.yaml: see the header of zero_models.yaml
             rows.append({"model": name, "class": entry["model"]["class"], "score": None, "spread": None, "minutes": 0.0,
-                         "status": f"not run: weights under {lic} (tsf train --allow-noncommercial runs it)"})
-            print(f"{a.family} {name}: skipped, weights under {lic}", flush=True)
+                         "status": f"not run: {why}"})
+            print(f"{a.family} {name}: skipped, {why}", flush=True)
             continue
         rp = out / "recipes" / f"{name}.yaml"
         rp.write_text(yaml.safe_dump(recipe_for(entry, base, meta), sort_keys=False))
@@ -118,6 +120,7 @@ def main():
         row["status"], row["minutes"] = st, round(t1 / 60, 1)
         if st == "ok":
             res = json.loads((ROOT / "output/valid_results.json").read_text())
+            n_win = n_win or res["windows"]
             shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
             fb = res.get("fallback_share", 0.0)
             if fb >= 1:  # every forecast came from the fallback: the model never forecast (history too short for it)
@@ -131,12 +134,24 @@ def main():
         print(f"{a.family} {name}: {st} {row['score'] or ''} ({row['minutes']} min)", flush=True)
     done = sorted([r for r in rows if r["score"] is not None], key=lambda r: r["score"])
     best = done[0]["model"] if done else None
+    off = None
+    if best and (meta.get("known_dynamic_columns") or meta.get("past_dynamic_columns")):
+        # do the covariates help? the best model again without them (the branch's agent reads it, it does not guess)
+        r = yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text())
+        r["covariates"] = {**(r.get("covariates") or {}), "past": False, "future": False}
+        for k in ("lags_past_covariates", "lags_future_covariates"):  # trees: no covariates, no covariate lags
+            r["model"].get("params", {}).pop(k, None)
+        rp = out / "recipes" / f"{best}-covariates-off.yaml"
+        rp.write_text(yaml.safe_dump(r, sort_keys=False))
+        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-covariates-off.txt")
+        off = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
+               if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
     shutil.copy(out / "recipes" / f"{start}.yaml", ROOT / "recipes" / f"{a.family}.yaml")
     res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "models": rows}
+           "covariates_off": off, "models": rows}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)
     print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")

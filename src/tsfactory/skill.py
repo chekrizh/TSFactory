@@ -77,6 +77,12 @@ def export_skill(dest: Path, force: bool = False) -> None:
         sys.exit(f"Could not write skill to {dest}: {e}")
 
 
+def installed(project: Path) -> bool:
+    """The skill is where some agent discovers it: in the user's folders or this project's."""
+    places = [Path.home() / d for d in USER_LOCATIONS.values()] + [project / d for d in PROJECT_LOCATIONS.values()]
+    return any((d / SKILL_NAME / "SKILL.md").exists() for d in places)
+
+
 def add_parser(sub) -> None:
     p = sub.add_parser("skill", help="install the skill for your agent (claude-code, codex, opencode)")
     ss = p.add_subparsers(dest="skill_command", required=True)

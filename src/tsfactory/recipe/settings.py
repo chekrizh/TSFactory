@@ -1,0 +1,81 @@
+"""The person's choices for one task: settings.yaml in the task folder, written by `tsf train` flags.
+
+Which zero_models.yaml entries may run (non-commercial weights, slow models, excluded ones), how many CPU cores a
+model may take, and the score at which a branch stops. forecast.py refuses a ruled-out model, so a branch's agent
+cannot bring it back; zero_run.py skips it. Also AutoHelix's stop command: `python kit/settings.py stop`."""
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}
+DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None}
+HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
+# allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
+#   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
+# cores: CPU cores one model may take (null: all). target_score: a branch stops once its validation score is at or
+#   below it (null: no such stop).
+"""
+
+
+def load(task: Path = Path(".")) -> dict:
+    s = dict(DEFAULT)
+    for f in ("licenses.yaml", "settings.yaml"):  # licenses.yaml: tasks made before settings.yaml
+        if (task / f).exists():
+            s.update(yaml.safe_load((task / f).read_text()) or {})
+    return s
+
+
+def save(task: Path, s: dict) -> None:
+    (task / "settings.yaml").write_text(HEADER + yaml.safe_dump(s, sort_keys=False))
+
+
+def why_not(name: str, entry: dict, s: dict):
+    """Why the settings rule out this zero_models.yaml entry (with the flag that allows it), or None."""
+    lic = entry.get("license")
+    if name in (s.get("exclude") or []):
+        return "excluded (settings.yaml exclude)"
+    if lic and lic not in PERMISSIVE and not s.get("allow_noncommercial"):
+        return f"weights under {lic} (tsf train --allow-noncommercial runs it)"
+    if entry.get("slow") and not s.get("allow_slow"):
+        return "slow (tsf train --allow-slow runs it)"
+    return None
+
+
+def matches(entry: dict, spec: dict) -> bool:
+    """A recipe's model is the entry's model: same class, and same inner model where the class wraps several
+    (StatsForecastModel AutoARIMA vs AutoETS, RNNModel LSTM)."""
+    m = entry["model"]
+    inner = (m.get("params") or {}).get("model")
+    return m["class"] == spec["class"] and (inner is None or inner == (spec.get("params") or {}).get("model"))
+
+
+def refusal(spec: dict, zero_models: dict, s: dict):
+    """The message for a recipe model the settings rule out, or None."""
+    for fam in zero_models.values():
+        for name, e in fam.items():
+            if matches(e, spec) and (why := why_not(name, e, s)):
+                return f"{spec['class']} ({name}): {why}"
+    return None
+
+
+def stop() -> int:
+    """AutoHelix stop command: 0 (stop) once the accepted validation score reaches target_score, else 1."""
+    try:
+        target = load()["target_score"]
+        if target is None:
+            return 1
+        score = json.loads(Path(os.environ["AUTOHELIX_METRICS"]).read_text())["valid_score"]
+        if score <= float(target):
+            print(f"valid_score {score} <= target_score {target}")
+            return 0
+        return 1
+    except (OSError, KeyError, ValueError, TypeError, yaml.YAMLError) as e:  # exit 1 would read as "keep going"
+        print(f"stop check failed: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["stop"]:
+    sys.exit(stop())

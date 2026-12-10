@@ -41,13 +41,14 @@ from pathlib import Path
 import yaml
 
 from tsfactory import entry, skill
+from tsfactory.recipe import settings as task_settings
 
 PKG = Path(__file__).resolve().parent
 RECIPE, PREP = PKG / "recipe", PKG / "prep"
 FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # foundation, trees, neural, statistical
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
-                "forecast_new.py")
+                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -56,17 +57,15 @@ Yours to read: REQUEST.md (what was asked), PREP.md (data decisions and open que
 champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as given), prep.py (turns raw/ into data/),
 data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
 family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/).
-licenses.yaml: whether non-commercial model weights may run.
+settings.yaml: your choices for training (which models may run, CPU cores, a target score); `tsf train` flags set them.
 
 kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
 is not edited. `tsf status .` says where the task is.
 """
 STUB = entry.STUB  # in the prep.py stub
-LICENSES = """# Pretrained models whose weights are not under a permissive licence (`license` in zero_models.yaml) run only
-# when this is true: a forecast made with them may not be usable commercially. `tsf train --allow-noncommercial` sets it.
-allow_noncommercial: {}
-"""
 PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as recipe/forecast.py
+MIN_ITERATIONS = 7  # kit/stage_gate.py: 5 stages, one try each, + 2
+DEFAULT_ITERATIONS = 10  # per family when no stop is given: earlier branches' last real gain came at iterations 7-12
 GIT = ["git", "-c", "user.name=tsf", "-c", "user.email=tsf@localhost"]
 
 
@@ -243,6 +242,14 @@ def task(path) -> Path:
     return t
 
 
+def copy(src: Path, dst: Path):
+    """A file, or a folder (kit/stages/) without its caches."""
+    if src.is_dir():
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+    else:
+        shutil.copy(src, dst)
+
+
 def commit(t: Path, msg: str, *paths):
     sh(*GIT, "-C", t, "add", "-A", *paths)
     if subprocess.run(GIT + ["-C", str(t), "diff", "--cached", "--quiet"], check=False).returncode:
@@ -260,16 +267,23 @@ def prep_written(t: Path) -> bool:
     return STUB not in (t / "prep.py").read_text()
 
 
-def autohelix_run(t: Path, env: Path, config: str, a) -> int:
+def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None) -> int:
     """One AutoHelix run of autohelix/CONFIG; it lands its accepted code on the checked-out branch (--land auto).
     Watched: once an iteration's agent is refused its tools, the run is asked to stop after that iteration (the rest
     would be refused too and cost money for nothing); it then counts as failed."""
-    cmd = [env / "bin/autohelix", "run", config, "-n", a.iterations, "--why", f"tsf {a.command}"]
+    n = a.iterations
+    if n is None and not (a.time or a.cost):  # no stop given: the default count; with --time or --cost only, no count
+        n = 3 if config == "prep" else DEFAULT_ITERATIONS
+    if n is not None and config != "prep" and int(n) < MIN_ITERATIONS:  # the stage gate needs one try per stage + 2
+        print(f"{config}: -n {n} raised to {MIN_ITERATIONS} (one try per recipe stage + 2)", flush=True)
+        n = MIN_ITERATIONS
+    cmd = [env / "bin/autohelix", "run", config, "--why", f"tsf {a.command}"] + (["-n", n] if n is not None else [])
+    cmd += ["--land", "manual"] if land_manual else []
     cmd += ["--time", a.time] if a.time else []
     cmd += ["--cost", a.cost] if a.cost else []
     runs = t / ".autohelix/runs"
     before = set(runs.glob("*"))
-    p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env))
+    p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env), stdout=log, stderr=log)
     stopped = False
     while p.poll() is None:
         time.sleep(WATCH)
@@ -352,6 +366,10 @@ def cmd_init(a):
         shutil.rmtree(t, ignore_errors=True)
         raise
     print(f"{t}\nnext: tsf prep {a.dir}")
+    if not skill.installed(Path.cwd()):  # run by hand or by an agent without the skill: it misses the starting questions
+        print("note: no agent has the TSFactory skill installed, so an agent driving tsf does not know its starting "
+              "questions (machine load, when to stop, models left off): `tsf skill install --agent claude-code "
+              "--scope user` (or codex / opencode)")
 
 
 def make_task(t: Path, a):
@@ -366,13 +384,13 @@ def make_task(t: Path, a):
     (t / "REQUEST.md").write_text(request.strip() + "\n")
     (t / KIT).mkdir()
     for f in RECIPE_FILES:
-        shutil.copy(RECIPE / f, t / KIT / f)
+        copy(RECIPE / f, t / KIT / f)
     for f in PREP_FILES:
         shutil.copy(PREP / f, t / KIT / f)
     shutil.copy(PREP / "prep.py", t / "prep.py")  # the task's own code (the agent writes it): top level, with its data
     (t / "README.md").write_text(TASK_README)
     (t / "PREP.md").write_text("# Data preparation decisions\n")
-    (t / "licenses.yaml").write_text(LICENSES.format("false"))
+    task_settings.save(t, dict(task_settings.DEFAULT))
     shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
     extra = f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings())])}\n" if claude else ""
@@ -413,13 +431,6 @@ def cmd_prep(a):
     print(f"data/ ready ({t / 'data'})\nnext: tsf train {a.dir}")
 
 
-def noncommercial(t: Path) -> list:
-    """(name, licence) of the zero-run models whose weights are not under a permissive licence."""
-    zm = yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
-    return [(n, e["license"]) for fam in zm.values() for n, e in fam.items()
-            if e.get("license") and e["license"] not in PERMISSIVE]
-
-
 def cmd_train(a):
     t = task(a.dir)
     failed = train(t, ensure_env(), a)
@@ -434,16 +445,20 @@ def train(t: Path, env: Path, a) -> list:
     """Zero run of each family not run yet, then one AutoHelix run per family; returns the families whose run failed."""
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
-    if a.allow_noncommercial:
-        (t / "licenses.yaml").write_text(LICENSES.format("true"))
-        commit(t, "Licences: non-commercial model weights allowed", "licenses.yaml")
-    lic = t / "licenses.yaml"
-    allowed = lic.exists() and (yaml.safe_load(lic.read_text()) or {}).get("allow_noncommercial")
-    if nc := noncommercial(t):
-        print(("Allowed" if allowed else "Not run (--allow-noncommercial runs them)") + ": "
-              + ", ".join(f"{n} ({l})" for n, l in nc), flush=True)
+    s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
+    off = {}
+    for fam in zm.values():
+        for n, e in fam.items():
+            if why := task_settings.why_not(n, e, s):
+                off.setdefault(why, []).append(n)
+    for why, names in off.items():
+        print(f"Not run, {why}: {', '.join(names)}", flush=True)
     fams = a.family or FAMILIES
     unscored = []
+    for f in list(fams):
+        if all(task_settings.why_not(n, e, s) for n, e in zm[f].items()):  # nothing of it may run: no zero run, no branch
+            print(f"{f}: every model of this family is ruled out (above); no zero run, no branch", flush=True)
+            fams = [x for x in fams if x != f]
     for f in fams:  # the zero run: no agent, deterministic; once per family (it would overwrite a landed recipe)
         if zero_best(t, f):
             continue  # a zero run that scored no model is not done: it runs again
@@ -454,7 +469,11 @@ def train(t: Path, env: Path, a) -> list:
             unscored.append(f)
     if getattr(a, "zero_only", False):
         return unscored
-    failed = unscored + [f for f in fams if f not in unscored and autohelix_run(t, env, f, a)]
+    todo = [f for f in fams if f not in unscored]
+    if getattr(a, "parallel", False) and len(todo) > 1:
+        failed = unscored + parallel_runs(t, env, todo, a)
+    else:
+        failed = unscored + [f for f in todo if autohelix_run(t, env, f, a)]
     runs = branch_runs(t)
     for f in fams:  # a run whose every iteration lost its agent (not signed in, no quota) did nothing: say so
         last = (runs.get(f) or [None])[-1]
@@ -472,6 +491,59 @@ def zero_best(t: Path, family: str):
         return json.loads((t / "zero" / family / "results.json").read_text()).get("best")
     except (OSError, ValueError):
         return None
+
+
+def settings_from_flags(t: Path, a) -> dict:
+    """settings.yaml updated by this command's flags (a flag not given keeps the task's earlier choice); committed,
+    since AutoHelix runs refuse uncommitted changes."""
+    s = task_settings.load(t)
+    new = dict(s)
+    if getattr(a, "allow_noncommercial", False):
+        new["allow_noncommercial"] = True
+    if getattr(a, "allow_slow", False):
+        new["allow_slow"] = True
+    if getattr(a, "exclude", None):
+        new["exclude"] = sorted(set(new.get("exclude") or []) | {x for e in a.exclude for x in e.split(",") if x})
+    if getattr(a, "cores", None):
+        new["cores"] = int(a.cores)
+    if getattr(a, "target_score", None) is not None:
+        new["target_score"] = float(a.target_score)
+    if new != s or not (t / "settings.yaml").exists():
+        task_settings.save(t, new)
+        commit(t, "Settings: " + ", ".join(f"{k}={v}" for k, v in new.items() if v != s.get(k)) or "Settings",
+               "settings.yaml")
+    return new
+
+
+def parallel_runs(t: Path, env: Path, fams: list, a) -> list:
+    """One AutoHelix run per family at once (--parallel), each logged to .tsf/<family>.log. Landing is manual, since
+    a run that lands first moves the branch and the others' fast-forward would be refused; their refs are merged
+    after all ended (each edits only its own recipe). Returns the families whose run or merge failed."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    (t / ".tsf").mkdir(exist_ok=True)
+    runs = t / ".autohelix/runs"
+    before = set(runs.glob("*"))
+
+    def one(f):
+        with open(t / ".tsf" / f"{f}.log", "w") as log:
+            return autohelix_run(t, env, f, a, land_manual=True, log=log)
+
+    print(f"branches at once: {', '.join(fams)} (logs: .tsf/<family>.log)", flush=True)
+    with ThreadPoolExecutor(len(fams)) as ex:
+        rcs = dict(zip(fams, ex.map(one, fams)))
+    failed = [f for f, rc in rcs.items() if rc]
+    for d in sorted(set(runs.glob("*")) - before):
+        f = next((x for x in fams if f"-{x}-" in d.name), None)
+        ref = f"refs/autohelix/{d.name}"
+        if f is None or subprocess.run([*GIT, "-C", str(t), "rev-parse", "-q", "--verify", ref],
+                                       capture_output=True, check=False).returncode:
+            continue  # no accepted code
+        if subprocess.run([*GIT, "-C", str(t), "merge", "--no-edit", "-q", ref], capture_output=True, check=False).returncode:
+            subprocess.run([*GIT, "-C", str(t), "merge", "--abort"], check=False)
+            print(f"{f}: its accepted code ({ref}) did not merge cleanly; merge it by hand", flush=True)
+            failed.append(f)
+    return failed
 
 
 def cmd_batch(a):
@@ -545,7 +617,8 @@ def families(t: Path) -> list:
         zmodel = (z or {}).get("best")
         zbest = next((m["score"] for m in (z or {}).get("models", []) if m["model"] == zmodel), None)
         rs = runs.get(f, [])
-        last = rs[-1] if rs else None
+        tipped = [x for x in rs if x["tip"] and x["score"] is not None]  # a later idle run must not hide an earlier tip
+        last = min(tipped, key=lambda x: x["score"]) if tipped else (rs[-1] if rs else None)
         bscore = last["score"] if last else None
         row = {"family": f, "zero": z, "zero_model": zmodel, "zero_best": zbest, "runs": rs, "branch_score": bscore,
                "iterations": sum(x["iterations"] for x in rs), "accepted": sum(x["accepted"] for x in rs),
@@ -626,8 +699,9 @@ def report(t: Path) -> str:
     shutil.rmtree(ch, ignore_errors=True)
     ch.mkdir()
     shutil.copy(best["recipe"], ch / "recipe.yaml")
-    for f in ("forecast.py", "metrics.py"):  # with recipe.yaml: run from the task folder as
-        shutil.copy(t / KIT / f, ch / f)  # RECIPE=champion/recipe.yaml python champion/forecast.py WINDOW_DIR
+    for f in ("forecast.py", "metrics.py", "stages", "settings.py"):  # with recipe.yaml: run from the task folder as
+        if (t / KIT / f).exists():  # RECIPE=champion/recipe.yaml python champion/forecast.py WINDOW_DIR (settings.py:
+            copy(t / KIT / f, ch / f)  # not in tasks made before it)
     (ch / "score.json").write_text(json.dumps({
         "family": best["family"], "metric": metric, "valid_score": best["score"], "source": best["source"],
         "from": best["where"], "best_simple_baseline": {base_name: bases[base_name]} if base_name else None,
@@ -733,14 +807,16 @@ def main():
     p.add_argument("--agent", default="claude-code", choices=["claude-code", "codex", "opencode"])
     p.add_argument("--model", help="agent model [claude-sonnet-5-5 for claude-code, else the CLI's default]")
     p.add_argument("--prep-model", help="model for the prep agent [claude-opus-5-5 for claude-code, else --model]")
-    p.add_argument("--agent-timeout", default="20m", help="one agent turn [20m]")
-    p.add_argument("--pipeline-timeout", default="60m", help="one validation of a recipe, all windows [60m]")
+    # Time limits only catch a hang; they must not cut a slow hypothesis (a tuned ensemble can take hours). Cost is
+    # limited by -n and --cost, not by time.
+    p.add_argument("--agent-timeout", default="2h", help="one agent turn, a hang guard [2h]")
+    p.add_argument("--pipeline-timeout", default="12h", help="one validation of a recipe, all windows; a hang guard [12h]")
     for name, n, more, hlp in (("prep", "3", "", "agent writes prep.py, then data/"),
                                ("train", "10", " per family", "zero run and branches"),
                                ("batch", "10", " per family", "train and report every prepared task under DIR")):
         p = sub.add_parser(name, help=hlp)
         p.add_argument("dir")
-        p.add_argument("-n", "--iterations", default=n, help=f"agent iterations per run [{n}]")
+        p.add_argument("-n", "--iterations", help=f"agent iterations per run [{n}; none with only --time or --cost]")
         p.add_argument("--time", help=f"wall clock per run{more}, e.g. 2h")
         p.add_argument("--cost", help=f"USD per run{more}")
         p.add_argument("--foreground", action="store_true",
@@ -754,6 +830,17 @@ def main():
                            help="only the zero run, no branches (e.g. before copying the task to compare agent models)")
             p.add_argument("--allow-noncommercial", action="store_true",
                            help="also models whose weights are not under a permissive licence (kept for the task)")
+            p.add_argument("--allow-slow", action="store_true",
+                           help="also the models marked slow in kit/zero_models.yaml: neural, RandomForest, AutoARIMA "
+                                "(kept for the task)")
+            p.add_argument("--exclude", action="append", metavar="MODEL",
+                           help="leave out these models (names in kit/zero_models.yaml, comma-separated or repeated; "
+                                "kept for the task); forecast.py refuses them in the branches too")
+            p.add_argument("--cores", type=int, help="CPU cores one model may take [all] (kept for the task)")
+            p.add_argument("--target-score", type=float,
+                           help="a branch stops once its validation score is at or below this (kept for the task)")
+            p.add_argument("--parallel", action="store_true",
+                           help="the family branches at once instead of one after another (each may take --cores)")
     for name in ("status", "report", "reproduce"):
         sub.add_parser(name).add_argument("dir")
     p = sub.add_parser("forecast", help="the champion's forecast on fresh raw files")

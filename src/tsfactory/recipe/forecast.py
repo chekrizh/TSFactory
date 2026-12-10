@@ -16,10 +16,15 @@ import time
 import warnings
 from pathlib import Path
 
+import settings as task_settings
+import yaml
+
+CORES = task_settings.load()["cores"]  # settings.yaml of the task (cwd); before the libraries read these variables
+if CORES:  # numpy's BLAS, LightGBM, XGBoost and torch take their thread counts from these at import
+    for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        os.environ[v] = str(CORES)
 import numpy as np
 import pandas as pd
-import yaml
-from pandas.tseries.frequencies import to_offset
 
 warnings.filterwarnings("ignore")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -28,7 +33,6 @@ import logging
 logging.disable(logging.WARNING)
 
 import darts.models as dm
-from metrics import series_error
 from darts import TimeSeries
 from darts.dataprocessing import transformers as dt
 from darts.dataprocessing.transformers import (
@@ -38,8 +42,17 @@ from darts.dataprocessing.transformers import (
 )
 from darts.models.forecasting.forecasting_model import LocalForecastingModel
 from darts.models.forecasting.torch_forecasting_model import TorchForecastingModel
+from metrics import auto_windows, series_error
+from stages import combine as combine_stage
+from stages import covariates as cov_stage
+from stages import post as post_stage
+from stages import steps
+from stages import target as target_stage
 
 HERE = Path(__file__).resolve().parent
+# Rolling windows inside a window's past for ensemble weights and tuning: AutoGluon's rule, as for the validation
+# windows (metrics.auto_windows: 5/3/2 by series count, capped by history), unless the recipe sets `windows`. With
+# fewer than combine.MIN_WINDOWS (3) learnable windows, learned combining falls back to equal weights.
 
 
 def namespaces():
@@ -107,6 +120,11 @@ def load(wdir, meta, cfg):
     fut = fut.sort_values([idc, tsc], kind="stable")
     ids = list(dict.fromkeys(fut[idc]))
     past = past[past[idc].isin(ids)].sort_values([idc, tsc])
+    for c, a in (meta.get("availability") or {}).items():  # a past column published `lag` steps late: at t the model
+        # sees its value at t - lag, the same in validation (full history) and in use (the last lag steps not yet out)
+        if c in pastc:  # ponytail: shifts rows, assumes no missing rows in the grid; max_age / weekday rules if needed
+            past[c] = past.groupby(idc)[c].shift(int(a["lag"]))
+    own_start = cfg.get("series", {}).get("own_start", False)
     n_keep = cfg.get("series", {}).get("train_length")
     if n_keep:
         past = past.groupby(idc, sort=False).tail(int(n_keep))
@@ -119,7 +137,8 @@ def load(wdir, meta, cfg):
     how_fill = cfg.get("series", {}).get("fill") or "auto"
     fill = MissingValuesFiller(fill=0.0 if how_fill == "zero" else "auto")
     season = max(1, meta["seasonality"])
-    fourier = cfg.get("covariates", {}).get("fourier") or []
+    on_data = [(n, resolve(sp, {"season": season, "horizon": meta["horizon"]}))
+               for n, sp in cov_steps(cfg) if n in cov_stage.ON_DATA]
 
     def to_ts(df, cols, sid):
         s = TimeSeries.from_dataframe(df, time_col=tsc, value_cols=cols, fill_missing_dates=True, freq=freq)
@@ -142,28 +161,29 @@ def load(wdir, meta, cfg):
     data = {}
     for i in ids:
         p, f = pg.get(i), fg[i]
-        y = to_ts(p, targets, i) if p is not None and p[targets].notna().any().any() else None
-        pc = to_ts(p, pastc, i) if pastc and y is not None else None
+        seen = p[targets].notna().any(axis=1).to_numpy().nonzero()[0] if p is not None else []
+        # the target ends at its last observed value (its own end), never filled forward; only inner gaps are filled.
+        # series.own_start: it starts at its first non-zero value (zeros before it: a store not yet open); all zeros: kept
+        lit = (p[targets].fillna(0) != 0).any(axis=1).to_numpy().nonzero()[0] if own_start and p is not None else []
+        y = to_ts(p.iloc[(lit[0] if len(lit) else 0):seen[-1] + 1], targets, i) if len(seen) else None
+        # steps between the series' own end and the first forecast step: forecast that much further, keep the last h
+        gap = max(len(pd.date_range(y.end_time(), f[tsc].iloc[0], freq=freq)) - 2, 0) if y is not None else 0
+        cols = {"past": pastc, "future": known}
+        if y is not None:
+            for n, sp in on_data:  # covariate steps on this series' rows (stages/covariates.py)
+                p, f, cols = cov_stage.ON_DATA[n](p, f, cols, sp, {"meta": meta})
+        pc = to_ts(p, cols["past"], i) if cols["past"] and y is not None else None
         fc = None
-        if (known or fourier) and y is not None:
-            both = pd.concat([p[[tsc] + known], f[[tsc] + known]]).drop_duplicates(tsc, keep="last")
-            both = pd.concat([both.reset_index(drop=True), fourier_terms(both[tsc], freq, fourier)], axis=1)
-            fc = to_ts(both, [c for c in both.columns if c != tsc], i)
-        data[i] = {"y": y, "past": pc, "future": fc, "fut_ts": f[tsc].to_numpy()}
+        if cols["future"] and y is not None:
+            both = pd.concat([p[[tsc] + cols["future"]], f[[tsc] + cols["future"]]]).drop_duplicates(tsc, keep="last")
+            fc = to_ts(both.reset_index(drop=True), cols["future"], i)
+        data[i] = {"y": y, "past": pc, "future": fc, "fut_ts": f[tsc].to_numpy(), "gap": gap}
     return data
 
 
-def fourier_terms(ts, freq, spec):
-    """sin/cos pairs per {period: P (in steps, may be fractional), k: pairs}, from the step number since 1970."""
-    off = to_offset(freq)
-    rule = off.rule_code.replace("MS", "M").replace("QS", "Q").replace("YS", "Y")
-    t = pd.DatetimeIndex(ts).to_period(rule).asi8 / max(off.n, 1)
-    cols = {}
-    for f in spec:
-        for j in range(1, int(f.get("k", 1)) + 1):
-            a = 2 * np.pi * j * t / float(f["period"])
-            cols[f"sin{f['period']}_{j}"], cols[f"cos{f['period']}_{j}"] = np.sin(a), np.cos(a)
-    return pd.DataFrame(cols)
+def cov_steps(cfg):
+    return steps((cfg.get("covariates") or {}).get("steps"), {**cov_stage.ON_DATA, **cov_stage.ON_TARGET},
+                 "covariates.steps")
 
 
 def split_targets(data, targets, joint):
@@ -189,39 +209,28 @@ def device(cfg):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
-PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}
-
-
-def licence_check(name):
-    """Stop on a model whose pretrained weights are not under a permissive licence, unless the task allows them.
-
-    Licences are the `license` fields of zero_models.yaml; the task's choice is licenses.yaml (tsf train
-    --allow-noncommercial). A forecast made with such weights may not be usable commercially, so it is opt-in."""
+def settings_check(spec):
+    """Stop on a model the task's settings rule out (settings.yaml: non-commercial weights, slow, excluded), so a
+    branch cannot bring it back. Without zero_models.yaml beside this file (a champion copied elsewhere) no check."""
     zm = HERE / "zero_models.yaml"
-    if not zm.exists():
-        return
-    lic = {e["model"]["class"]: e["license"] for fam in yaml.safe_load(zm.read_text()).values()
-           for e in fam.values() if e.get("license")}
-    if name not in lic or lic[name] in PERMISSIVE:
-        return
-    allowed = Path("licenses.yaml")  # the task's choice, in the task folder (cwd)
-    if allowed.exists() and (yaml.safe_load(allowed.read_text()) or {}).get("allow_noncommercial"):
-        return
-    sys.exit(f"{name}: its weights are under {lic[name]}, not a permissive licence, and this task does not allow such "
-             "models (`tsf train --allow-noncommercial` allows them)")
+    if zm.exists() and (why := task_settings.refusal(spec, yaml.safe_load(zm.read_text()), task_settings.load())):
+        sys.exit(f"{why}: this task's settings.yaml does not allow it")
 
 
-def make_model(spec, ctx, params=None):
+def make_model(spec, ctx):
     p = resolve(dict(spec.get("params") or {}), ctx)
-    if params:
-        p.update(params)
-    licence_check(spec["class"])
+    settings_check(spec)
     cls = find_class(spec["class"])
     if isinstance(p.get("input_chunk_length"), list):  # foundation models take a (min, max) context range
         p["input_chunk_length"] = tuple(p["input_chunk_length"])
     if issubclass(cls, TorchForecastingModel):
         p["pl_trainer_kwargs"] = {"accelerator": device(ctx["cfg"]), "enable_progress_bar": False,
                                   "enable_model_summary": False, "logger": False, **p.get("pl_trainer_kwargs", {})}
+    if cls.__name__ in ("RandomForestModel", "RandomForest"):  # sklearn's forest uses one core unless told; LightGBM,
+        # XGBoost, CatBoost and torch take all cores by default, local models run per series in parallel (fit_predict)
+        p.setdefault("n_jobs", int(ctx["cfg"].get("fit", {}).get("n_jobs") or CORES or -1))
+    if cls.__name__ == "CatBoostModel" and CORES:  # CatBoost takes all cores whatever OpenMP says
+        p.setdefault("thread_count", CORES)
     return cls(**p)
 
 
@@ -234,12 +243,13 @@ def covs(model, units, use):
     return kw
 
 
-def fit_predict(spec, units, ys, ctx, params=None):
+def fit_predict(spec, units, ys, ctx):
     """Fit spec on the (transformed) target series ys and predict h steps; returns one TimeSeries per unit."""
-    h, cfg = ctx["horizon"], ctx["cfg"]
+    g = max([u["gap"] for u in units] or [0])  # a series whose target ends before the cut forecasts g steps more
+    h, cfg = ctx["horizon"] + g, ctx["cfg"]  # sliced to the horizon in run_member
     use = cfg.get("covariates", {})
     ns = cfg.get("predict", {}).get("num_samples")  # default: local models their own point forecast, others 200
-    model = make_model(spec, ctx, params)
+    model = make_model(spec, ctx)
     ns = int(ns) if ns else (1 if isinstance(model, LocalForecastingModel) else 200)
     if ns == 1 and isinstance(model, TorchForecastingModel) and getattr(model, "likelihood", None) is not None:
         ns = 200  # one sample of a torch likelihood is a random draw, not the median
@@ -247,14 +257,18 @@ def fit_predict(spec, units, ys, ctx, params=None):
         from joblib import Parallel, delayed
 
         def one(u, y):
-            m = make_model(spec, ctx, params)
+            m = make_model(spec, ctx)
             kw = {k: v[0] for k, v in covs(m, [u], use).items()}
             y = y.astype(np.float64)  # some local models (FourTheta) fail on float32
             m.fit(y, **kw)
             return m.predict(h, num_samples=ns if m.supports_probabilistic_prediction else 1, **kw)
-        n_jobs = int(cfg.get("fit", {}).get("n_jobs") or os.cpu_count() or 1)
+        n_jobs = int(cfg.get("fit", {}).get("n_jobs") or CORES or os.cpu_count() or 1)
         return Parallel(n_jobs=n_jobs if len(ys) > 1 else 1)(delayed(one)(u, y) for u, y in zip(units, ys))
     kw = covs(model, units, use)
+    if g and kw.get("past_covariates"):  # h + g steps beyond output_chunk_length need past covariates g steps past the
+        # cut: they hold their value at the cut (known then); fit sees the series as they are
+        kw = {**kw, "past_covariates": [p.append_values(np.repeat(p.all_values(copy=False)[-1:], g, axis=0))
+                                        for p in kw["past_covariates"]]}
     fit_kw = {**kw}
     val = int(cfg.get("fit", {}).get("val_length", 0) or 0)
     if val and isinstance(model, TorchForecastingModel) and all(len(y) > val + 2 * model.min_train_series_length
@@ -270,122 +284,99 @@ def fit_predict(spec, units, ys, ctx, params=None):
     return model.predict(h, series=ys, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
 
 
-def holdout_score(spec, data, meta, ctx, params, n_windows):
-    """Mean task metric of spec (with params) over the last n_windows horizons of each series (rolling origins).
+def hold_as_of(d, meta):
+    """A history cut for an inner check: an as_of known column (an estimate, known_dynamic_kind) keeps after the cut
+    the value it had at the cut, what was known then, not its later actual values."""
+    f, y = d.get("future"), d.get("y")
+    cols = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and f is not None
+            and c in f.components]
+    if not cols or y is None:
+        return d
+    i, j = f.get_index_at_point(y.end_time()), [list(f.components).index(c) for c in cols]
+    v = f.all_values().copy()
+    v[i + 1:, j, :] = v[i, j, :]
+    return {**d, "future": f.with_values(v)}
+
+
+def holdout_score(spec, data, meta, ctx, n_windows, step=None, store=None):
+    """Mean task metric of spec over the last n_windows horizons of each series (rolling origins `step` apart, default
+    one horizon). store: a list that gets every (series, window) forecast for the combine stage (stages/combine.py),
+    fallback forecasts included (the final forecast uses them too).
 
     The whole member pipeline (log1p, diff, scaling, transforms, fit, back-transform) runs on the history cut before
     each window, and the forecast is scored on the original scale, as validate.py scores the final forecast."""
     h, s = ctx["horizon"], ctx["season"]
+    lens = [len(d["y"]) for d in data.values() if d["y"] is not None]
+    st = int(step or h)
+    n_windows = auto_windows(lens, h, n_windows, st)  # None: AutoGluon's count; always capped by history
     scores = []
     for w in range(n_windows, 0, -1):
-        cut = w * h
-        dw = {i: {**d, "y": d["y"][:-cut] if d["y"] is not None and len(d["y"]) > cut + s else None}
-              for i, d in data.items()}
-        out, _, how = run_member(spec, dw, meta, {**ctx, "inner": True}, params)
+        cut = (w - 1) * st + h
+        dw = {i: hold_as_of({**d, "y": d["y"][:-cut] if d["y"] is not None and len(d["y"]) > cut + s else None,
+                             "gap": 0}, meta) for i, d in data.items()}
+        out, _, how = run_member(spec, dw, meta, {**ctx, "inner": True})
         for (i, t), v in out.items():
-            if how[(i, t)] != "model":
+            if dw[i]["y"] is None:  # too short for this window: no actual to score against
                 continue
             y = data[i]["y"] if t is None else data[i]["y"][t]
             n0 = len(dw[i]["y"])
             yv = y.values()
-            scores.append(series_error(ctx["metric"], yv[n0:n0 + h], np.median(v, 2), yv[:n0], s))
+            pt = np.median(v, 2)
+            if store is not None and len(yv) >= n0 + h:
+                ts = y.time_index[n0:n0 + h].to_numpy()
+                for c in range(yv.shape[1]):
+                    store.append({"key": (i, t if t is not None else y.components[c]), "w": -w, "ts": ts,
+                                  "a": yv[n0:n0 + h, c], "f": pt[:, c], "b": combine_stage.baselines(yv[:n0, c], h, s),
+                                  "scale": combine_stage.scale_of(yv[:n0, c], s)})
+            if how[(i, t)] == "model":
+                scores.append(series_error(ctx["metric"], yv[n0:n0 + h], pt, yv[:n0], s))
     return float(np.nanmean(scores)) if scores else np.inf
 
 
-def search(spec, data, meta, ctx):
-    """Pick params from spec['search'] (a grid) by holdout_score over `search_windows` rolling origins."""
-    grid = spec.get("search") or {}
-    if not grid:
-        return None
-    keys, nw = list(grid), int(spec.get("search_windows", 3))
-    best, best_score = None, np.inf
-    for combo in itertools.product(*[grid[k] for k in keys]):
-        params = resolve(dict(zip(keys, combo)), ctx)
-        try:
-            sc = holdout_score(spec, data, meta, ctx, params, nw)
-        except (ValueError, RuntimeError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError) as e:  # an invalid combination is skipped, not fatal
-            print(f"search: {dict(zip(keys, combo))} failed: {type(e).__name__}: {e}", file=sys.stderr)
-            continue
-        print(f"search: {dict(zip(keys, combo))} -> {ctx['metric']} {sc:.4f} over {nw} window(s)", file=sys.stderr)
-        if sc < best_score:
-            best, best_score = params, sc
-    return best
-
-
-def run_member(spec, data, meta, ctx, params=None):
+def run_member(spec, data, meta, ctx):
     cfg = ctx["cfg"]
     targets = meta["target_columns"]
     probe = make_model(spec, ctx)
     joint = cfg.get("series", {}).get("joint_targets", False) and probe.supports_multivariate
     units = split_targets(data, targets, joint or len(targets) == 1)
-    min_len = max(int(getattr(probe, "min_train_series_length", 1) or 1), 2) + int(resolve(cfg.get("series", {}).get("diff"), ctx) or 0)
+    tsteps = [(n, resolve(sp, ctx)) for n, sp in steps(cfg.get("target"), target_stage.STEPS, "target")]
+    csteps = [(n, resolve(sp, ctx)) for n, sp in cov_steps(cfg) if n in cov_stage.ON_TARGET]
+    min_len = max(int(getattr(probe, "min_train_series_length", 1) or 1), 2) + target_stage.extra_length(tsteps)
     good = [u for u in units if u["y"] is not None and len(u["y"]) >= min_len]
     short = [u for u in units if u not in good]  # before good is copied below
-    good = [dict(u) for u in good]
+    good = [dict(u, raw={"past": u["past"], "future": u["future"]}) for u in good]  # raw: unscaled, for target steps
     if cfg.get("covariates", {}).get("scale", True):  # covariates min-max scaled per series (torch models need it)
         for kind in ("past", "future"):
             if good and all(u[kind] is not None for u in good):
                 for u, c in zip(good, Scaler().fit_transform([u[kind] for u in good])):
                     u[kind] = c
-    tfs = [resolve(t, ctx) for t in cfg.get("transforms") or []]
-    ys = [u["y"] for u in good]
-    ser = cfg.get("series", {})
-    if ser.get("log1p"):  # log(1 + y) for non-negative targets; forecasts mapped back with expm1 (keeps the median)
-        if any(float(y.values().min()) < 0 for y in ys):
-            sys.exit("train_config.yaml: series.log1p needs non-negative targets")
-        ys = [y.map(np.log1p) for y in ys]
-    d_ = int(resolve(ser.get("diff"), ctx) or 0)  # model y_t - y_{t-d}; forecasts integrated back from the last d values
-    tails = [y.values()[-d_:] for y in ys] if d_ else None
-    if d_:
-        ys = [y.diff(periods=d_) for y in ys]
-    scales = [np.ones(y.n_components) for y in ys]
-    if ser.get("mase_scale"):  # divide each series by its seasonal-naive MAE: every series weighs equally, as in MASE
-        s_ = ctx["season"]
-        for k, y in enumerate(ys):
-            v = y.values()
-            sc = np.nanmean(np.abs(v[s_:] - v[:-s_]), axis=0) if len(v) > s_ else np.ones(v.shape[1])
-            scales[k] = np.where(np.isfinite(sc) & (sc > 0), sc, 1.0)
-        ys = [y.with_values(y.all_values() / c[None, :, None]) for y, c in zip(ys, scales)]
-    for t in tfs:
-        ys = t.fit_transform(ys)
+    ys, states = [u["y"] for u in good], []
+    for n, sp in tsteps:  # target transform (stages/target.py), inverted in reverse order below
+        ys, st = target_stage.STEPS[n][0](ys, good, sp, ctx)
+        states.append(st)
     if cfg.get("covariates", {}).get("static") and ys and ys[0].static_covariates is not None:
         ys = StaticCovariatesTransformer().fit_transform(ys)
-    rolling = cfg.get("features", {}).get("rolling") or []
-    if rolling:  # window statistics of the (transformed) target, added to the past covariates
-        tr = [{"mode": "rolling", **f} for f in rolling]
-        for u, y in zip(good, ys):
-            r = y.window_transform(transforms=tr, keep_non_transformed=False)
-            r = r.with_values(np.nan_to_num(r.all_values(copy=False))).with_static_covariates(None)
-            u["past"] = r if u["past"] is None else u["past"].slice_intersect(r).stack(r.slice_intersect(u["past"]))
-    if not ctx.get("inner"):
-        params = search(spec, data, meta, ctx)
-    preds = fit_predict(spec, good, ys, ctx, params) if good else []
+    for n, sp in csteps:  # covariate steps that read the transformed target (stages/covariates.py)
+        cov_stage.ON_TARGET[n](good, ys, sp, ctx)
+    preds = fit_predict(spec, good, ys, ctx) if good else []
     ens = cfg.get("ensemble") or {}
     val = None
-    if ens.get("combine") in ("inverse_error", "best") and good and not ctx.get("inner"):  # error on the last windows
-        val = holdout_score(spec, data, meta, ctx, params, int(ens.get("windows", 1)))
-        print(f"{spec['class']}: validation {ctx['metric']} {val:.4f}", file=sys.stderr)
-    for t in reversed(tfs):
-        preds = t.inverse_transform(preds)
-    preds = [p.with_values(p.all_values() * c[None, :, None]) for p, c in zip(preds, scales)]
-    if d_:
-        def integ(p, tail):
-            v = p.all_values().copy()
-            buf = np.concatenate([np.repeat(tail[:, :, None], v.shape[2], 2), v])
-            for k in range(len(v)):
-                buf[d_ + k] += buf[k]
-            return p.with_values(buf[d_:])
-        preds = [integ(p, t) for p, t in zip(preds, tails)]
-    if ser.get("log1p"):
-        preds = [p.map(np.expm1) for p in preds]
-    out = {u["key"]: p.all_values(copy=False) for u, p in zip(good, preds)}  # (h, comps, samples)
+    if combine_stage.needs_store(ens) and good and not ctx.get("inner"):  # the member store on the inner windows
+        val = []
+        sc = holdout_score(spec, data, meta, ctx, ens.get("windows"), ens.get("step"), val)
+        print(f"{spec['class']}: inner windows {ctx['metric']} {sc:.4f}", file=sys.stderr)
+    for (n, sp), st in reversed(list(zip(tsteps, states))):
+        preds = target_stage.STEPS[n][1](preds, st, sp, ctx)
+    h = ctx["horizon"]
+    out = {u["key"]: p.all_values(copy=False)[u["gap"]:u["gap"] + h] for u, p in zip(good, preds)}  # (h, comps, samples)
     how = {u["key"]: "model" for u in good}
-    for u in good:  # a model that returned NaN or inf for a series: that series gets the fallback forecast
-        if not np.isfinite(out[u["key"]]).all():
-            out[u["key"]], how[u["key"]] = fallback(u["y"], ctx, u["y"].n_components), "fallback: the model returned NaN or inf"
+    for u in good:  # guard: a forecast that is NaN, inf or explosive gets the fallback forecast
+        why = guard(out[u["key"]], u["y"], ctx)
+        if why:
+            out[u["key"]], how[u["key"]] = fallback(u["y"], ctx, u["y"].n_components, u["gap"]), f"fallback: guard: {why}"
     for u in short:  # too short for this model (or no history): fallback forecast
         n_c = 1 if u["key"][1] is not None or len(targets) == 1 else len(targets)
-        out[u["key"]] = fallback(u["y"], ctx, n_c)
+        out[u["key"]] = fallback(u["y"], ctx, n_c, u.get("gap", 0))
         how[u["key"]] = ("fallback: no history" if u["y"] is None else
                          f"fallback: history {len(u['y'])} points, the model needs {min_len}")
     n_fb = sum(v != "model" for v in how.values())
@@ -410,43 +401,54 @@ def run_grouped(spec, data, meta, ctx, wdir):
         how.update(hw)
         vals.append(v)
     print(f"{spec['class']}: {len(vals)} groups by {col}", file=sys.stderr)
-    vals = [v for v in vals if v is not None]
-    return out, (float(np.mean(vals)) if vals else None), how
+    vals = [r for v in vals if v for r in v]  # one store over all groups: weights are global
+    return out, (vals or None), how
 
 
-def fallback(y, ctx, n_c):
-    """Seasonal naive (last value when shorter than a season; 0 without history), shape (h, comps, 1)."""
+def fallback(y, ctx, n_c, gap=0):
+    """Seasonal naive (last value when shorter than a season; 0 without history), shape (h, comps, 1); gap: steps
+    between the series' own end and the first forecast step."""
     h = ctx["horizon"]
     if y is None:
         return np.zeros((h, n_c, 1))
     v = np.nan_to_num(y.values())
     k = ctx["season"] if len(v) >= ctx["season"] else 1
-    return v[np.resize(np.arange(len(v) - k, len(v)), h)][:, :, None]
+    return v[np.resize(np.arange(len(v) - k, len(v)), h + gap)][gap:, :, None]
 
 
-def main():
-    wdir = Path(sys.argv[1])
-    # RECIPE is a path from the current folder (the task folder: recipes/<family>.yaml, champion/recipe.yaml)
-    cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text()) or {}
-    meta = json.loads((wdir / "task.json").read_text())
-    seed_all(int(cfg.get("seed", 0)))
+def guard(f, y, ctx):
+    """Why the forecast f (h, comps, samples) of history y must not be used, or None. Always on (MENU.md, guard)."""
+    if not np.isfinite(f).all():
+        return "NaN or inf"
+    k = ((ctx["cfg"].get("guard") or {}).get("max_ratio_to_last", 3))
+    if y is None or not k:
+        return None
+    v = np.abs(y.values())
+    ref = np.nanmax(v[-ctx["season"]:], axis=0)  # the last season's largest |value|; all zero there: the history's
+    ref = np.where(ref > 0, ref, np.nanmax(v, axis=0))
+    pt = np.abs(np.median(f, 2))
+    if ((pt > k * ref[None, :]) & (ref[None, :] > 0)).any():
+        return f"explosive: beyond {k} x the last season's largest |value| (guard.max_ratio_to_last)"
+    return None
+
+
+def combine_all(cfg, data, meta, wdir):
+    """The whole recipe on loaded data: every member, the ensemble, the post steps and the guard.
+    Returns ({series id: {column: values}}, methods rows)."""
     h, s = meta["horizon"], max(1, meta["seasonality"])
     ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE"}
-    idc, tsc, targets = meta["id_column"], meta["timestamp_column"], meta["target_columns"]
-    t0 = time.time()
-    data = load(wdir, meta, cfg)
+    targets = meta["target_columns"]
     members = (cfg.get("ensemble") or {}).get("models") or [cfg["model"]]
     results, vals, hows = zip(*[run_grouped(m, data, meta, ctx, wdir) for m in members])
-    pd.DataFrame([{"series": k[0], "target": k[1] or "", "member": m["class"], "method": v}
-                  for m, how in zip(members, hows) for k, v in how.items()]).to_csv(wdir / "methods.csv", index=False)
-    combine = (cfg.get("ensemble") or {}).get("combine", "mean")
-    w = np.asarray((cfg.get("ensemble") or {}).get("weights") or [1.0] * len(members), float)
-    if combine == "inverse_error":  # weights from each member's validation MASE
-        w = 1.0 / np.maximum(np.asarray(vals, float), 1e-9)
-    elif combine == "best":
-        w = (np.arange(len(members)) == int(np.nanargmin(vals))).astype(float)
+    methods = [{"series": k[0], "target": k[1] or "", "member": m["class"], "method": v}
+               for m, how in zip(members, hows) for k, v in how.items()]
+    ens = cfg.get("ensemble") or {}
     qs = [q for q in meta.get("quantile_levels") or []]
-    rows = []
+    psteps = [(n, resolve(sp, ctx)) for n, sp in steps(cfg.get("post", post_stage.DEFAULT), post_stage.STEPS, "post")]
+    loss = np.square if ctx["metric"] in ("RMSE", "RMSSE") else np.abs
+    comb = combine_stage.Combiner(ens, combine_stage.build(list(vals)) if combine_stage.needs_store(ens) else None,
+                                  len(members), loss, h)
+    out = {}
     for i, d in data.items():
         cols = {}
         for j, t in enumerate(targets):
@@ -455,27 +457,144 @@ def main():
                 a = r[(i, t)][:, 0, :] if (i, t) in r else r[(i, None)][:, j, :]
                 pts.append(np.median(a, axis=1))
                 smp.append(a)
-            P = np.stack(pts)
-            cols[t] = np.median(P, 0) if combine == "median" else (P * w[:, None]).sum(0) / w.sum()
-            if cfg.get("series", {}).get("clip_nonneg", True) and d["y"] is not None and d["y"][t].values().min() >= 0:
-                cols[t] = np.maximum(cols[t], 0)  # MASE never gets worse when a non-negative target is clipped
+            hist = d["y"][t].values() if d["y"] is not None else None
+            cols[t] = comb.point(np.stack(pts), d["fut_ts"], combine_stage.scale_of(hist if hist is not None else [], s))
+            for n, sp in psteps:  # forecast adjustment (stages/post.py)
+                cols[t] = post_stage.STEPS[n](cols[t], hist, sp, {**ctx, "unit": d, "target": t})
             S = np.concatenate(smp, axis=1)
-            if S.shape[1] > 1 and qs:
-                shift = cols[t] - np.median(S, axis=1)  # quantiles around the combined point forecast
-                for q in qs:
-                    cols[f"{t}|{q}"] = np.quantile(S, q, axis=1) + shift
+            why = guard(cols[t][:, None, None], d["y"][t] if d["y"] is not None else None, ctx)
+            if why:  # the final forecast too: the fallback, without spread
+                cols[t] = fallback(d["y"][t] if d["y"] is not None else None, ctx, 1, d["gap"])[:, 0, 0]
+                S = np.repeat(cols[t][:, None], S.shape[1], 1)
+                methods.append({"series": i, "target": t, "member": "final", "method": f"fallback: guard: {why}"})
+            if why:
+                smp = [S]
+            if S.shape[1] > 1 and qs:  # ensemble.quantiles (stages/combine.py), pooled by default
+                cols.update({f"{t}|{q}": v for q, v in combine_stage.quantiles(
+                    ens, smp, cols[t], qs, comb.members() if not why else [0]).items()})
+        out[i] = cols
+    return out, methods
+
+
+def set_path(cfg, path, value):
+    """A copy of cfg with the recipe path a.b.0.c set to value (numbers index lists)."""
+    import copy
+    cfg = copy.deepcopy(cfg)
+    *head, last = [int(k) if k.isdigit() else k for k in path.split(".")]
+    node = cfg
+    for k in head:
+        node = node[k] if isinstance(node, list) else node.setdefault(k, {})
+    node[last] = value
+    return cfg
+
+
+def tune_score(cfg, meta, wdir, n_windows, step=None):
+    """The task metric of the whole recipe cfg on the last n_windows horizons of this window's past (rolling origins
+    `step` apart, default one horizon): each origin cuts every series' history and forecasts from there; validation
+    windows are never seen here."""
+    h, s, metric = meta["horizon"], max(1, meta["seasonality"]), meta.get("metric") or "MASE"
+    seed_all(int(cfg.get("seed", 0)))
+    data = load(wdir, meta, cfg)
+    lens = [len(d["y"]) for d in data.values() if d["y"] is not None]
+    st = int(step or h)
+    n_windows = auto_windows(lens, h, n_windows, st)  # None: AutoGluon's count; always capped by history
+    scores = []
+    for w in range(n_windows, 0, -1):
+        cut = (w - 1) * st + h
+        dw = {i: hold_as_of({**d, "y": d["y"][:-cut], "gap": 0,
+                             "fut_ts": d["y"].time_index[len(d["y"]) - cut:][:h].to_numpy()}, meta)
+              for i, d in data.items()
+              if d["y"] is not None and len(d["y"]) > cut + s}
+        out, _ = combine_all(cfg, dw, meta, wdir)
+        for i, cols in out.items():
+            for t in meta["target_columns"]:
+                yv = data[i]["y"][t].values()[:, 0]
+                n0 = len(dw[i]["y"])
+                qs = {q: cols.get(f"{t}|{q}", cols[t]) for q in meta.get("quantile_levels") or []}  # no spread: the point
+                scores.append(series_error(metric, yv[n0:n0 + h], cols[t], yv[:n0], s, qs))
+    return float(np.nanmean(scores)) if scores else np.inf
+
+
+def tune(cfg, meta, wdir):
+    """cfg with the best values of `tune.space` (grid: every combination; optuna: TPE trials), by tune_score."""
+    spec = cfg.get("tune") or {}
+    space = spec.get("space") or {}
+    if not space:
+        return cfg
+    method, nw, t0 = spec.get("method", "grid"), spec.get("windows"), time.time()
+    tried = []
+
+    def score(values):
+        c = cfg
+        for p, v in values.items():
+            c = set_path(c, p, v)
+        try:
+            sc = tune_score(c, meta, wdir, nw, spec.get("step"))
+        except (ValueError, RuntimeError, TypeError, KeyError, IndexError, ArithmeticError, AttributeError) as e:
+            print(f"tune: {values} failed: {type(e).__name__}: {e}", file=sys.stderr)  # an invalid candidate: skipped
+            sc = np.inf
+        tried.append((sc, values))
+        print(f"tune: {values} -> {meta.get('metric') or 'MASE'} {sc:.4f} over up to {nw or 'AutoGluon-rule'} window(s)", file=sys.stderr)
+        if len(tried) == 1:
+            n = (np.prod([len(v) for v in space.values()]) if method == "grid" else int(spec.get("n_trials", 20)))
+            print(f"tune: one candidate took {time.time() - t0:.0f}s; {n} candidates: about "
+                  f"{(time.time() - t0) * n / 60:.1f} min per forecast window (x the validation windows)", file=sys.stderr)
+        return sc
+
+    if method == "grid":
+        keys = list(space)
+        for combo in itertools.product(*[space[k] for k in keys]):
+            score(dict(zip(keys, combo)))
+            if spec.get("timeout") and time.time() - t0 > float(spec["timeout"]):
+                break
+    elif method == "optuna":
+        import optuna
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+        def suggest(trial, k, v):
+            if isinstance(v, list):
+                return trial.suggest_categorical(k, v)
+            f = trial.suggest_int if v.get("int") else trial.suggest_float
+            return f(k, v["low"], v["high"], log=bool(v.get("log")))
+        study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=int(spec.get("seed", 0))))
+        study.optimize(lambda tr: score({k: suggest(tr, k, v) for k, v in space.items()}),
+                       n_trials=int(spec.get("n_trials", 20)), timeout=spec.get("timeout"))
+    else:
+        sys.exit(f"recipe: tune.method {method!r} unknown; grid or optuna")
+    best = min(tried, key=lambda x: x[0])
+    if not np.isfinite(best[0]):
+        print("tune: every candidate failed; the recipe as written is used", file=sys.stderr)
+        return cfg
+    print(f"tune: best {best[1]} ({best[0]:.4f}), {len(tried)} candidates in {time.time() - t0:.0f}s", file=sys.stderr)
+    for p, v in best[1].items():
+        cfg = set_path(cfg, p, v)
+    return cfg
+
+
+def main():
+    wdir = Path(sys.argv[1])
+    # RECIPE is a path from the current folder (the task folder: recipes/<family>.yaml, champion/recipe.yaml)
+    cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text()) or {}
+    meta = json.loads((wdir / "task.json").read_text())
+    idc, tsc, h = meta["id_column"], meta["timestamp_column"], meta["horizon"]
+    t0 = time.time()
+    cfg = tune(cfg, meta, wdir)
+    seed_all(int(cfg.get("seed", 0)))
+    data = load(wdir, meta, cfg)
+    out, methods = combine_all(cfg, data, meta, wdir)
+    rows = []
+    for i, cols in out.items():
         df = pd.DataFrame(cols)
-        df.insert(0, tsc, d["fut_ts"][:h])
+        df.insert(0, tsc, data[i]["fut_ts"][:h])
         df.insert(0, idc, i)
         rows.append(df)
     fc = pd.concat(rows, ignore_index=True)
-    num = fc.columns.drop([idc, tsc])
-    bad = int(fc[num].astype(float).replace([np.inf, -np.inf], np.nan).isna().to_numpy().sum())
-    if bad:
-        print(f"warning: {bad} forecast values were NaN or inf and were set to 0", file=sys.stderr)
-    fc[num] = fc[num].astype(float).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
+    if not np.isfinite(fc[fc.columns.drop([idc, tsc])].to_numpy(float)).all():  # the guard makes this impossible
+        sys.exit("forecast.csv would hold NaN or inf: a bug in the guard, please report it")
     fc.to_csv(wdir / "forecast.csv", index=False)
-    print(f"forecast: {len(data)} series, {len(members)} model(s), {time.time() - t0:.1f}s")
+    n_m = len((cfg.get("ensemble") or {}).get("models") or [cfg["model"]])
+    print(f"forecast: {len(data)} series, {n_m} model(s), {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

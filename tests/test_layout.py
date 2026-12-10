@@ -12,7 +12,7 @@ def test_init_puts_the_kit_in_a_subfolder(tmp_path, env):
     t = tmp_path / "t"
     assert tsf("init", str(t), str(raw), "-m", "forecast y", env=env).returncode == 0
     top = {p.name for p in t.iterdir()} - {".git", ".gitignore"}
-    assert top == {"raw", "REQUEST.md", "PREP.md", "README.md", "prep.py", "licenses.yaml", "autohelix", "kit"}
+    assert top == {"raw", "REQUEST.md", "PREP.md", "README.md", "prep.py", "settings.yaml", "autohelix", "kit"}
     assert {p.name for p in (t / "kit").iterdir()} == set(cli.RECIPE_FILES) | set(cli.PREP_FILES)
     cfg = (t / "autohelix/statistical/config.yaml").read_text()
     assert "pytest kit/test_train.py" in cfg and "bash kit/run_pipeline.sh" in cfg

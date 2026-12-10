@@ -28,7 +28,7 @@ def env(tmp_path, monkeypatch):
 
 def test_train_returns_at_once_and_status_shows_how_it_ended(tmp_path, env):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
-    r = tsf("train", str(t), "--family", "neural", env=env)  # neural has no zero run: it starts and fails (no zero_run.py)
+    r = tsf("train", str(t), "--family", "trees", env=env)  # trees has no zero run: it starts and fails (no zero_run.py)
     assert r.returncode == 0 and "runs in the background" in r.stdout
     for _ in range(100):
         if "exit" in json.loads((t / ".tsf/train.json").read_text()):
@@ -76,3 +76,14 @@ def test_zero_run_without_a_scored_model_is_not_done(tmp_path):
     (t / "zero/statistical/results.json").write_text(json.dumps({**res, "best": None}))
     assert cli.zero_best(t, "statistical") is None  # `tsf train` runs it again
     assert cli.zero_best(t, "neural") is None
+
+
+def test_flags_are_kept_in_settings_and_a_ruled_out_family_is_skipped(tmp_path, env):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    r = tsf("train", str(t), "--family", "neural", "--exclude", "XGBoost,CatBoost", "--cores", "2",
+            "--target-score", "0.5", "--foreground", env=env)
+    assert "neural: every model of this family is ruled out" in r.stdout, r.stdout + r.stderr
+    assert "Not run, slow" in r.stdout
+    s = cli.yaml.safe_load((t / "settings.yaml").read_text())
+    assert s["exclude"] == ["CatBoost", "XGBoost"] and s["cores"] == 2 and s["target_score"] == 0.5
+    assert not s["allow_slow"]

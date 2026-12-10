@@ -14,7 +14,8 @@ forecast/sales/
   recipes/<family>.yaml   each family's current recipe
   champion/           recipe.yaml, forecast.py, score.json
   RESULT.md           the report
-  licenses.yaml       whether non-commercial model weights may run (`tsf train --allow-noncommercial`)
+  settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score
+                      (`tsf train` flags write it; licenses.yaml in tasks made before it)
   autohelix/          run configs (prep and one per family); .autohelix/ holds the runs
   .tsf/               prep/train .json and .log: the background run, its exit code and output (not in git)
   README.md           which files are the user's, and what kit/ is

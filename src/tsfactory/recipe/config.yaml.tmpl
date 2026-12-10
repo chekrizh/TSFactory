@@ -4,27 +4,45 @@ goal: |
   {family} models only (the {family} family in kit/MENU.md; naive models may join an ensemble). The score is the
   task metric (`metric` in data/task.json, default MASE).
   zero/{family}/RESULTS.md: every {family} model already ran with library defaults on the same validation windows;
-  your recipe starts as the best of them. You may take any model of the family, combine several, and switch later.
+  your recipe starts as the best of them. You may take any model of the family, combine several, and switch later,
+  except the models RESULTS.md marks `not run`: the task's settings.yaml rules them out and forecast.py refuses them.
   Tune preprocessing, features, model choice, loss, training strategy and hyperparameters.
-  kit/MENU.md lists every option forecast.py understands (all Darts details: kit/DARTS_REFERENCE.md);
-  data/task.json describes the task. kit/STRATEGY.md says in which order to try things. kit/ is the tool's own
+  kit/MENU.md lists every option forecast.py understands, with when to use each; before using an option, open its
+  card in kit/tricks/ (all Darts details: kit/DARTS_REFERENCE.md);
+  data/task.json describes the task. kit/STRATEGY.md says in which order to try the recipe's stages; a
+  gate rejects a step that skips the next untried stage. kit/ is the tool's own
   code and docs: read it, do not change it.
   Before deciding, read the pipeline output of the last iteration: baselines, noise check, error analysis.
   You cannot score variants yourself: the full validation runs only in the checks after the iteration.
-  A step is kept only if its validation score is no worse than the last kept one; otherwise it is discarded.
+  A step is kept only if its validation score is at least 1% better than the last kept one and its forecasts differ from it;
+  otherwise it is discarded.
   Do not install packages: the environment is prebuilt.
   Your own commands run in a sandbox without worker processes (joblib runs in one process there): do not lower n_jobs
   in the recipe for that; the checks run outside the sandbox. Put multi-statement Python in a file and run one
   command per shell call (no `;` or `&&` chains): the sandbox asks approval for compound commands, and nobody answers.
 
 gates:
-  - FAMILY={family} RECIPE=recipes/{family}.yaml python -m pytest kit/test_train.py -q
-  # Accept a step only if the validation score is no worse than the last accepted one (at the start: the zero run's
-  # best). Without it every step that runs is accepted, better or not. 0%, not a margin: the score is deterministic
-  # (same recipe, same number), so there is no re-measurement noise to absorb; a margin against luck on a few
-  # windows would also drop small real gains that add up, so the noise check only flags them in the report.
-  - metric: valid_score
+  # Stages in order (kit/STRATEGY.md): while a stage is untried, a step must change it (one try is enough, accepted
+  # or not); after every stage was tried, anything goes. Without it agents with few iterations never reach tuning.
+  - python kit/stage_gate.py recipes/{family}.yaml
+  # a hang guard only, as the pipeline's (AutoHelix's default 30m cut slow but sound steps)
+  - command: FAMILY={family} RECIPE=recipes/{family}.yaml GATE_TIMEOUT=43200 python -m pytest kit/test_train.py -q
+    timeout: {pipeline_timeout}
+  # A step whose forecasts equal the last accepted ones is no step (validate.py's fingerprint), even if the recipe
+  # changed (an option the model ignores): rejected, and the stage gate does not count it as tried. Listed before
+  # the score gate so that its reason, not the score's, is the one recorded.
+  - metric: forecast_changed
     regress: 0%
+  # Accept a step only if the validation score beats the last accepted one (at the start: the zero run's best) by
+  # at least 1%. Not 0%: on favorita (2026-12-10) every step 3%+ better on validation held on the test, steps
+  # 0.5-1% better were a coin toss, and equal-score steps piled tuning grids and duplicate members into the
+  # recipe (8x slower forecasts, a worse test score). Small real gains are lost; noise and clutter stay out.
+  - metric: valid_score
+    improve: 1%
+
+# Stop once the accepted score reaches settings.yaml target_score (`tsf train --target-score`); without one, never.
+stop:
+  - python kit/settings.py stop
 
 observe:
   - name: pipeline
@@ -34,6 +52,7 @@ observe:
       - output/valid_results.json
     metrics:
       valid_score: lower
+      forecast_changed: higher
 
 scope:
   editable: [recipes/{family}.yaml]

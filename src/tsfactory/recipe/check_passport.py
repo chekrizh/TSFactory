@@ -5,8 +5,13 @@ Warnings are printed and do not block.  Usage: python check_passport.py [DATA_DI
 
 Passport fields (CONTRACTS.md): task_name, id_column, timestamp_column, target_columns, freq, horizon, seasonality,
 metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_levels, history_end,
-validation: {cutoffs: [last timestamp of each window's past, ...], why: "..."},
-known_future_source: file (data/future.csv, default) | at_forecast_time (the caller supplies it with each forecast).
+validation (optional): {cutoffs: [...], why: "..."} only when the request fixes the validation windows; else
+  validate.py takes AutoGluon's (the last windows, one horizon apart), and horizon_groups,
+known_future_source: file (data/future.csv, default) | at_forecast_time (the caller supplies it with each forecast),
+known_dynamic_kind: {column: deterministic | as_of} for each known column,
+availability: {past column: {lag: k}} (optional: published k steps late),
+data/vintages.csv (optional): past issues of as_of columns (check_vintages),
+target_tail_gaps: allowed (optional: some series' target ends before a cut, on purpose).
 """
 import json
 import sys
@@ -16,8 +21,8 @@ import pandas as pd
 from pandas.tseries.frequencies import to_offset
 
 REQUIRED = ("task_name", "id_column", "timestamp_column", "target_columns", "freq", "horizon", "seasonality",
-            "known_dynamic_columns", "past_dynamic_columns", "static_columns", "history_end", "validation")
-METRICS = ("MASE", "RMSSE", "MAE", "RMSE", "WAPE", "MAPE", "sMAPE", "WQL")
+            "known_dynamic_columns", "past_dynamic_columns", "static_columns", "history_end")
+from metrics import METRICS, auto_cuts, custom
 USUAL_SEASON = {"h": (24, 168), "D": (7, 365), "B": (5,), "W": (52,), "M": (12,), "Q": (4,), "Y": (1,), "min": (60, 1440)}
 
 
@@ -45,14 +50,20 @@ def load(d):
     except (ValueError, TypeError) as e:
         return None, None, [f"timestamps, freq or history_end do not parse ({e}); use ISO dates and a pandas frequency"]
     hist[m["id_column"]] = hist[m["id_column"]].astype(str)
+    m["_dir"] = d
     return m, hist, []
 
 
 def check_values(m, hist):
     idc, tsc, step, end = m["id_column"], m["timestamp_column"], to_offset(m["freq"]), pd.Timestamp(m["history_end"])
     err = []
-    if (m.get("metric") or "MASE") not in METRICS:
-        err.append(f"metric {m['metric']!r} unknown; use one of {', '.join(METRICS)}")
+    for k in [m.get("metric") or "MASE"] + list(m.get("extra_metrics") or []):
+        if k not in METRICS and not custom(k, str(m["_dir"])):
+            err.append(f"metric {k!r} unknown; use one of {', '.join(METRICS)} or define {k}(actual, pred, hist, s) "
+                       f"(lower is better) in data/custom_metrics.py")
+    for g in (m.get("validation") or {}).get("horizon_groups") or []:
+        if not (len(g) == 2 and 1 <= g[0] <= g[1] <= m["horizon"]):
+            err.append(f"validation.horizon_groups {g}: each group is [first, last] step, 1 <= first <= last <= horizon")
     if m.get("metric") == "WQL" and not m.get("quantile_levels"):
         err.append("metric WQL scores quantile forecasts: set quantile_levels (e.g. [0.1, 0.5, 0.9])")
     num = m["target_columns"] + m["known_dynamic_columns"] + m["past_dynamic_columns"]
@@ -79,12 +90,19 @@ def check_season(m, hist):
     return err, warn
 
 
+def windows(m, hist):
+    """The validation cuts validate.py will use: the passport's, else AutoGluon's (metrics.auto_cuts)."""
+    cuts = (m.get("validation") or {}).get("cutoffs")
+    if cuts:
+        return [pd.Timestamp(c) for c in cuts]
+    lens = hist.groupby(m["id_column"])[m["target_columns"]].count().max(axis=1).to_numpy()
+    return auto_cuts(lens, int(m["horizon"]), pd.Timestamp(m["history_end"]), to_offset(m["freq"]))
+
+
 def check_windows(m, hist):
     idc, tsc, h = m["id_column"], m["timestamp_column"], int(m["horizon"])
     step, end = to_offset(m["freq"]), pd.Timestamp(m["history_end"])
-    cuts = (m["validation"] or {}).get("cutoffs") or []
-    if not cuts:
-        return ["validation.cutoffs is empty; list the last timestamp of each window's past (3-5 windows)"], []
+    cuts = windows(m, hist)
     err, in_any = [], set()
     for c in map(pd.Timestamp, cuts):
         stop = c + h * step
@@ -100,6 +118,52 @@ def check_windows(m, hist):
     warn = [f"{n} series are in no validation window (too short or gaps); they still get forecasts but are not "
             f"validated"] if n else []
     return err, warn
+
+
+def check_known_kind(m):
+    """Each known column says how its future is known. validate.py gives a validation window the actual future values
+    of deterministic columns (calendar, holidays, a price fixed in advance) and, for as_of columns (an estimate known
+    only as of the forecast date: weather forecast, futures price, a revised plan), their value at the cut held flat."""
+    kind = m.get("known_dynamic_kind") or {}
+    miss = [c for c in m["known_dynamic_columns"] if kind.get(c) not in ("deterministic", "as_of")]
+    return [f"known_dynamic_kind must say for each known column whether it is deterministic (its future value is fixed "
+            f"in advance and never revised: calendar, holidays) or as_of (an estimate known at forecast time that "
+            f"changes later: weather forecast, futures price); missing or wrong for: {', '.join(miss)}. Validation "
+            f"gives deterministic columns their actual future and as_of columns their value at the cut held flat"] \
+        if miss else []
+
+
+def check_vintages(d, m):
+    """availability: {past column: {lag: k}} (optional: published k steps late),
+data/vintages.csv (optional): past issues of as_of columns, so a validation window gets the issue known at its
+    cut instead of the value at the cut held flat. Columns: id, timestamp, issued, then as_of columns only."""
+    p = d / "vintages.csv"
+    if not p.exists():
+        return []
+    idc, tsc = m["id_column"], m["timestamp_column"]
+    try:
+        v = pd.read_csv(p, parse_dates=[tsc, "issued"])
+    except (OSError, ValueError) as e:
+        return [f"vintages.csv cannot be read with columns {idc}, {tsc}, issued ({e})"]
+    as_of = {c for c, k in (m.get("known_dynamic_kind") or {}).items() if k == "as_of"}
+    other = [c for c in v.columns if c not in (idc, tsc, "issued") and c not in as_of]
+    err = [f"vintages.csv: columns {other} are not as_of known columns; only estimates revised over time have issues"] \
+        if other else []
+    if (v["issued"] > v[tsc]).any():
+        err.append("vintages.csv: some issues are dated after the time they forecast; an issue is made before its time")
+    return err
+
+
+def check_availability(m):
+    """availability: {past column: {lag: k}}: the column is published k steps after its time (a monthly statistic out
+    mid next month); forecast.py shifts it by k so validation sees what the use will see."""
+    err = []
+    for c, a in (m.get("availability") or {}).items():
+        if c not in m["past_dynamic_columns"]:
+            err.append(f"availability: {c!r} is not a past_dynamic_column (known columns are known by definition)")
+        elif not (isinstance(a, dict) and isinstance(a.get("lag"), int) and a["lag"] >= 1):
+            err.append(f"availability: {c!r} needs {{lag: k}}, k >= 1 whole steps of publication delay")
+    return err
 
 
 def check_future(d, m, hist):
@@ -122,6 +186,25 @@ def check_future(d, m, hist):
     return []
 
 
+def check_tail(m, hist):
+    """1.4.3: a series whose target ends before a cut (empty tail) is forecast from its own end; that must be a
+    decision (late publication, a store closed), not a prep accident: error unless target_tail_gaps: allowed."""
+    if m.get("target_tail_gaps") == "allowed":
+        return []
+    tsc, idc = m["timestamp_column"], m["id_column"]
+    seen = hist.dropna(subset=m["target_columns"], how="all")
+    t = pd.to_datetime(seen[tsc])
+    bad = []
+    for c in windows(m, hist) + [pd.Timestamp(m["history_end"])]:
+        last = t[t <= c].groupby(seen.loc[t <= c, idc]).max()
+        late = last[last < c]
+        if len(late):
+            bad.append(f"{c.date()}: {len(late)} series (e.g. {late.index[0]} ends {late.iloc[0].date()})")
+    return [f"target ends before the cut for some series ({'; '.join(bad[:3])}): each is forecast from its own end. "
+            f"If that is real (late publication, a closed store), set target_tail_gaps: allowed in task.json and say "
+            f"why in PREP.md; if prep lost the rows, fix prep.py"] if bad else []
+
+
 def check(d):
     """(errors, warnings) for the data folder d."""
     d = Path(d)
@@ -130,7 +213,8 @@ def check(d):
         return err, []
     e_s, w_s = check_season(m, hist)
     e_w, w_w = check_windows(m, hist)
-    return check_values(m, hist) + e_s + e_w + check_future(d, m, hist), w_s + w_w
+    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
+            w_s + w_w)
 
 
 if __name__ == "__main__":

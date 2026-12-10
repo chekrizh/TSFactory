@@ -17,7 +17,7 @@ def make(d, **over):
     m = {"task_name": "t", "id_column": "id", "timestamp_column": "t", "target_columns": ["y"], "freq": "D",
          "horizon": 7, "seasonality": 7, "metric": "MASE", "known_dynamic_columns": ["hol"],
          "past_dynamic_columns": [], "static_columns": [], "quantile_levels": [], "history_end": "2025-04-30",
-         "validation": {"cutoffs": ["2025-04-09", "2025-04-16", "2025-04-23"], "why": "last 3 horizons"}}
+         "known_dynamic_kind": {"hol": "deterministic"}, "validation": {"cutoffs": ["2025-04-09", "2025-04-16", "2025-04-23"], "why": "last 3 horizons"}}
     for k, v in over.items():
         if k == "hist":
             hist = v(hist)
@@ -38,14 +38,17 @@ def test_good(tmp_path):
 
 @pytest.mark.parametrize("over, words", [
     ({"validation": {"cutoffs": ["2025-04-28"]}}, "after history_end"),
-    ({"validation": {"cutoffs": []}}, "cutoffs is empty"),
     ({"seasonality": 200}, "half the median series length"),
     ({"hist": lambda h: h.assign(hol=np.where(h.index % 30 == 0, "New Year", "0"))}, "text, not numbers"),
     ({"fut": lambda f: None}, "need data/future.csv"),
     ({"fut": lambda f: f.iloc[:10]}, "for 7 steps after history_end"),
     ({"history_end": "2025-04-01"}, "rows after history_end"),
-    ({"metric": "MAPE"}, "metric 'MAPE' unknown"),
+    ({"known_dynamic_kind": {}}, "known_dynamic_kind must say"),
+    ({"known_dynamic_kind": {"hol": "estimate"}}, "missing or wrong for: hol"),
+    ({"metric": "MSE"}, "metric 'MSE' unknown"),
     ({"hist": lambda h: pd.concat([h, h.iloc[:1]])}, "repeated (id, timestamp)"),
+    ({"availability": {"hol": {"lag": 2}}}, "not a past_dynamic_column"),
+    ({"hist": lambda h: h.assign(y=np.where((h.id == "b") & (h.t > "2025-04-20"), np.nan, h.y))}, "ends before the cut"),
 ])
 def test_broken(tmp_path, over, words):
     err, _ = make(tmp_path, **over)
@@ -54,3 +57,22 @@ def test_broken(tmp_path, over, words):
 
 def test_warns_unusual_season(tmp_path):
     assert any("unusual" in w for w in make(tmp_path, seasonality=10)[1])
+
+
+def test_no_cutoffs_is_fine(tmp_path):
+    assert make(tmp_path, validation={})[0] == []
+
+
+def test_tail_gaps_allowed(tmp_path):
+    late = lambda h: h.assign(y=np.where((h.id == "b") & (h.t > "2025-04-20"), np.nan, h.y))  # noqa: E731
+    assert make(tmp_path, hist=late, target_tail_gaps="allowed")[0] == []
+
+
+def test_vintages(tmp_path):
+    ok = "id,t,issued,hol\na,2025-05-02,2025-04-30,1\n"
+    late = "id,t,issued,hol\na,2025-05-02,2025-05-03,1\n"
+    (tmp_path / "vintages.csv").write_text(ok)
+    assert any("not as_of" in e for e in make(tmp_path)[0])  # hol is deterministic here
+    assert make(tmp_path, known_dynamic_kind={"hol": "as_of"})[0] == []
+    (tmp_path / "vintages.csv").write_text(late)
+    assert any("after the time" in e for e in make(tmp_path, known_dynamic_kind={"hol": "as_of"})[0])

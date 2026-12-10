@@ -2,27 +2,20 @@
 seed: 0
 series:
   train_length: null
+  own_start: false
   joint_targets: false
-  log1p: false
-  diff: 0
   fill: auto
-  clip_nonneg: true
-  mase_scale: false
   group_by: null
+target: []
 covariates:
   past: true
   future: true
   static: false
   scale: true
-  fourier: []
-features:
-  rolling: []
-transforms: []
+  steps: []
 model:
   class: NaiveSeasonal
   params: {K: $season}
-  search: null
-  search_windows: 3
 fit:
   val_length: 0
   sample_weight: null
@@ -31,3 +24,5 @@ fit:
 predict:
   num_samples: null
 ensemble: null
+post: [{clip_nonneg: {}}]
+tune: null

@@ -26,6 +26,19 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   supplied with each forecast, set `known_future_source: at_forecast_time`: then at forecast time the raw files also
   hold rows after the last target value with those covariates filled (target empty), and prep.py must write those
   rows to future.csv. Write prep.py so it handles both: raw files without such rows (now) and with them (later).
+- A series whose target ends before history_end or before a validation cut (an empty tail) is forecast from its own
+  end. If the data really ends there (late publication, a store closed), set `target_tail_gaps: allowed` and say why
+  in PREP.md; never fill such a tail forward or interpolate it. If prep lost the rows, fix prep.py.
+- For each known covariate say in `known_dynamic_kind` whether it is `deterministic` (its future value is fixed in
+  advance and never revised: calendar, holidays, closures, a price set before the forecast) or `as_of` (an estimate
+  available at forecast time that later changes: weather forecast, futures price, a revised plan). Validation gives
+  deterministic columns their actual future; an `as_of` column gets its value at each window's cut, held flat, so a
+  real forecast of it may do better than validation shows. If the data keeps past issues of the estimate (each with
+  the date it was made), write them to data/vintages.csv (id, timestamp, issued, the as_of columns): a window then
+  gets the latest issue made by its cut.
+- A past covariate published late (a monthly statistic out mid next month, a report a week late): set
+  `availability: {column: {lag: k}}`, k whole steps of delay; forecast.py then uses at each time the value from k steps
+  earlier, so validation (where the history holds every value) sees what the real forecast will see.
 - Public holidays are a basic known covariate: add them yourself, a 0/1 flag (1 on a holiday date) from the `holidays` package for
   the country (and region, if the request or data name one) the series belong to, in history and in future.csv. If
   the country cannot be told from the request or the data, ask (see below) and continue without them.
@@ -37,8 +50,9 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
 ## task.json (the passport)
 task_name, id_column, timestamp_column, target_columns (list), freq (pandas alias: h, D, W-SUN, MS, ...), horizon
 (steps ahead), seasonality, metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_levels
-(list, [] if not asked), history_end (last timestamp in history.csv), known_future_source (file | at_forecast_time),
-validation: {cutoffs: [...], why: "..."}.
+(list, [] if not asked), history_end (last timestamp in history.csv), known_future_source (file | at_forecast_time), known_dynamic_kind
+({column: deterministic | as_of}, one per known column),
+validation (optional: horizon_groups; cutoffs and why only when the request fixes the windows).
 Take everything the request states. For the rest use these defaults and say so in PREP.md:
 - seasonality by frequency: hourly 24, daily 7, weekly 52, monthly 12, quarterly 4; another value only if the data
   clearly shows it (say why);
@@ -46,11 +60,16 @@ Take everything the request states. For the rest use these defaults and say so i
   sMAPE, WQL (scores the quantile_levels; needs them). If the request asks for MAPE, use it and note in PREP.md that
   MAPE rewards forecasting low (the training then pulls forecasts down) and leaves out points whose actual is 0; offer
   MASE or WAPE as the safer choice under "Questions for the person";
-- validation windows: 3 to 5 windows; each cutoff is the last timestamp of a window's past, the window is the
-  `horizon` steps after it. Place them at the end of history, one horizon apart, the last one ending at history_end.
-  If the history covers more than a year and the series have a yearly cycle, put some windows on the same calendar
-  dates one year before the forecast period instead, so validation covers the same part of the season as the
-  forecast. Every window must lie inside history.
+- the request's own measures go to `extra_metrics` (reported, never trained on): TheilU (error against no change),
+  DirectionMiss (% of steps moving the wrong way), or a function name(actual, pred, hist, s) -> float, lower is better,
+  that you write in data/custom_metrics.py. Such a function can also be the `metric` when the request defines how the
+  forecast is judged and no listed metric matches; say why in PREP.md;
+- when the request judges near and far steps apart (e.g. month 1, months 1-3, 4-12), list them in
+  `validation.horizon_groups: [[1, 1], [1, 3], [4, 12]]`: the report scores each group;
+- validation windows: leave `validation.cutoffs` out. validate.py then takes AutoGluon's default: the last 5 windows
+  (fewer than 20 series), 3 (fewer than 100) or 2, one horizon apart, the last ending at history_end, fewer when the
+  history is short. Write `cutoffs` (with `why`) only when the request itself fixes the validation windows (e.g. the
+  dates of the person's own backtest); each cutoff is the last timestamp of a window's past.
 
 ## PREP.md
 One line per decision: what you decided and where it came from (request / default rule / seen in the data). Then

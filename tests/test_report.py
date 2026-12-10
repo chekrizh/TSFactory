@@ -11,7 +11,7 @@ from tsfactory import cli
 def make_task(t, zero, runs, baselines):
     """A task folder with zero-run results ({family: (model, score)}), branch runs ({family: [scores of accepted
     iterations after the baseline]}) and the simple baselines; no models are run."""
-    for d in ("data", "recipes", "autohelix", "kit"):
+    for d in ("data", "recipes", "autohelix", "kit/stages"):
         (t / d).mkdir(parents=True)
     (t / "data/task.json").write_text(json.dumps({"task_name": "x"}))
     (t / "prep.py").write_text("# written\n")

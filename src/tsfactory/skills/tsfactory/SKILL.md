@@ -1,6 +1,6 @@
 ---
 name: tsfactory
-description: "Forecasts time series with TSFactory (`tsf`): turns raw data files and a short request ('use TSFactory to forecast X', 'сделай прогноз через tsf', 'обучи задачи в forecast/') into a prepared forecasting task, hands off a training command with its cost limits and the model-licence question, trains when asked (one task or a batch), and explains results (champion, score against baselines, licence of its weights). Not for deploying or scheduling forecasts, general forecasting advice without tsf, reviewing ML designs, or spreadsheets and charts."
+description: "Forecasts time series with TSFactory (`tsf`): turns raw data files and a short request ('use TSFactory to forecast X', 'сделай прогноз через tsf', 'обучи задачи в forecast/') into a prepared forecasting task, asks the task, horizon, machine load and stop condition, hands off a training command with its limits and the models left off (slow, non-commercial), trains when asked (one task or a batch), and explains results (champion, score against baselines, licence of its weights). Not for deploying or scheduling forecasts, general forecasting advice without tsf, reviewing ML designs, or spreadsheets and charts."
 ---
 
 # TSFactory
@@ -35,7 +35,7 @@ change a default after reading why it was chosen.
 
 Preparing a task (`tsf init`, `tsf prep`) is part of setting it up: the user
 needs the passport to decide whether training is worth its cost. Training
-(`tsf train`) runs agents across four families and is the expensive step, so it
+(`tsf train`) runs agents across the model families and is the expensive step, so it
 starts when the user asks for it.
 
 ## Starting a session
@@ -61,11 +61,46 @@ the frequency, which other columns or files could help. The preparation agent
 reads only the raw files and the request, so whatever the user tells you about
 the data has to end up in the request.
 
-Ask the user only what the files can't answer and what changes the task: how
-far ahead to forecast if they didn't say (a business decision, prep has no
-default for it), the country if public holidays matter and it isn't evident,
-or what an unclear column means. Offer your best guess with the question so the
-user can just confirm.
+### The starting questions
+
+Ask once, in one message, before `tsf init`, the three things only the user can
+decide, each with the default you will use if they don't say:
+
+1. **The task and the horizon**: what to forecast and how far ahead (a business
+   decision; prep has no default for the horizon). Offer your best guess from
+   the files so the user can just confirm.
+2. **How much of the machine** training may take: all CPU cores (the default),
+   a number of cores (`--cores N`, per model), and whether the family branches
+   run one after another (the default) or at once (`--parallel`: faster, but
+   each branch takes its cores, so the machine is busy for everything else).
+3. **When to stop**: by default each family's branch runs 10 iterations, with no
+   money or time cap. The user may instead give iterations (`-n`), money per
+   family's run (`--cost`), wall clock per run (`--time`), a validation score to
+   reach (`--target-score`), or several (whichever comes first). With only
+   `--time` or `--cost` there is no iteration cap ("run it overnight").
+
+In the same message, below the questions, say what will happen unless the user
+says otherwise, so nothing needs remembering:
+
+- the families and how many models the zero run tries (count
+  `kit/zero_models.yaml` after `tsf init`, or the packaged one before);
+- slow models are off: every neural model and RandomForest (marked
+  `slow` in `kit/zero_models.yaml`); `--allow-slow` turns them on (the neural
+  family then runs too);
+- pretrained models whose weights are not under a permissive licence (such as
+  TimesFM-3) are off, because a forecast made with them may not be usable
+  commercially; `--allow-noncommercial` turns them on, only when the user says
+  their use is non-commercial;
+- `--exclude MODEL` leaves out any other model by name;
+- the iterations are run by this session's agent CLI with its default model
+  (Claude Code: Sonnet for the branches, Opus for prep); Codex (`codex`) or
+  OpenCode (`opencode`, also with a local model) can run them instead
+  (`tsf init --agent`, `--model`).
+
+Ask about anything else only if the files can't answer it and it changes the
+task: the country if public holidays matter and it isn't evident, or what an
+unclear column means. When the user answers only part, go on with the defaults
+for the rest and say which you used.
 
 ### Prepare
 
@@ -108,35 +143,30 @@ task is now ready to train.
 
 ### Hand off
 
-End with the training command, every flag written out, and what it limits.
-`tsf train` runs one AutoHelix run per family: `-n` is iterations per family
-(default 10: in earlier runs a branch's last real gain came between its 7th and
-12th iteration, so 3 to 5 stop too early), `--cost` and `--time` apply to each
-family's run, so the total is up to four times `--cost`. Propose more
-iterations when the user wants the most out of a task and the last run was
-still improving near its end; `tsf train` again continues from where the
-branches stopped. For example:
+End with the training command, every flag written out, and what it limits:
+the flags from the starting answers, the models that stay off and how to turn
+them on. `--cost` and `--time` apply to each family's run, so the total money
+is up to the number of families times `--cost`; say that total. For example:
 
-> `tsf train forecast/sales -n 10 --cost 3`: the zero run, then four family
-> branches of up to 10 iterations and $3 each, so at most about $12.
-> Afterwards `tsf report forecast/sales` builds the champion and RESULT.md.
+> `tsf train forecast/sales -n 10 --cost 3`: the zero run, then three family
+> branches (neural is off: all its models are slow) of up to 10 iterations and
+> $3 each, so at most about $9. Off: RandomForest (slow),
+> TimesFM-3 (non-commercial). Afterwards `tsf report forecast/sales` builds the
+> champion and RESULT.md.
 
-Some pretrained models have weights under a licence that is not permissive
-(the `license` fields in the task's `kit/zero_models.yaml`). They are off by
-default, because a forecast made with them may not be usable commercially, and
-only the user knows whether their use is commercial. So say in the hand-off how
-many models the zero run tries (count the entries of `kit/zero_models.yaml`) and
-which stay off, for example "the zero run tries 33 models; TimesFM-3 is
-non-commercial and stays off. Run without it?",
-and add `--allow-noncommercial` only when the user says so.
+Fewer than 7 iterations is raised to 7 (one try per recipe stage, plus two).
+Propose more iterations when the user wants the most out of a task and the last
+run was still improving near its end; `tsf train` again continues from where
+the branches stopped. The choices are kept in the task's `settings.yaml`, so a
+later `tsf train` keeps them without the flags.
 
-The spending limit is the user's decision. If a limit looks too small for four
+The spending limit is the user's decision. If a limit looks too small for all
 families, say so rather than dropping families with `--family` to fit it: a
 result without them looks complete while being weaker than it could be.
 For several prepared tasks, `tsf batch ROOT` with the same flags trains and
 reports every prepared task under ROOT one after another (in parallel they
 would compete for memory) and prints a summary. The limits apply per task, so
-the total is up to tasks x 4 x `--cost`; say that total, since it is the
+the total is up to tasks x families x `--cost`; say that total, since it is the
 number the user's budget is compared with.
 
 ## Training
@@ -145,7 +175,7 @@ When the user asks: `tsf train DIR` with the agreed flags. If there was no
 hand-off in this session, give it first, in a line or two (limits, total,
 licence): without `--cost` or `--time` a run has no spending cap. When the user
 already gave a budget and wants no questions, turn it into flags yourself, start,
-and state the flags and the licence default in the reply. It runs without
+and state the flags and the models left off in the reply. It runs without
 stopping for questions, in the background: follow it with `tsf status DIR`
 until it says finished (`autohelix view` in the task folder shows the runs in
 detail). "STOPPED" means the process was killed or the machine restarted: say
