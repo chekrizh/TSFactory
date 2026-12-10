@@ -31,7 +31,8 @@ trees:  # global, lags as features; covariate lags are added by zero_run.py when
                                                             random_state: 0}}}
   LinearRegression: {model: {class: LinearRegressionModel, params: {lags: L, output_chunk_length: H,
                                                                     multi_models: false}}}
-neural:  # n_epochs 20 (library default 100) keeps the zero run short; a branch raises it in its own recipe
+neural:  # n_epochs 20 (library default 100) keeps the zero run short; a branch raises it in its own recipe.
+  # zero_run.py adds the target step {darts: {class: Scaler}}: torch nets need a target of order 1
   NHiTS: {slow: true, model: {class: NHiTSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
   NBEATS: {slow: true, model: {class: NBEATSModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}
   TiDE: {slow: true, model: {class: TiDEModel, params: {input_chunk_length: L, output_chunk_length: H, n_epochs: 20, random_state: 0}}}

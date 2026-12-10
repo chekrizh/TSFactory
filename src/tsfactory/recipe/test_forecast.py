@@ -265,3 +265,21 @@ def test_random_forest_uses_all_cores_unless_told(tmp_path, monkeypatch):
     settings.save(tmp_path, dict(settings.DEFAULT, allow_slow=True))
     assert forecast.make_model(rf, {"cfg": {}}).model.n_jobs == -1
     assert forecast.make_model(rf, {"cfg": {"fit": {"n_jobs": 2}}}).model.n_jobs == 2
+
+
+def test_zero_run_scales_the_target_of_neural_models(tmp_path, monkeypatch):
+    # a torch net on a raw target in the thousands forecasts near zero; the zero run gives neural models a Scaler
+    sys.path.insert(0, str(HERE))
+    from zero_run import recipe_for
+    base = yaml.safe_load((HERE / "train_config.yaml").read_text())
+    meta = {"horizon": 6, "seasonality": 12}
+    spec = {"model": {"class": "TSMixerModel", "params": {"input_chunk_length": 12, "output_chunk_length": "H",
+                                                          "n_epochs": 5, "random_state": 0}}}
+    r = recipe_for(spec, base, meta, "neural")
+    assert r["target"] == [{"darts": {"class": "Scaler"}}]
+    assert recipe_for(spec, base, meta, "trees")["target"] == []
+    monkeypatch.chdir(tmp_path)  # forecast.py reads the task's settings.yaml from its cwd: neural models are slow
+    (tmp_path / "settings.yaml").write_text("allow_slow: true\n")
+    fc, _ = window(tmp_path, {**r, "fit": {**r["fit"], "accelerator": "cpu"}}, scale=1000.0)
+    level = fc[fc.id == "a"].y.mean()
+    assert 1000 < level < 13000, level  # a's values are 1000..12000

@@ -39,7 +39,7 @@ def numbers(v, H, S, L):
     return v
 
 
-def recipe_for(entry, base, meta):
+def recipe_for(entry, base, meta, family=None):
     H, S = meta["horizon"], max(1, meta["seasonality"])
     m = numbers(entry["model"], H, S, max(5 * H, 2 * S))
     p = m.setdefault("params", {})
@@ -50,6 +50,8 @@ def recipe_for(entry, base, meta):
             p.setdefault("lags_past_covariates", p["lags"])
     if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
         p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
+    if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
+        return {**base, "target": [{"darts": {"class": "Scaler"}}], "model": m}  # forecast near zero (MAPE ~100)
     return {**base, "model": m}
 
 
@@ -112,7 +114,7 @@ def main():
             print(f"{a.family} {name}: skipped, {why}", flush=True)
             continue
         rp = out / "recipes" / f"{name}.yaml"
-        rp.write_text(yaml.safe_dump(recipe_for(entry, base, meta), sort_keys=False))
+        rp.write_text(yaml.safe_dump(recipe_for(entry, base, meta, a.family), sort_keys=False))
         log = out / "logs" / f"{name}.txt"
         row = {"model": name, "class": entry["model"]["class"], "status": "", "score": None, "spread": None,
                "minutes": None}
