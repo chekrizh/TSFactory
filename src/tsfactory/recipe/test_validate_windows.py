@@ -107,3 +107,18 @@ def test_horizon_groups_and_extra_metrics(tmp_path):
     r = json.loads((tmp_path / "output/valid_results.json").read_text())
     assert r["horizon_groups"] == {"1-1": 0.0, "2-7": 0.0}
     assert r["extra_metrics"] == {"TheilU": 0.0, "n_steps": 28.0}
+
+
+def test_an_ensemble_worse_than_every_member_is_an_anomaly(tmp_path):
+    # two exact seasonal members (error 0); a post step pulls the combined forecast to the last value: worse than both,
+    # which a weighted mean of members cannot be. Logged at a baseline; from iteration 1 on validate.py fails with it.
+    recipe = ("ensemble: {models: [{class: NaiveSeasonal, params: {K: 7}}, {class: NaiveSeasonal, params: {K: 7}}]}\n"
+              "model: {class: NaiveSeasonal, params: {K: 7}}\npost: [{shrink_to_last: {k: 1}}]\n")
+    first_days(tmp_path, cuts=2, recipe=recipe)
+    res = json.loads((tmp_path / "output/valid_results.json").read_text())
+    assert len(res["member_scores"]) == 2 and any("worse than every one of its members" in a for a in res["anomalies"])
+    env = {**os.environ, "AUTOHELIX_CALL": "1", "AUTOHELIX_ITERATION": "3", "RECIPE": str(tmp_path / "r.yaml")}
+    r = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert r.returncode == 1 and r.stdout.rstrip().splitlines()[-1].startswith("ANOMALY: the ensemble")
+    first_days(tmp_path, cuts=2)  # a sound single model: no anomaly
+    assert json.loads((tmp_path / "output/valid_results.json").read_text())["anomalies"] == []

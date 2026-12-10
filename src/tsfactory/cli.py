@@ -446,6 +446,12 @@ def train(t: Path, env: Path, a) -> list:
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
+    metric = json.loads((t / "data/task.json").read_text()).get("metric") or "MASE"
+    for f in FAMILIES:  # the branch goal names the task metric; tsf init wrote the goal before the passport existed
+        c = t / "autohelix" / f / "config.yaml"
+        if c.exists() and "{metric}" in c.read_text():
+            c.write_text(c.read_text().replace("{metric}", metric))
+    commit(t, f"Branch goals: the task metric, {metric}", "autohelix")
     off = {}
     for fam in zm.values():
         for n, e in fam.items():

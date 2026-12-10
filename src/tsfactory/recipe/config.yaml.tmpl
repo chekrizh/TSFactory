@@ -2,7 +2,7 @@ goal: |
   Lower the validation score of the {family} recipe
   You work on the {family} branch of this forecasting task: improve recipes/{family}.yaml, a recipe that uses
   {family} models only (the {family} family in kit/MENU.md; naive models may join an ensemble). The score is the
-  task metric (`metric` in data/task.json, default MASE).
+  task metric, {metric} (`metric` in data/task.json); lower is better.
   zero/{family}/RESULTS.md: every {family} model already ran with library defaults on the same validation windows;
   your recipe starts as the best of them. You may take any model of the family, combine several, and switch later,
   except the models RESULTS.md marks `not run`: the task's settings.yaml rules them out and forecast.py refuses them.
@@ -14,8 +14,9 @@ goal: |
   code and docs: read it, do not change it.
   Before deciding, read the pipeline output of the last iteration: baselines, noise check, error analysis.
   You cannot score variants yourself: the full validation runs only in the checks after the iteration.
-  A step is kept only if its validation score is at least 1% better than the last kept one and its forecasts differ from it;
-  otherwise it is discarded.
+  A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
+  otherwise it is discarded. A step whose pipeline output ends in ANOMALY lines is discarded too: something is
+  broken (the lines say what), not merely worse.
   Do not install packages: the environment is prebuilt.
   Your own commands run in a sandbox without worker processes (joblib runs in one process there): do not lower n_jobs
   in the recipe for that; the checks run outside the sandbox. Put multi-statement Python in a file and run one
@@ -34,11 +35,12 @@ gates:
   - metric: forecast_changed
     regress: 0%
   # Accept a step only if the validation score beats the last accepted one (at the start: the zero run's best) by
-  # at least 1%. Not 0%: on favorita (2026-12-10) every step 3%+ better on validation held on the test, steps
+  # at least 0.5%. Not 0%: on favorita (2026-12-10) every step 3%+ better on validation held on the test, steps
   # 0.5-1% better were a coin toss, and equal-score steps piled tuning grids and duplicate members into the
-  # recipe (8x slower forecasts, a worse test score). Small real gains are lost; noise and clutter stay out.
+  # recipe (8x slower forecasts, a worse test score). 0.5%, not 1%: small steps that add up
+  # to a real gain are kept; equal-score clutter stays out.
   - metric: valid_score
-    improve: 1%
+    improve: 0.5%
 
 # Stop once the accepted score reaches settings.yaml target_score (`tsf train --target-score`); without one, never.
 stop:

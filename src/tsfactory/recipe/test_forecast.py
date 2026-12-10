@@ -283,3 +283,10 @@ def test_zero_run_scales_the_target_of_neural_models(tmp_path, monkeypatch):
     fc, _ = window(tmp_path, {**r, "fit": {**r["fit"], "accelerator": "cpu"}}, scale=1000.0)
     level = fc[fc.id == "a"].y.mean()
     assert 1000 < level < 13000, level  # a's values are 1000..12000
+
+
+def test_one_sample_forecasts_get_the_quantile_columns(tmp_path):
+    # a point model (one sample) on a task with quantile levels: every series has the columns, each the point forecast
+    # (a fallback series without them gave forecast.csv NaN rows next to sampled series)
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}}, quantile_levels=[0.1, 0.9])
+    assert not fc.isna().any().any() and (fc["y|0.1"] == fc.y).all() and (fc["y|0.9"] == fc.y).all()

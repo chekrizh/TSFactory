@@ -71,6 +71,7 @@ base_scores = {b: [] for b in BASELINES}
 groups = [tuple(g) for g in (meta.get("validation") or {}).get("horizon_groups") or []]  # [first, last] steps, 1-based
 extras = list(meta.get("extra_metrics") or [])  # reported, never gated
 group_scores, extra_scores = {g: [] for g in groups}, {x: [] for x in extras}
+member_scores = {}  # ensemble member -> its own score per window (members.csv)
 signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored series: the bias, shown, never gated
 
 
@@ -165,6 +166,15 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         extra_scores[x].append(float(np.nanmean(xerrs[x])) if np.isfinite(xerrs[x]).any() else float("nan"))
     for b in BASELINES:
         base_scores[b].append(float(np.nanmean(berrs[b])))
+    mem = wd / "members.csv"
+    if mem.exists() and metric != "WQL":  # an ensemble: each member's own score on this window, for the anomaly check
+        mem = pd.read_csv(mem).astype({"id": str})
+        for (name_, t), g in mem.groupby(["member", "target"], sort=False):
+            g = g.sort_values("step")
+            fa = dict(tuple(fut.sort_values(tsc).groupby(idc, sort=False)))
+            es = [series_error(metric, fa[i][t].to_numpy(float), gi.value.to_numpy(float),
+                               pg[i][t].to_numpy(float), s) for i, gi in g.groupby("id", sort=False) if i in fa]
+            member_scores.setdefault(name_, []).append(float(np.nanmean(es)))
     mf = wd / "methods.csv"
     if mf.exists():
         mm = pd.read_csv(mf)
@@ -183,6 +193,27 @@ def skill(ref):
 
 bases = {b: round(float(np.mean(v)), 6) for b, v in base_scores.items()}
 best_base = min(bases, key=bases.get)
+
+
+def anomalies():
+    """Scores that mean something is broken, not merely worse (each with its likely cause)."""
+    found = []
+    bias = signed[0] / signed[1] if signed[1] else 0.0
+    if bias < -0.8:
+        found.append(f"the forecasts are near zero ({bias:+.0%} of the actual level): a model on a target of large "
+                     "values without scaling (torch nets need the target step Scaler), or a transform not inverted")
+    if bases[best_base] > 0 and score > 2 * bases[best_base]:
+        found.append(f"{metric} {score:.4f} is more than twice the best simple baseline ({best_base} "
+                     f"{bases[best_base]:.4f}): a broken step (a lost parameter, a transform not inverted, fallbacks)")
+    ms = {k_: float(np.mean(v)) for k_, v in member_scores.items() if len(v) == n_win}
+    if len(ms) > 1 and score > max(ms.values()) * (1 + 1e-6):
+        found.append(f"the ensemble ({metric} {score:.4f}) is worse than every one of its members ("
+                     + ", ".join(f"{k_} {v:.4f}" for k_, v in ms.items()) + "): a weighted mean cannot be; a member "
+                     "inside the ensemble is not the model scored alone (a lost parameter), or a post step broke it")
+    return found
+
+
+anomaly = anomalies()
 worst = sorted(((k_, float(np.mean(v))) for k_, v in per_series.items()), key=lambda x: -x[1])
 thirds = [round(float(np.nanmean(np.concatenate([a[j * h // 3:(j + 1) * h // 3] for a in by_step]))), 4)
           for j in range(3)] if h >= 3 else None
@@ -251,7 +282,8 @@ Path("output/valid_results.json").write_text(json.dumps(
      "series_scored_with_fallback_error": {"count": len(unscored), "mean_error": round(float(np.mean(fb_errs)), 4)
                                            if fb_errs else None, "series": dict(list(unscored.items())[:20])},
      "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_changed": forecast_changed(fp),
-     "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
+     "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
+     "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
 print(f"{n_win} validation windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
       + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level)" if signed[1] else ""))
 print(f"simple baselines: " + ", ".join(f"{b} {v:.4f}" for b, v in bases.items())
@@ -276,3 +308,7 @@ if not forecast_changed(fp):
 print(f"##autohelix[valid_score={score:.6f}]")
 # every metric config.yaml.tmpl observes must be printed, the baseline included, or the run stops at setup
 print(f"##autohelix[forecast_changed={forecast_changed(fp)}]")
+for a_ in anomaly:  # last, so they end the output tail AutoHelix shows the next agent
+    print(f"ANOMALY: {a_}")
+if anomaly and os.environ.get("AUTOHELIX_ITERATION", "0") != "0":  # not the zero run, not a run's baseline
+    sys.exit("the step is rejected: its score is not a fair measure of the recipe until the ANOMALY above is fixed")

@@ -177,6 +177,11 @@ def load(wdir, meta, cfg):
         if cols["future"] and y is not None:
             both = pd.concat([p[[tsc] + cols["future"]], f[[tsc] + cols["future"]]]).drop_duplicates(tsc, keep="last")
             fc = to_ts(both.reset_index(drop=True), cols["future"], i)
+            # held one horizon past the forecast's end: a series that ends early forecasts h + gap steps, and a torch
+            # model rolls a whole output chunk past the horizon (Darts refuses covariates that end before it)
+            # ponytail: a chunk that runs past the horizon also shapes its own first, kept steps from the held values;
+            # exact only when output_chunk_length covers h + gap
+            fc = fc.append_values(np.repeat(fc.all_values(copy=False)[-1:], meta["horizon"], axis=0))
         data[i] = {"y": y, "past": pc, "future": fc, "fut_ts": f[tsc].to_numpy(), "gap": gap}
     return data
 
@@ -434,7 +439,9 @@ def guard(f, y, ctx):
 
 def combine_all(cfg, data, meta, wdir):
     """The whole recipe on loaded data: every member, the ensemble, the post steps and the guard.
-    Returns ({series id: {column: values}}, methods rows)."""
+    Returns ({series id: {column: values}}, methods rows, member rows): with more than one member, each member's own
+    point forecast (before combining and the post steps), for validate.py's check that the ensemble is not worse than
+    all of them."""
     h, s = meta["horizon"], max(1, meta["seasonality"])
     ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE"}
     targets = meta["target_columns"]
@@ -448,7 +455,7 @@ def combine_all(cfg, data, meta, wdir):
     loss = np.square if ctx["metric"] in ("RMSE", "RMSSE") else np.abs
     comb = combine_stage.Combiner(ens, combine_stage.build(list(vals)) if combine_stage.needs_store(ens) else None,
                                   len(members), loss, h)
-    out = {}
+    out, mrows = {}, []
     for i, d in data.items():
         cols = {}
         for j, t in enumerate(targets):
@@ -458,6 +465,9 @@ def combine_all(cfg, data, meta, wdir):
                 pts.append(np.median(a, axis=1))
                 smp.append(a)
             hist = d["y"][t].values() if d["y"] is not None else None
+            if len(pts) > 1:
+                mrows += [{"id": i, "step": k, "target": t, "member": f"{n}:{m['class']}", "value": v}
+                          for n, (m, p) in enumerate(zip(members, pts)) for k, v in enumerate(p)]
             cols[t] = comb.point(np.stack(pts), d["fut_ts"], combine_stage.scale_of(hist if hist is not None else [], s))
             for n, sp in psteps:  # forecast adjustment (stages/post.py)
                 cols[t] = post_stage.STEPS[n](cols[t], hist, sp, {**ctx, "unit": d, "target": t})
@@ -472,8 +482,10 @@ def combine_all(cfg, data, meta, wdir):
             if S.shape[1] > 1 and qs:  # ensemble.quantiles (stages/combine.py), pooled by default
                 cols.update({f"{t}|{q}": v for q, v in combine_stage.quantiles(
                     ens, smp, cols[t], qs, comb.members() if not why else [0]).items()})
+            elif qs:  # one sample (a point model, a fallback forecast): every quantile is the point forecast, so
+                cols.update({f"{t}|{q}": cols[t] for q in qs})  # all series have the same columns (else NaN rows)
         out[i] = cols
-    return out, methods
+    return out, methods, mrows
 
 
 def set_path(cfg, path, value):
@@ -505,7 +517,7 @@ def tune_score(cfg, meta, wdir, n_windows, step=None):
                              "fut_ts": d["y"].time_index[len(d["y"]) - cut:][:h].to_numpy()}, meta)
               for i, d in data.items()
               if d["y"] is not None and len(d["y"]) > cut + s}
-        out, _ = combine_all(cfg, dw, meta, wdir)
+        out, _, _ = combine_all(cfg, dw, meta, wdir)
         for i, cols in out.items():
             for t in meta["target_columns"]:
                 yv = data[i]["y"][t].values()[:, 0]
@@ -581,7 +593,7 @@ def main():
     cfg = tune(cfg, meta, wdir)
     seed_all(int(cfg.get("seed", 0)))
     data = load(wdir, meta, cfg)
-    out, methods = combine_all(cfg, data, meta, wdir)
+    out, methods, mrows = combine_all(cfg, data, meta, wdir)
     rows = []
     for i, cols in out.items():
         df = pd.DataFrame(cols)
@@ -590,6 +602,8 @@ def main():
         rows.append(df)
     fc = pd.concat(rows, ignore_index=True)
     pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
+    if mrows:  # members' own forecasts (id, step 0.., target, member, value)
+        pd.DataFrame(mrows).to_csv(wdir / "members.csv", index=False)
     if not np.isfinite(fc[fc.columns.drop([idc, tsc])].to_numpy(float)).all():  # the guard makes this impossible
         sys.exit("forecast.csv would hold NaN or inf: a bug in the guard, please report it")
     fc.to_csv(wdir / "forecast.csv", index=False)
