@@ -228,6 +228,8 @@ Everything is in files, so answer from them and change nothing:
   branch score and what the branch did (iterations, accepted, idle, within noise).
 - `champion/`: `recipe.yaml`, `forecast.py`, `score.json`: what the user takes away.
 - `PREP.md`, `data/task.json`: how the data was prepared, and the passport.
+- `python kit/attempts.py FAMILY` (from the task folder): every attempt of that branch over all its runs, with
+  the idea, the score and the decision; the same table the branch agent reads.
 - `zero/`, `recipes/`, `.autohelix/runs/`: the zero run, each family's recipe
   and the branch iterations; `autohelix view --once` lists runs, `autohelix view
   ID --json` gives one run's iterations and why any were rejected.

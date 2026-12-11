@@ -48,7 +48,7 @@ RECIPE, PREP = PKG / "recipe", PKG / "prep"
 FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # foundation, trees, neural, statistical
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
-                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py")
+                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)

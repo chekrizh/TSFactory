@@ -12,7 +12,9 @@ goal: |
   data/task.json describes the task. kit/STRATEGY.md says in which order to try the recipe's stages; a
   gate rejects a step that skips the next untried stage. kit/ is the tool's own
   code and docs: read it, do not change it.
-  Before deciding, read the pipeline output of the last iteration: baselines, noise check, error analysis.
+  Before deciding, read the attempts table (observe `attempts`: every attempt of this branch in all its runs, with
+  its score and decision) and the pipeline output of the last iteration: baselines, noise check, error analysis.
+  Do not repeat an idea from the attempts table unless you say what is different this time.
   You cannot score variants yourself: the full validation runs only in the checks after the iteration.
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
   otherwise it is discarded. A step whose pipeline output ends in ANOMALY lines is discarded too: something is
@@ -47,6 +49,12 @@ stop:
   - python kit/settings.py stop
 
 observe:
+  # every attempt of this branch over all its runs, with score and decision (AutoHelix's prompt shows the last 5);
+  # first, so it is there whenever the pipeline runs
+  - name: attempts
+    command: python kit/attempts.py {family}
+    capture:
+      - output/attempts.md
   - name: pipeline
     command: bash kit/run_pipeline.sh recipes/{family}.yaml
     timeout: {pipeline_timeout}
