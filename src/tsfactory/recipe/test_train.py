@@ -16,6 +16,10 @@ def test_config_valid():
         return
     cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text())  # from the task folder
     assert isinstance(cfg, dict)
+    if "blend" in cfg:  # a blend of whole recipes (the ensemble branch): its own keys only (MENU.md, blend)
+        assert set(cfg) <= {"blend", "combine", "by_horizon"}, "a blend has only blend, combine and by_horizon"
+        return
+    assert os.environ.get("FAMILY") != "ensemble", "the ensemble branch's recipe is a blend (kit/MENU.md, blend)"
     models = (cfg.get("ensemble") or {}).get("models") or [cfg.get("model")]
     assert all(isinstance(m, dict) and "class" in m for m in models), "model (or ensemble.models) needs a class"
     family = os.environ.get("FAMILY")  # a branch: only models of its family (zero_models.yaml)

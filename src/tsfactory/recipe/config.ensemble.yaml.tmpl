@@ -1,0 +1,71 @@
+goal: |
+  Lower the validation score of the ensemble recipe
+  You work on the ensemble branch of this forecasting task: improve recipes/ensemble.yaml, a `blend:` of forecasts
+  that already exist (kit/MENU.md, "blend"). Improve the combination only: no new single models, no recipe of your
+  own. The score is the task metric, {metric} (`metric` in data/task.json); lower is better.
+  {start}
+  What you may change, nothing else:
+  - combine: mean (the weighted mean, the default) or median (the weighted median);
+  - the members and their weights. A member is any recipe or script that exists: pool/members/*.yaml (the pool's
+    picks; pool/POOL.md has their scores alone), zero/<family>/recipes/*.yaml (every zero-run model; scores in
+    zero/<family>/RESULTS.md), the branch champions recipes/<family>.yaml and the free branch's code
+    {script: ../free_par/forecast.py, weight: ..}. Paths are relative to recipes/. A simple average of the branch champions is
+    one option;
+  - by_horizon segments: other weights or another combine on a step range (MENU.md, blend).
+  Weights on few windows fit the windows, not the future: prefer few members, round weights and reasons from the
+  members' scores and errors over fine-tuned numbers. Your start's weights were already fit on the validation windows.
+  Before deciding, read the attempts table (every attempt of this branch, all runs), the knowledge file (the steps
+  every branch of this task kept) and the pipeline output of the last iteration: baselines, noise check, error
+  analysis.
+  From iteration 2 on, the first line of your notes is your verdict on the previous attempt, from its score,
+  decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
+  Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
+  You may score variants yourself on the inner windows (as many as the validation windows, right before them):
+  `RECIPE=recipes/ensemble.yaml python kit/validate.py --inner` (it runs every member: watch the time limit). The
+  checks after the iteration score the validation windows, which you never see.
+  A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
+  otherwise it is discarded.
+  Do not install packages: the environment is prebuilt. kit/ is the tool's own code and docs: read it, do not change it.
+  Your own commands run in a sandbox without worker processes (joblib runs in one process there); the checks run
+  outside the sandbox. Put multi-statement Python in a file and run one command per shell call (no `;` or `&&`
+  chains): the sandbox asks approval for compound commands, and nobody answers.
+
+gates:
+  # no stage gate (a blend has no recipe stages); kit/test_train.py refuses a recipe that is not a blend
+  - command: FAMILY=ensemble RECIPE=recipes/ensemble.yaml GATE_TIMEOUT=43200 python -m pytest kit/test_train.py -q
+    timeout: {pipeline_timeout}
+  # as the family branches (config.yaml.tmpl): a step that changes no forecast is no step; listed before the score gate
+  - metric: forecast_changed
+    regress: 0%
+  - metric: valid_score
+    improve: 0.5%
+
+stop:
+  - python kit/settings.py stop
+
+observe:
+  - name: attempts
+    command: python kit/attempts.py ensemble
+    capture:
+      - output/attempts.md
+  - name: knowledge
+    command: python kit/attempts.py --knowledge
+    capture:
+      - output/knowledge.md
+  - name: pipeline
+    command: bash kit/run_pipeline.sh recipes/ensemble.yaml
+    timeout: {pipeline_timeout}
+    capture:
+      - output/valid_results.json
+    metrics:
+      valid_score: lower
+      forecast_changed: higher
+
+scope:
+  editable: [recipes/ensemble.yaml]
+
+agent:
+  cli: {agent}
+  model: {model}
+  timeout: {agent_timeout}
+{extra_args}

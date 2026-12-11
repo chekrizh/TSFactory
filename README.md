@@ -4,8 +4,9 @@ Finds a forecasting recipe for your data with a coding agent. You give raw files
 forecast; an agent prepares the data and writes the task passport, every model family runs with defaults (the zero
 run), then one agent branch per family (foundation, trees, neural, statistical) improves its recipe on validation
 windows; a step is kept only if it does not make the validation score worse. A free branch, with any model and
-its own code, runs beside the family branches; then every attempt is blended (the pool). The
-result is the champion (the best recipe or code, from the zero run, a branch, the pool or a free branch) with a report that says whether it beats the simple baselines, and one
+its own code, runs beside the family branches; then every attempt is blended (the pool, and D-wabi's weighted median
+of the pretrained models), and an ensemble branch improves the better of the two blends. The
+result is the champion (the best recipe or code, from the zero run, a branch, the ensemble branch or a free branch) with a report that says whether it beats the simple baselines, and one
 command that reproduces its score.
 Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
 and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
@@ -70,6 +71,11 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   installs, the environment is shared). Its attempts join the pool. Outside data is allowed only if it
   was known before the history ends; RESULT.md lists every web address in `free_par/` for you to check.
   `--no-free` turns it off; `--family` runs no free branch.
+- Ensemble branch (on by default): after the pool, one more agent run (same `-n`, `--cost`, `--time`) improves
+  `recipes/ensemble.yaml`, which starts as the better (leaving one window out) of the pool's greedy blend and D-wabi's
+  weighted median (`kit/dwabi.py`, after [D-wabi](https://github.com/AbishekSriramulu/dwabi), MIT); it only changes
+  the combination (members, weights, mean or median, per step range), no new models. `--no-ensemble` turns it off;
+  `--family` runs none.
 
 `prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add

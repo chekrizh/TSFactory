@@ -45,7 +45,7 @@ from darts.dataprocessing.transformers import (
 )
 from darts.models.forecasting.forecasting_model import LocalForecastingModel
 from darts.models.forecasting.torch_forecasting_model import TorchForecastingModel
-from metrics import auto_windows, series_error
+from metrics import auto_windows, series_error, wmedian
 from stages import combine as combine_stage
 from stages import covariates as cov_stage
 from stages import post as post_stage
@@ -664,10 +664,12 @@ def run_recipe(cfg, meta, wdir):
 
 
 def blend(cfg, meta, wdir, base):
-    """`blend:` the weighted mean of its members' forecasts. A member is {recipe: path, weight} (run here, in this
-    process, as a recipe of its own: its tune, its ensemble) or {script: path, weight} (`python path WINDOW_DIR` on a
-    copy of the window, writing forecast.csv there); paths are relative to the blend file's folder. Quantile columns
-    are averaged with the same weights when every member has the same ones; otherwise only the point forecast."""
+    """`blend:` the weighted mean of its members' forecasts (`combine: median`: the weighted median, metrics.wmedian).
+    A member is {recipe: path, weight} (run here, in this process, as a recipe of its own: its tune, its ensemble) or
+    {script: path, weight} (`python path WINDOW_DIR` on a copy of the window, writing forecast.csv there); paths are
+    relative to the blend file's folder. `by_horizon: [{steps: [a, b], weights: [..], combine: ..}]` sets other
+    weights (one per member, in order) or another combine on steps a..b. Quantile columns are combined with the same
+    weights when every member has the same ones; otherwise only the point forecast."""
     idc, tsc = meta["id_column"], meta["timestamp_column"]
     fcs, ws, methods = [], [], []
     for m in cfg["blend"]:
@@ -691,11 +693,21 @@ def blend(cfg, meta, wdir, base):
     keep = list(fcs[0].columns) if same else meta["target_columns"]
     if not same:
         print("blend: the members' quantile columns differ; only the point forecast is blended", file=sys.stderr)
-    w = np.asarray(ws) / sum(ws)
-    out = sum(wk * fc.reindex(fcs[0].index)[keep] for wk, fc in zip(w, fcs))
-    if out.isna().any().any():
+    idx = fcs[0].index
+    P = np.stack([fc.reindex(idx)[keep].to_numpy(float) for fc in fcs])  # members x rows x columns
+    if np.isnan(P).any():
         sys.exit("blend: the members forecast different series or timestamps")
-    return out.reset_index(), methods
+
+    def mix(P, w, how):
+        w = np.asarray(w, float)
+        return wmedian(P, w) if how == "median" else np.tensordot(w / w.sum(), P, axes=1)
+
+    out = mix(P, ws, cfg.get("combine"))
+    step = pd.Series(1, index=idx).groupby(level=0, sort=False).cumsum().to_numpy()  # 1.. per series
+    for seg in cfg.get("by_horizon") or []:
+        m = (step >= seg["steps"][0]) & (step <= seg["steps"][1])
+        out[m] = mix(P[:, m], seg.get("weights", ws), seg.get("combine", cfg.get("combine")))
+    return pd.DataFrame(out, index=idx, columns=keep).reset_index(), methods
 
 
 def main():

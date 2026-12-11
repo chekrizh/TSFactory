@@ -97,6 +97,9 @@ says otherwise, so nothing needs remembering:
   the family branches, with as many iterations as a family; `--no-free` turns
   it off. It may use outside data known before the history ends; RESULT.md lists any web
   address in their code for the user to check;
+- after the pool, an ensemble branch improves the better blend (the pool or
+  D-wabi's median of the pretrained models): same iterations, no new models;
+  `--no-ensemble` turns it off;
 - the iterations are run by this session's agent CLI with its default model
   (Claude Code: Sonnet for the branches, Opus for prep); Codex (`codex`) or
   OpenCode (`opencode`, also with a local model) can run them instead
@@ -150,13 +153,14 @@ task is now ready to train.
 
 End with the training command, every flag written out, and what it limits:
 the flags from the starting answers, the models that stay off and how to turn
-them on. `--cost` and `--time` apply to each run (each family's branch and each
-the free branch), so the total money is up to the number of runs times `--cost`;
-say that total. For example:
+them on. `--cost` and `--time` apply to each run (runs = families + the free
+branch + the ensemble branch), so the total money is up to the number of runs
+times `--cost`; say that total. For example:
 
 > `tsf train forecast/sales -n 10 --cost 3`: the zero run, then three family
 > branches (neural is off: all its models are slow) and free-par of up to 10
-> iterations and $3 each, then the pool, so at most about $12. Off: RandomForest (slow),
+> iterations and $3 each, then the pool and the ensemble branch (also $3), so at
+> most about $15. Off: RandomForest (slow),
 > TimesFM-3 (non-commercial). Afterwards `tsf report forecast/sales` builds the
 > champion and RESULT.md.
 
@@ -173,7 +177,7 @@ result without them looks complete while being weaker than it could be.
 For several prepared tasks, `tsf batch ROOT` with the same flags trains and
 reports every prepared task under ROOT one after another (in parallel they
 would compete for memory) and prints a summary. The limits apply per task, so
-the total is up to tasks x families x `--cost`; say that total, since it is the
+the total is up to tasks x runs x `--cost`; say that total, since it is the
 number the user's budget is compared with.
 
 ## Training
@@ -192,9 +196,10 @@ stop following it, say so, so the user doesn't assume it finished.
 When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
-zero run's model, a branch iteration, the pool: a blend of every attempt,
-pool/POOL.md, scored leaving one window out, or a free branch: its folder of
-code) and which branches ran
+zero run's model, a branch iteration, the ensemble branch: a blend of earlier
+forecasts (pool/POOL.md, pool/dwabi.json; its start scored leaving one window
+out, an accepted step on the validation windows, optimistic), or a free branch:
+its folder of code) and which branches ran
 idle: an idle
 branch spent its budget without improving on the zero run, which tells the user
 whether more iterations are likely to help. If RESULT.md says NOT ACCEPTED, no

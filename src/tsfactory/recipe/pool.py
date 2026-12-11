@@ -54,6 +54,8 @@ def candidates(root: Path) -> list:
                 out.append((f"zero-{fam}-{model}", rp.read_text(), p, True))
     runs = [(json.loads(rj.read_text()), rj.parent) for rj in root.glob(".autohelix/runs/*/run.json")]
     for run, d in sorted(runs, key=lambda x: (x[0].get("created_at", 0), x[1].name)):
+        if run.get("name") == "ensemble":  # the ensemble branch's attempts blend these members: no members themselves
+            continue
         h = d / "history.jsonl"
         last = {}
         for line in (h.read_text().splitlines() if h.exists() else []):
@@ -117,9 +119,10 @@ class Pool:
             y = y[y[tsc] <= pd.Timestamp(g.cut.iloc[0])][t].to_numpy(float)
             self.units.append((self.windows.index(w), g.index.to_numpy(), g.actual.to_numpy(float), y))
 
-    def scores(self, w: np.ndarray, only=None) -> np.ndarray:
-        """Per window, the metric of the weighted mean of the members (weights w); nan for windows not in `only`."""
-        f = np.tensordot(w / w.sum(), self.P, axes=1)  # rows x (point, quantiles)
+    def scores(self, w: np.ndarray, only=None, f=None) -> np.ndarray:
+        """Per window, the metric of the weighted mean of the members (weights w; or of the forecast f, rows x
+        columns, e.g. kit/dwabi.py's median); nan for windows not in `only`."""
+        f = np.tensordot(w / w.sum(), self.P, axes=1) if f is None else f  # rows x (point, quantiles)
         errs = [[] for _ in self.windows]
         for k, idx, a, y in self.units:
             if only is not None and k not in only:

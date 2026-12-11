@@ -4,7 +4,8 @@
   tsf prep DIR        an agent writes prep.py (AutoHelix run `prep`), then prep.py builds data/ and the passport is checked
   tsf prep DIR --redo -m "answers"   the prep agent again, after the person answered PREP.md's questions
   tsf train DIR       zero run (every model of each family with defaults), then one AutoHelix run per family branch
-                      and the free branch free-par, then the pool (every attempt blended)
+                      and the free branch free-par, then the pool (every attempt blended) and D-wabi, then the
+                      ensemble branch (improves the better of the two blends)
   tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
   tsf status DIR      where the task is: prep, zero run, branches and their scores
   tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score)
@@ -50,7 +51,8 @@ RECIPE, PREP = PKG / "recipe", PKG / "prep"
 FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # foundation, trees, neural, statistical
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
-                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py")
+                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
+                "dwabi.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -59,8 +61,10 @@ Yours to read: REQUEST.md (what was asked), PREP.md (data decisions and open que
 champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as given), prep.py (turns raw/ into data/),
 data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
 family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/), pool/
-(every attempt's forecasts blended after the branches: POOL.md, a champion candidate as recipes/pool.yaml),
-free_par/ (the free branch's own forecasting code: any model, no recipe menu; it runs beside the family branches).
+(every attempt's forecasts blended after the branches: POOL.md, recipes/pool.yaml; D-wabi's median of the
+pretrained models: dwabi.json, recipes/dwabi.yaml), free_par/ (the free branch's own forecasting code: any model, no
+recipe menu; it runs beside the family branches), recipes/ensemble.yaml (the ensemble branch: starts as the better of
+the two blends and improves the combination).
 settings.yaml: your choices for training (which models may run, CPU cores, a target score); `tsf train` flags set them.
 
 kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
@@ -71,6 +75,7 @@ PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as recipe/
 MIN_ITERATIONS = 7  # kit/stage_gate.py: 5 stages, one try each, + 2
 DEFAULT_ITERATIONS = 10  # per family when no stop is given: earlier branches' last real gain came at iterations 7-12
 FREE = {"free-par": "free_par"}  # free branches (no family, no menu, no stage gate): their folders
+ENSEMBLE = "ensemble"  # the branch after the pool: recipes/ensemble.yaml, a blend of what exists
 GIT = ["git", "-c", "user.name=tsf", "-c", "user.email=tsf@localhost"]
 
 
@@ -490,12 +495,16 @@ def train(t: Path, env: Path, a) -> list:
         failed = unscored + parallel_runs(t, env, todo, a)
     else:
         failed = unscored + [f for f in todo if autohelix_run(t, env, f, a)]
-    if (t / KIT / "pool.py").exists():  # every attempt's forecasts blended (pool/POOL.md); older tasks lack it
-        try:
-            sh("python", f"{KIT}/pool.py", cwd=t, env=in_env(env))
-            commit(t, "Pool: every attempt blended", "pool", "recipes")
-        except Failed as e:  # the branches' results stand without it
-            print(f"pool: {e}", flush=True)
+    for script, msg in (("pool.py", "Pool: every attempt blended"), ("dwabi.py", "D-wabi: median of the pretrained")):
+        if (t / KIT / script).exists():  # pool/POOL.md, pool/dwabi.json; older tasks lack them
+            try:
+                sh("python", f"{KIT}/{script}", cwd=t, env=in_env(env))
+                commit(t, msg, "pool", "recipes")
+            except Failed as e:  # the branches' results stand without it
+                print(f"{script}: {e}", flush=True)
+    if todo and not getattr(a, "no_ensemble", False) and not a.family and ensemble_start(t, metric):
+        todo.append(ENSEMBLE)  # after the pool, alone: it blends what the others made
+        failed += [ENSEMBLE] if autohelix_run(t, env, ENSEMBLE, a) else []
     runs = branch_runs(t)
     for f in todo:  # a run whose every iteration lost its agent (not signed in, no quota) did nothing: say so
         last = (runs.get(f) or [None])[-1]
@@ -521,19 +530,59 @@ def free_start(t: Path, branch: str, metric: str) -> bool:
         folder.mkdir()
         shutil.copy(t / "zero" / z["family"] / "recipes" / f"{z['zero_model']}.yaml", folder / "recipe.yaml")
         shutil.copy(RECIPE / "free_forecast.py", folder / "forecast.py")
-    fc = yaml.safe_load(next((t / "autohelix" / f / "config.yaml") for f in FAMILIES
-                             if (t / "autohelix" / f / "config.yaml").exists()).read_text())
-    ag = fc["agent"]
     start = ("Your folder starts as the best model of the zero run over all families, run through the kit "
              f"({FREE[branch]}/recipe.yaml). The family branches run beside or before you; their attempts and yours "
              "are blended after all of them (kit/pool.py).")
     (t / "autohelix" / branch).mkdir(exist_ok=True)
     (t / "autohelix" / branch / "config.yaml").write_text(render(
         RECIPE / "config.free.yaml.tmpl", start=start, branch=branch, folder=FREE[branch], metric=metric,
-        agent=ag["cli"], model=ag.get("model") or "", agent_timeout=str(ag["timeout"]),
-        pipeline_timeout=str(next(o["timeout"] for o in fc["observe"] if o["name"] == "pipeline")),
-        extra_args=f"  extra_args: {json.dumps(ag['extra_args'])}\n" if ag.get("extra_args") else ""))
+        **agent_settings(t)))
     commit(t, f"Free branch {branch}: its folder and config", FREE[branch], "autohelix")
+    return True
+
+
+def agent_settings(t: Path) -> dict:
+    """The agent settings and time limits of a family's config (as `tsf init` wrote them from its flags), for the
+    configs written later (free and ensemble branches)."""
+    fc = yaml.safe_load(next((t / "autohelix" / f / "config.yaml") for f in FAMILIES
+                             if (t / "autohelix" / f / "config.yaml").exists()).read_text())
+    ag = fc["agent"]
+    return {"agent": ag["cli"], "model": ag.get("model") or "", "agent_timeout": str(ag["timeout"]),
+            "pipeline_timeout": str(next(o["timeout"] for o in fc["observe"] if o["name"] == "pipeline")),
+            "extra_args": f"  extra_args: {json.dumps(ag['extra_args'])}\n" if ag.get("extra_args") else ""}
+
+
+def ensemble_base(t: Path):
+    """The ensemble branch's start: of the pool's blend (pool/pool.json) and D-wabi's (pool/dwabi.json), the one with
+    the better honest (leave-one-window-out) score; None without one."""
+    out = []
+    for name, js, rec in (("pool", "pool.json", "pool.yaml"), ("D-wabi", "dwabi.json", "dwabi.yaml")):
+        try:
+            p = json.loads((t / "pool" / js).read_text())
+        except (OSError, ValueError):
+            continue
+        if p.get("honest_score") is not None and (t / "recipes" / rec).exists():
+            out.append({"name": name, "honest": p["honest_score"], "in_sample": p["in_sample_score"],
+                        "recipe": t / "recipes" / rec, "members": len(p["members"])})
+    return min(out, key=lambda b: b["honest"]) if out else None
+
+
+def ensemble_start(t: Path, metric: str) -> bool:
+    """recipes/ensemble.yaml from the better blend and the branch's config, committed; False without a blend. Written
+    at each `tsf train`: the pool is rebuilt then (its members too), and the start follows it."""
+    b = ensemble_base(t)
+    if b is None:
+        print(f"{ENSEMBLE}: no blend with an honest score to start from (pool/POOL.md, pool/dwabi.json); not run",
+              flush=True)
+        return False
+    (t / "recipes" / f"{ENSEMBLE}.yaml").write_text(b["recipe"].read_text())
+    start = (f"Your recipe starts as {b['name']}'s blend (recipes/{b['recipe'].name}; pool/POOL.md, pool/dwabi.json): "
+             f"{metric} {b['honest']} leaving one window out, {b['in_sample']} on the validation windows its weights "
+             "were fit on (optimistic; your gate compares with this one).")
+    (t / "autohelix" / ENSEMBLE).mkdir(exist_ok=True)
+    (t / "autohelix" / ENSEMBLE / "config.yaml").write_text(render(
+        RECIPE / "config.ensemble.yaml.tmpl", start=start, metric=metric, **agent_settings(t)))
+    commit(t, f"Ensemble branch: starts from {b['name']}", "recipes", "autohelix")
     return True
 
 
@@ -719,11 +768,11 @@ def branch_note(r: dict) -> str:
     s = f"{n} iterations, {k} accepted" + (f", {fl} with a failed agent (no change tried)" if fl else "")
     if r["denied"]:
         s += f"; {r['denied']} where the {DENIED} (its edits were refused)"
-    if r["source"] in ("branch", "free"):
+    if r["source"] in ("branch", "free", ENSEMBLE):
         gain = (f", {1 - r['score'] / r['zero_best']:.1%} better than the zero run" if r["zero_best"] else "")
         within = r["noise"] and r["noise"].startswith("within noise")
         return s + gain + ("; the last accepted step is within noise: it may be chance on these windows" if within else "")
-    return s + "; idle: no iteration improved on " + ("its start" if r["family"] in FREE else "the zero run")
+    return s + "; idle: no iteration improved on " + ("its start" if r["family"] in (*FREE, ENSEMBLE) else "the zero run")
 
 
 def cmd_status(a):
@@ -743,7 +792,7 @@ def cmd_status(a):
         z = f"zero best {r['zero']['best']} {r['zero_best']}" if r["zero"] else "zero run not done"
         print(f"  {r['family']}: {z}; branch: {branch_note(r)}" + (f"; now {r['score']} from the {r['where']}"
                                                                      if r["score"] is not None else ""))
-    for r in free_rows(t):
+    for r in free_rows(t) + [x for x in [ensemble_row(t)] if x]:
         print(f"  {r['family']}: {branch_note(r)}" + (f"; now {r['score']}" if r["score"] is not None else ""))
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
 
@@ -759,19 +808,29 @@ def classes(v) -> set:
     return set().union(*map(classes, v)) if isinstance(v, list) else set()
 
 
-def pool_candidate(t: Path):
-    """The pool's blend (kit/pool.py) as a champion candidate, scored by its honest (leave-one-window-out) score; None
-    without one (no pool, or one validation window: its only score is optimistic)."""
-    try:
-        p = json.loads((t / "pool/pool.json").read_text())
-    except (OSError, ValueError):
+def ensemble_row(t: Path):
+    """The ensemble branch as a result row, None when there is neither a start nor a run: once it accepted a step, its
+    best step's score (recipes/ensemble.yaml; started from weights fit on the validation windows, so optimistic);
+    otherwise its start (ensemble_base), scored by its honest (leave-one-window-out) score."""
+    b, rs = ensemble_base(t), branch_runs(t).get(ENSEMBLE, [])
+    if b is None and not rs:
         return None
-    if p.get("honest_score") is None or not (t / "recipes/pool.yaml").exists():
-        return None
-    return {"family": "pool", "score": p["honest_score"], "source": "pool", "recipe": t / "recipes/pool.yaml",
-            "in_sample": p["in_sample_score"], "noise": None, "results": None,
-            "where": (f"pool: a blend of {len(p['members'])} attempts (pool/POOL.md), scored leaving one window out; "
-                      f"in-sample {p['in_sample_score']}")}
+    tipped = [x for x in rs if x["tip"] and x["score"] is not None]
+    last = min(tipped, key=lambda x: x["score"]) if tipped else None
+    row = {"family": ENSEMBLE, "zero": None, "zero_model": None, "zero_best": None, "runs": rs,
+           "branch_score": last["score"] if last else None, "iterations": sum(x["iterations"] for x in rs),
+           "accepted": sum(x["accepted"] for x in rs), "failed": sum(x["failed"] for x in rs),
+           "denied": sum(x["denied"] for x in rs), "score": None, "source": None, "recipe": None, "where": "",
+           "noise": None, "results": None}
+    if last and (t / "recipes" / f"{ENSEMBLE}.yaml").exists():
+        row.update(score=last["score"], source=ENSEMBLE, recipe=t / "recipes" / f"{ENSEMBLE}.yaml", noise=last["noise"],
+                   results=last["results"], where=(f"ensemble branch, run {last['id']}, iteration {last['tip']} (its "
+                                                   "start's weights were fit on the validation windows: optimistic)"))
+    elif b:
+        row.update(score=b["honest"], source="pool", recipe=b["recipe"], in_sample=b["in_sample"],
+                   where=(f"{b['name']}: a blend of {b['members']} forecasts (pool/), scored leaving one window out; "
+                          f"in-sample {b['in_sample']}"))
+    return row
 
 
 def recipe_yaml(p: Path):
@@ -799,9 +858,9 @@ def report(t: Path) -> str:
     scored = [r for r in rows if r["score"] is not None]
     if not scored:
         raise Failed(f"{t}: nothing scored yet: run `tsf train`")
-    pool, free = pool_candidate(t), free_rows(t)
-    rows += free
-    best = min(scored + [r for r in free if r["score"] is not None] + ([pool] if pool else []), key=lambda r: r["score"])
+    ens = ensemble_row(t)
+    rows += free_rows(t) + ([ens] if ens else [])
+    best = min((r for r in rows if r["score"] is not None), key=lambda r: r["score"])
     z = next((r["zero"] for r in scored if r["zero"]), {})
     metric = z.get("metric", "MASE")
     bases = {k: v for k, v in (z.get("simple_baselines") or {}).items() if k != "metric" and v is not None}
@@ -833,7 +892,7 @@ def report(t: Path) -> str:
                 copy(t / KIT / f, ch / f)  # (settings.py: not in tasks made before it)
     (ch / "score.json").write_text(json.dumps({
         "family": best["family"], "metric": metric, "valid_score": best.get("in_sample", best["score"]),
-        "honest_score": best["score"] if pool is best else None, "source": best["source"],
+        "honest_score": best["score"] if best["source"] == "pool" else None, "source": best["source"],
         "from": best["where"], "best_simple_baseline": {base_name: bases[base_name]} if base_name else None,
         "beats_best_simple_baseline": beats, "script": "champion/forecast.py" if best["source"] == "free" else None},
         indent=2) + "\n")
@@ -845,7 +904,7 @@ def report(t: Path) -> str:
         md += [f"NOT ACCEPTED: no model beats the best simple baseline, {base_name} {bases[base_name]} {metric}; the "
                f"best model scores {best['score']}. Forecast with {base_name} or rework the task (data, covariates, "
                "passport) before training again.", ""]
-    md += [(f"Champion: {best['family']} {'branch' if best['family'] in FREE else 'family'}, {metric} {best['score']} on the validation windows (lower is "
+    md += [(f"Champion: {best['family']} {'branch' if best['family'] in (*FREE, ENSEMBLE) else 'family'}, {metric} {best['score']} on the validation windows (lower is "
             f"better), from the {best['where']}. "
             + ("Code: champion/ (its forecast.py, as `python champion/forecast.py WINDOW_DIR` from the task folder)"
                if best["source"] == "free" else "Recipe: champion/recipe.yaml") + "; `tsf reproduce` reruns it."), ""]
@@ -883,6 +942,11 @@ def report(t: Path) -> str:
                + (f"{p['honest_score']} leaving one window out, " if p.get("honest_score") is not None
                   else "no honest score (one validation window), ")
                + f"{p['in_sample_score']} in-sample (optimistic); best single attempt {p['best_single']['score']}."]
+    if (t / "pool/dwabi.json").exists():
+        d = json.loads((t / "pool/dwabi.json").read_text())
+        md += ["", "D-wabi (weighted median of the pretrained models, pool/dwabi.json): " + (
+            f"{metric} {d['honest_score']} leaving one window out, {d['in_sample_score']} in-sample."
+            if d.get("honest_score") is not None else d.get("note") or "no honest score (one validation window).")]
     (t / "RESULT.md").write_text("\n".join(md) + "\n")
     commit(t, f"Report: champion {best['family']} {best['score']} ({best['source']})", "RESULT.md", "champion")
     out = (t / "RESULT.md").read_text()
@@ -973,6 +1037,8 @@ def main():
                            help="only this family (repeatable); no free branches")
             p.add_argument("--no-free", action="store_true",
                            help="no free branch (free-par, beside the families)")
+            p.add_argument("--no-ensemble", action="store_true",
+                           help="no ensemble branch (after the pool: improves the better of the pool and D-wabi)")
             p.add_argument("--zero-only", action="store_true",
                            help="only the zero run, no branches (e.g. before copying the task to compare agent models)")
             p.add_argument("--allow-noncommercial", action="store_true",

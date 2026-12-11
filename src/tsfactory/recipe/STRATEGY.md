@@ -1,7 +1,7 @@
 # STRATEGY: in which order to try things in your branch
 
-(For a family branch. The free branch, free-par, has no stages and no stage gate: its goal says what it may
-change; the noise rule (6) holds for it too. It scores its variants with `FORECAST=<folder>/forecast.py python
+(For a family branch. The free branch, free-par, and the ensemble branch have no stages and no stage gate: their
+goals say what they may change; the noise rule (6) holds for it too. It scores its variants with `FORECAST=<folder>/forecast.py python
 kit/validate.py --inner`.)
 
 The pipeline output after each iteration shows the simple baselines, a noise check against the last accepted

@@ -374,3 +374,21 @@ def test_blend_is_the_weighted_mean_of_its_members(tmp_path):
     fc, _ = window(tmp_path, {"blend": [{"recipe": "a.yaml", "weight": 1}, {"recipe": "b.yaml", "weight": 2},
                                         {"script": "s.py", "weight": 1}]})
     assert np.allclose(fc.y, (a.y + 2 * b.y + 100) / 4)
+
+
+def test_blend_combine_median_and_by_horizon(tmp_path):
+    # three script members at 1, 2 and 10: the weighted median, and other weights on steps 1-2
+    for v in (1, 2, 10):
+        (tmp_path / f"s{v}.py").write_text("import sys, pandas as pd\nw = sys.argv[1]\n"
+                                           f"pd.read_csv(w + '/future.csv').assign(y={v}.0).to_csv(w + '/forecast.csv', "
+                                           "index=False)\n")
+    members = [{"script": f"s{v}.py", "weight": w} for v, w in ((1, 1), (2, 1), (10, 1))]
+    (tmp_path / "methods.csv").write_text("x\n")  # script members write no methods.csv; window() reads one
+    fc, _ = window(tmp_path, {"blend": members, "combine": "median"})
+    assert (fc.y == 2).all()
+    fc, _ = window(tmp_path, {"blend": members, "combine": "median",
+                              "by_horizon": [{"steps": [1, 2], "weights": [0, 0, 1]}]})
+    step = fc.groupby("id").cumcount() + 1
+    assert (fc.y[step <= 2] == 10).all() and (fc.y[step > 2] == 2).all()
+    fc, _ = window(tmp_path, {"blend": members})
+    assert np.allclose(fc.y, 13 / 3)  # the default stays the weighted mean

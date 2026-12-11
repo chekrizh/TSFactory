@@ -94,6 +94,15 @@ def fallback_error(actual, pred, hist):
     return e / lvl if np.isfinite(lvl) and lvl > 0 else e
 
 
+def wmedian(P, w):
+    """Weighted median over members (axis 0 of P): per cell, the first value in sorted order whose cumulative weight
+    reaches half the total (D-wabi's point_policy.center; kit/dwabi.py, forecast.py's `combine: median` blend)."""
+    w = np.asarray(w, float)
+    o = np.argsort(P, axis=0, kind="stable")
+    stop = np.argmax(np.cumsum(w[o], axis=0) >= w.sum() / 2, axis=0)
+    return np.take_along_axis(P, np.take_along_axis(o, stop[None], 0), 0)[0]
+
+
 if __name__ == "__main__":
     h = np.array([1, 2, 3, 1, 2, 3], float)
     assert np.isnan(series_error("MASE", [1, 2], [1, 3], np.ones(6), 3))      # constant history: undefined
