@@ -16,6 +16,7 @@ line each here:
 | target log1p | non-negative target, spread grows with level; not with leading zeros or many zeros | log1p |
 | target diff | trees/linear on trending series; not for statistical or foundation models | diff |
 | target mase_scale, Scaler, BoxCox | global model on series of very different size; torch inputs | mase_scale |
+| target level_scale | global model, series of very different size whose level drifts | level_scale |
 | target relative_to | target moves with a reference (feedstock, benchmark) and the ratio is steadier | relative_to |
 | series own_start | series start at different dates, early part padded with zeros | own_start |
 | series fill | seasonal: closures in a strongly seasonal series; zero: a gap means nothing happened | fill |
@@ -58,6 +59,9 @@ target: []                 # target transform, steps in order; forecasts are map
                            #                    back. Trees cannot extrapolate a trend: use diff with them on trending series
                            #   {mase_scale: {}} divide each series by its seasonal-naive MAE, multiply back after: every
                            #                    series then weighs the same in a global model, as it does in MASE
+                           #   {level_scale: {window: N}}  divide each series by the mean of its last N values before
+                           #                    the cut (default N = horizon), multiply back after: the model learns
+                           #                    the shape, not the level; a series with level ~0 or below is left as is
                            #   {darts: {class: Scaler}}  any Darts transformer, fitted per series, inverted after
                            #                    ({class: BoxCox, params: {lmbda: 0.5}}; not Diff: use the diff step)
                            #   {relative_to: {column: price, future: last, min_history: 1, log: false}}  model
@@ -142,6 +146,12 @@ guard: {max_ratio_to_last: 3}  # always on: every member forecast and the final 
                            # far more often a failed model (diverged training, an integrated diff) than a real jump;
                            # a task that expects such jumps raises it (null switches the ratio check off)
 ```
+
+Zero-run defaults (zero_run.py): tree, foundation and neural recipes start with a calendar, `add_encoders` with the
+datetime attributes the frequency holds (daily: dayofweek, day, month, week, cyclic dayofweek and month; sub-daily:
+hour, dayofweek; weekly: week, month; monthly: month; quarterly: quarter), for the models that take future
+covariates; trees also get `lags_future_covariates: [-k..k]` (k = min(season, horizon, 7)) and `static: true` when
+static.csv exists. RESULTS.md reports the best model with the calendar off.
 
 Nested objects inside `params` are built the same way: `{class: Name, params: {...}}` is looked up in darts.models,
 Darts transformers, Darts likelihood models, `torch.nn` (losses), and `pytorch_lightning.callbacks`. Examples:

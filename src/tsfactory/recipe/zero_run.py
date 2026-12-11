@@ -43,15 +43,28 @@ def numbers(v, H, S, L):
     return v
 
 
+# Models that take no future covariates, so no calendar (checked in darts 0.48): TimesFM2p5Model and PatchTSTFMModel
+# (supports_future_covariates False), NHiTSModel, NBEATSModel, TCNModel, TransformerModel (past covariates only),
+# NeuralForecastModel (PatchTST: no future exogenous). The others of zero_models.yaml take them.
+NO_FUTURE = {"TimesFM2p5Model", "PatchTSTFMModel", "NHiTSModel", "NBEATSModel", "TCNModel", "TransformerModel",
+             "NeuralForecastModel"}
+
+
 def recipe_for(entry, base, meta, family=None):
     H, S = meta["horizon"], max(1, meta["seasonality"])
     m = numbers(entry["model"], H, S, max(5 * H, 2 * S))
     p = m.setdefault("params", {})
-    if "lags" in p:  # trees: covariates enter only through their lags
-        if meta.get("known_dynamic_columns"):
-            p.setdefault("lags_future_covariates", [0])
+    enc = calendar(meta["freq"]) if family in ("trees", "foundation", "neural") and meta.get("freq") else None
+    if enc and m["class"] not in NO_FUTURE:
+        p.setdefault("add_encoders", enc)
+    if "lags" in p:  # trees: covariates enter only through their lags; known covariates (calendar too) over a window
+        if meta.get("known_dynamic_columns") or "add_encoders" in p:
+            k = min(S, H, 7)
+            p.setdefault("lags_future_covariates", list(range(-k, k + 1)))
         if meta.get("past_dynamic_columns"):
             p.setdefault("lags_past_covariates", p["lags"])
+        if meta.get("static_columns"):  # static.csv
+            base = {**base, "covariates": {**(base.get("covariates") or {}), "static": True}}
     if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
         p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
     if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
@@ -59,30 +72,26 @@ def recipe_for(entry, base, meta, family=None):
     return {**base, "model": m}
 
 
-def calendar_terms(freq):
-    """Fourier terms (covariates step fourier, tricks/fourier.md) for the weekly and yearly seasons the frequency can
-    hold: a period of at least 3 steps (daily: 7 and 365.25; hourly: 168 and 8766; weekly: 52.18; monthly: 12)."""
+def calendar(freq):
+    """Darts add_encoders (future covariates, scaled) with the datetime attributes the frequency can hold, plus sin/cos
+    of the main seasons: sub-daily hour, dayofweek; daily dayofweek, day, month, week; weekly week, month; monthly
+    month; quarterly quarter; yearly none (None)."""
     off = to_offset(freq)
     if isinstance(off, Tick):
         per_day = 86400e9 / off.nanos
     else:  # months, weeks, business days: count steps over 20 years
         ts = pd.date_range("2001-01-01", "2020-12-31", freq=off)
         per_day = (len(ts) - 1) / (ts[-1] - ts[0]).days
-    terms = {}
-    for name, days in (("weekly", 7), ("yearly", 365.25)):
-        period = round(days * per_day, 2)
-        if period >= 3:
-            terms[name] = {"period": period, "k": min(3, int((period - 1) // 2))}
-    return terms
-
-
-def with_calendar(recipe, terms):
-    """The recipe with the calendar terms added as future covariates (trees take them through their future lags)."""
-    r = json.loads(json.dumps(recipe))
-    cov = r.setdefault("covariates", {}) or {}
-    r["covariates"] = {**cov, "future": True, "steps": list(cov.get("steps") or []) + [{"fourier": list(terms.values())}]}
-    r["model"].setdefault("params", {}).setdefault("lags_future_covariates", [0])
-    return r
+    for least, attrs, cyclic in ((1.01, ["hour", "dayofweek"], ["hour", "dayofweek"]),
+                                 (0.4, ["dayofweek", "day", "month", "week"], ["dayofweek", "month"]),
+                                 (0.1, ["week", "month"], ["month"]), (0.02, ["month"], ["month"]),
+                                 (0.008, ["quarter"], [])):
+        if per_day > least:
+            enc = {"datetime_attribute": {"future": attrs}}
+            if cyclic:
+                enc["cyclic"] = {"future": cyclic}
+            return {**enc, "transformer": {"class": "Scaler"}}
+    return None
 
 
 def run(recipe, log):
@@ -112,15 +121,15 @@ def write_table(out, res):
           f"Recipes: zero/{fam}/recipes/; full validate.py output: zero/{fam}/runs/.", ""]
     off = res.get("covariates_off")
     if off:
-        md += [f"Covariates off: {off['model']} without past and future covariates scores "
+        md += [f"Covariates off: {off['model']} without the task's past and future covariates (calendar kept) scores "
                + (f"{off['score']} (with them: {next(r['score'] for r in rows if r['model'] == off['model'])})."
                   if off["score"] is not None else f"nothing ({off['status']})."), ""]
     cal = res.get("calendar")
     if cal:
-        md += [f"Calendar features (Fourier {'+'.join(cal['terms'])}): {cal['model']} scores "
-               + (f"{cal['score']} (without: {next(r['score'] for r in rows if r['model'] == cal['model'])})."
+        md += [f"Calendar off: {cal['model']} without the calendar covariates (add_encoders) scores "
+               + (f"{cal['score']} (with them: {next(r['score'] for r in rows if r['model'] == cal['model'])})."
                   if cal["score"] is not None else f"nothing ({cal['status']}).")
-               + " Reported only: the recipe starts without them.", ""]
+               + " The recipe starts with them.", ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
@@ -178,22 +187,27 @@ def main():
         # do the covariates help? the best model again without them (the branch's agent reads it, it does not guess)
         r = yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text())
         r["covariates"] = {**(r.get("covariates") or {}), "past": False, "future": False}
+        p = r["model"].get("params", {})
         for k in ("lags_past_covariates", "lags_future_covariates"):  # trees: no covariates, no covariate lags
-            r["model"].get("params", {}).pop(k, None)
+            if not (k == "lags_future_covariates" and "add_encoders" in p):  # the calendar stays, and its lags
+                p.pop(k, None)
         rp = out / "recipes" / f"{best}-covariates-off.yaml"
         rp.write_text(yaml.safe_dump(r, sort_keys=False))
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-covariates-off.txt")
         off = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
     cal = None
-    terms = calendar_terms(meta["freq"])
-    if best and a.family == "trees" and terms:  # do calendar features help the best tree? reported, not adopted
-        r = with_calendar(yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text()), terms)
-        rp = out / "recipes" / f"{best}-calendar.yaml"
+    r = yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text()) if best else {}
+    p = (r.get("model") or {}).get("params") or {}
+    if "add_encoders" in p:  # does the calendar help? the best model again without it (reported; the recipe keeps it)
+        p.pop("add_encoders")
+        if not meta.get("known_dynamic_columns"):
+            p.pop("lags_future_covariates", None)
+        rp = out / "recipes" / f"{best}-calendar-off.yaml"
         rp.write_text(yaml.safe_dump(r, sort_keys=False))
-        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-calendar.txt")
-        cal = {"model": best, "terms": list(terms), "score": json.loads(
-            (ROOT / "output/valid_results.json").read_text())["valid_score"] if st == "ok" else None, "status": st}
+        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-calendar-off.txt")
+        cal = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
+               if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed

@@ -272,7 +272,7 @@ def test_zero_run_scales_the_target_of_neural_models(tmp_path, monkeypatch):
     sys.path.insert(0, str(HERE))
     from zero_run import recipe_for
     base = yaml.safe_load((HERE / "train_config.yaml").read_text())
-    meta = {"horizon": 6, "seasonality": 12}
+    meta = {"horizon": 6, "seasonality": 12}  # no freq: no calendar
     spec = {"model": {"class": "TSMixerModel", "params": {"input_chunk_length": 12, "output_chunk_length": "H",
                                                           "n_epochs": 5, "random_state": 0}}}
     r = recipe_for(spec, base, meta, "neural")
@@ -344,23 +344,51 @@ def test_a_model_failed_in_the_zero_run_is_refused(tmp_path):
     assert run("AutoTheta").returncode == 0
 
 
-def test_zero_run_calendar_variant(tmp_path):
+def test_zero_run_calendar_by_default(tmp_path):
     sys.path.insert(0, str(HERE))
-    from zero_run import calendar_terms, with_calendar, write_table
-    assert calendar_terms("D") == {"weekly": {"period": 7.0, "k": 3}, "yearly": {"period": 365.25, "k": 3}}
-    assert calendar_terms("h")["weekly"]["period"] == 168 and list(calendar_terms("W-SUN")) == ["yearly"]
-    assert calendar_terms("MS") == {"yearly": {"period": 12.0, "k": 3}} and calendar_terms("YS") == {}
-    rec = {"covariates": {"future": True, "steps": [{"rolling": {"window": 7}}]},
-           "model": {"class": "LightGBMModel", "params": {"lags": 14}}}
-    r = with_calendar(rec, calendar_terms("D"))
-    assert r["covariates"]["steps"][-1] == {"fourier": [{"period": 7.0, "k": 3}, {"period": 365.25, "k": 3}]}
-    assert r["model"]["params"]["lags_future_covariates"] == [0] and "lags_future_covariates" not in rec["model"]["params"]
+    from zero_run import calendar, recipe_for, write_table
+    assert calendar("D")["datetime_attribute"]["future"] == ["dayofweek", "day", "month", "week"]
+    assert calendar("D")["cyclic"]["future"] == ["dayofweek", "month"]
+    assert calendar("h")["datetime_attribute"]["future"] == ["hour", "dayofweek"]
+    assert calendar("W-SUN")["datetime_attribute"]["future"] == ["week", "month"]
+    assert calendar("MS")["datetime_attribute"]["future"] == ["month"]
+    assert calendar("QS")["datetime_attribute"]["future"] == ["quarter"] and calendar("YS") is None
+    base = yaml.safe_load((HERE / "train_config.yaml").read_text())
+    meta = {"horizon": 14, "seasonality": 7, "freq": "D", "static_columns": ["type"], "known_dynamic_columns": []}
+    tree = recipe_for({"model": {"class": "LightGBMModel", "params": {"lags": "L"}}}, base, meta, "trees")
+    p = tree["model"]["params"]
+    assert p["add_encoders"] == calendar("D") and p["lags_future_covariates"] == list(range(-7, 8))
+    assert tree["covariates"]["static"] and not base["covariates"]["static"]
+    chronos = recipe_for({"model": {"class": "Chronos2Model", "params": {"output_chunk_length": "H"}}}, base, meta,
+                         "foundation")
+    assert chronos["model"]["params"]["add_encoders"] == calendar("D") and not chronos["covariates"]["static"]
+    for cls, fam in (("TimesFM2p5Model", "foundation"), ("NHiTSModel", "neural")):  # no future covariates
+        spec = {"model": {"class": cls, "params": {"output_chunk_length": "H"}}}
+        assert "add_encoders" not in recipe_for(spec, base, meta, fam)["model"]["params"]
+    assert "add_encoders" not in recipe_for({"model": {"class": "StatsForecastModel", "params": {}}}, base, meta,
+                                            "statistical")["model"]["params"]
     write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "LightGBM", "metric": "MAE",
-                           "calendar": {"model": "LightGBM", "terms": ["weekly", "yearly"], "score": 0.9, "status": "ok"},
+                           "calendar": {"model": "LightGBM", "score": 1.1, "status": "ok"},
                            "models": [{"model": "LightGBM", "class": "LightGBMModel", "score": 1.0, "spread": 0.1,
                                        "minutes": 0.1, "status": "ok"}]})
-    assert "Calendar features (Fourier weekly+yearly): LightGBM scores 0.9 (without: 1.0)" in (
+    assert "Calendar off: LightGBM without the calendar covariates (add_encoders) scores 1.1 (with them: 1.0)" in (
         tmp_path / "RESULTS.md").read_text()
+
+
+def test_level_scale_round_trip_cut_and_zero_level():
+    sys.path.insert(0, str(HERE))
+    from darts import TimeSeries
+    from stages.target import STEPS
+    fwd, inv = STEPS["level_scale"]
+    full = np.arange(1.0, 31.0)
+    y = TimeSeries.from_values(full[:-5].astype(np.float32))  # the history up to the cut; full[-5:] comes after it
+    zero = TimeSeries.from_values(np.r_[np.ones(20), np.zeros(5)].astype(np.float32))  # level ~0 at the cut
+    ys, sc = fwd([y, zero], None, {"window": 4}, {"horizon": 5})
+    assert np.isclose(sc[0][0], full[21:25].mean())  # only the last 4 values before the cut
+    assert sc[1][0] == 1.0 and np.allclose(ys[1].values(), zero.values())  # left as it is
+    back = inv(ys, sc, {"window": 4}, {"horizon": 5})
+    assert np.allclose(back[0].values(), y.values()) and np.allclose(back[1].values(), zero.values())
+    assert np.isclose(fwd([y], None, {}, {"horizon": 5})[1][0][0], full[20:25].mean())  # default window: the horizon
 
 
 def test_blend_is_the_weighted_mean_of_its_members(tmp_path):
