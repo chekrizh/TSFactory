@@ -73,7 +73,6 @@ extras = list(meta.get("extra_metrics") or [])  # reported, never gated
 group_scores, extra_scores = {g: [] for g in groups}, {x: [] for x in extras}
 member_scores = {}  # ensemble member -> its own score per window (members.csv)
 signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored series: the bias, shown, never gated
-base_signed = {b: 0.0 for b in BASELINES}  # the same sum of (forecast - actual) for each simple baseline
 
 
 as_of = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and c in known]
@@ -153,7 +152,6 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
             signed[1] += float(np.nansum(np.abs(a)))
             for b, fb in simple_forecasts(y, h, s).items():  # the simple baselines on the same series and window
                 berrs[b].append(series_error(metric, a, fb, y, s, {q: fb for q in qlevels} if qf is not None else None))
-                base_signed[b] += float(np.nansum(fb - a))
             nerrs.append(berrs["seasonal_naive"][-1])
             by_step.append(np.abs(a - f) * (e / max(np.nanmean(np.abs(a - f)), 1e-12)))  # step errors in metric units
             per_series.setdefault(name, []).append(e)
@@ -273,7 +271,6 @@ Path("output/valid_results.json").write_text(json.dumps(
      "per_window": [round(x, 6) for x in scores], "per_window_seasonal_naive": [round(x, 6) for x in naive_scores],
      "spread_over_windows": round(float(np.std(scores)), 6),
      "bias": round(signed[0] / signed[1], 4) if signed[1] else None,  # mean (forecast - actual) / mean |actual|
-     "bias_best_simple_baseline": round(base_signed[best_base] / signed[1], 4) if signed[1] else None,
      "error_by_horizon_third": thirds,
      "horizon_groups": {f"{a}-{b}": round(float(np.mean(v)), 6) for (a, b), v in group_scores.items()},
      "extra_metrics": {x: round(float(np.nanmean(v)), 6) if np.isfinite(v).any() else None
@@ -288,9 +285,7 @@ Path("output/valid_results.json").write_text(json.dumps(
      "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
      "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
 print(f"{n_win} validation windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
-      + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level; best simple baseline "
-         f"{best_base} {base_signed[best_base] / signed[1]:+.1%}: close values mean the data, not the model)"
-         if signed[1] else ""))
+      + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level)" if signed[1] else ""))
 print(f"simple baselines: " + ", ".join(f"{b} {v:.4f}" for b, v in bases.items())
       + f"; best {best_base}, skill against it " + (f"{skill(bases[best_base]):+.1%}" if skill(bases[best_base]) is not None else "n/a"))
 if groups or extras:
