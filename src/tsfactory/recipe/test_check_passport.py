@@ -48,6 +48,8 @@ def test_good(tmp_path):
     ({"metric": "MSE"}, "metric 'MSE' unknown"),
     ({"hist": lambda h: pd.concat([h, h.iloc[:1]])}, "repeated (id, timestamp)"),
     ({"availability": {"hol": {"lag": 2}}}, "not a past_dynamic_column"),
+    ({"hist": lambda h: h.assign(y=h.y % 7, hol=(h.y % 7 == 0) * 1.0)}, "1 exactly where it is 0"),  # closed = no sales
+    ({"hist": lambda h: h.assign(hol=h.y)}, "equal to it"),
     ({"hist": lambda h: h.assign(y=np.where((h.id == "b") & (h.t > "2025-04-20"), np.nan, h.y))}, "ends before the cut"),
 ])
 def test_broken(tmp_path, over, words):
@@ -76,3 +78,10 @@ def test_vintages(tmp_path):
     assert make(tmp_path, known_dynamic_kind={"hol": "as_of"})[0] == []
     (tmp_path / "vintages.csv").write_text(late)
     assert any("after the time" in e for e in make(tmp_path, known_dynamic_kind={"hol": "as_of"})[0])
+
+
+def test_target_derived_known_column_is_fine_as_of(tmp_path):
+    closed = {"hist": lambda h: h.assign(y=h.y % 7, hol=(h.y % 7 == 0) * 1.0)}
+    assert make(tmp_path, known_dynamic_kind={"hol": "as_of"}, **closed)[0] == []
+    # a holiday flag that only sometimes meets a zero target is not read off it
+    assert make(tmp_path, hist=lambda h: h.assign(y=h.y % 7, hol=(h.index % 7 == 0) * 1.0))[0] == []

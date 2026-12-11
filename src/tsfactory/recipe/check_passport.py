@@ -133,6 +133,30 @@ def check_known_kind(m):
         if miss else []
 
 
+def check_known_from_target(m, hist):
+    """A known column marked deterministic whose history is read off a target (closed = zero sales, a copy of the
+    target): validation would give it its actual future, the real outcome, while a real forecast has only a rule's
+    guess. Flagged: a column equal to a target, or a 0/1 column that is 1 exactly where a target is 0 (on >= 99% of
+    the rows where either holds)."""
+    kind, err = m.get("known_dynamic_kind") or {}, []
+    for c in m["known_dynamic_columns"]:
+        if kind.get(c) != "deterministic" or not pd.api.types.is_numeric_dtype(hist[c]):
+            continue
+        for t in m["target_columns"]:
+            sub = hist[[c, t]].dropna(subset=[t])
+            x, y = sub[c].to_numpy(float), sub[t].to_numpy(float)
+            same = len(y) and y.std() > 0 and (x == y).mean() >= 0.99
+            either = (x == 1) | (y == 0)
+            zero = set(pd.unique(x[~pd.isna(x)])) <= {0, 1} and either.any() and \
+                ((x == 1) & (y == 0))[either].mean() >= 0.99
+            if same or zero:
+                err.append(f"known column {c} is marked deterministic but its history is read off the target {t} "
+                           f"({'equal to it' if same else '1 exactly where it is 0'}): its future is only a rule's "
+                           f"guess, and validation would hand the model the real outcome; mark it as_of in "
+                           f"known_dynamic_kind (or build it from a calendar fixed in advance)")
+    return err
+
+
 def check_vintages(d, m):
     """availability: {past column: {lag: k}} (optional: published k steps late),
 data/vintages.csv (optional): past issues of as_of columns, so a validation window gets the issue known at its
@@ -213,7 +237,7 @@ def check(d):
         return err, []
     e_s, w_s = check_season(m, hist)
     e_w, w_w = check_windows(m, hist)
-    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
+    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_known_from_target(m, hist) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
             w_s + w_w)
 
 
