@@ -47,3 +47,19 @@ def test_forecast_names_a_missing_raw_file(tmp_path, env):
     (new / "data.csv").write_text("x\n")
     r = tsf("forecast", str(t), str(new), str(tmp_path / "o.csv"), env=env)
     assert r.returncode != 0 and "lacks sales.csv" in r.stderr and "same names" in r.stderr
+
+
+def test_check_prep_without_scratch_writes_inside_the_task(tmp_path):
+    # the prep agent's sandbox blocks mktemp: without AUTOHELIX_SCRATCH the fresh output goes to .check_prep/task
+    import os
+    import subprocess
+    (tmp_path / "kit").mkdir()
+    (tmp_path / "kit/check_prep.sh").write_text((cli.PREP / "check_prep.sh").read_text())
+    (tmp_path / "kit/check_passport.py").write_text("import sys, pathlib; assert pathlib.Path(sys.argv[1], 'ok').exists()\n")
+    (tmp_path / "prep.py").write_text("import sys, pathlib; p = pathlib.Path(sys.argv[1]); p.mkdir(); (p / 'ok').touch()\n")
+    (tmp_path / ".check_prep/task").mkdir(parents=True)  # a stale one from the last check: cleaned first
+    env = {k: v for k, v in os.environ.items() if k != "AUTOHELIX_SCRATCH"}
+    r = subprocess.run(["bash", "kit/check_prep.sh"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / ".check_prep/task/ok").exists()
+    assert ".check_prep/" in (cli.RECIPE / "gitignore.txt").read_text()
