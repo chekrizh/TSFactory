@@ -83,6 +83,7 @@ groups = [tuple(g) for g in (meta.get("validation") or {}).get("horizon_groups")
 extras = list(meta.get("extra_metrics") or [])  # reported, never gated
 group_scores, extra_scores = {g: [] for g in groups}, {x: [] for x in extras}
 member_scores = {}  # ensemble member -> its own score per window (members.csv)
+scales = {}  # (window, series, target) -> MASE scale of the history before the cut: forecast_changed measures with it
 signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored series: the bias, shown, never gated
 
 
@@ -154,6 +155,7 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         for i, g in m.groupby(idc, sort=False):
             y = pg[i][t].to_numpy(float)
             a, f = g[t].to_numpy(float), g[col].to_numpy(float)
+            scales[(f"w{k}", str(i), t)] = float(np.nanmean(np.abs(y[s:] - y[:-s]))) if len(y) > s else float("nan")
             qf = None
             if metric == "WQL":
                 if missing := [q for q in qlevels if f"{t}|{q}" not in g]:
@@ -275,18 +277,45 @@ def forecast_hash():
     return h_.hexdigest()
 
 
-def forecast_changed(fp):
-    """1 unless this run's forecasts equal the last accepted run's ($AUTOHELIX_PREVIOUS): a step that changes no
-    forecast is not a step, whatever its recipe diff (the gate `forecast_changed regress 0%` rejects it)."""
+MOVE_MIN = 0.0005  # forecast_changed: a forecast that moved less (in MASE units) is the same one re-run
+
+
+def forecast_move(new):
+    """How far this run's forecasts moved from the last accepted run's ($AUTOHELIX_PREVIOUS/output/pool.csv), in MASE
+    units: per window, series and target the mean |new - old| over the horizon divided by the series' MASE scale (its
+    seasonal differences before the cut), averaged. Scale-free (thousands of sales or cents alike) and comparable with a
+    score. A zero scale falls back to |old|'s mean. None when there is no previous pool (the first run)."""
     try:
-        old = json.loads((Path(os.environ["AUTOHELIX_PREVIOUS"]) / "output/valid_results.json").read_text())
+        old = pd.read_csv(Path(os.environ["AUTOHELIX_PREVIOUS"]) / "output/pool.csv")
     except (KeyError, OSError, ValueError):
-        return 1
-    return 0 if old.get("forecast_hash") == fp else 1
+        return None
+    key = ["window", "id", "timestamp", "target"]
+    new, old = new.astype({"id": str, "timestamp": str}), old.astype({"id": str, "timestamp": str})
+    m = new[key + ["forecast"]].merge(old[key + ["forecast"]], on=key, how="outer", suffixes=("", "_old"))
+    if m[["forecast", "forecast_old"]].isna().any().any():  # other rows or windows: a different forecast
+        return float("inf")
+    moves = []
+    for (w, i, t), g in m.groupby(["window", "id", "target"], sort=False):
+        d = float(np.mean(np.abs(g.forecast.to_numpy(float) - g.forecast_old.to_numpy(float))))
+        sc = scales.get((w, i, t), float("nan"))
+        if not (np.isfinite(sc) and sc > 0):
+            sc = float(np.mean(np.abs(g.forecast_old.to_numpy(float)))) or 1.0
+        moves.append(d / sc)
+    return float(np.mean(moves)) if moves else 0.0
+
+
+def forecast_changed(move):
+    """1 unless this run's forecasts are the last accepted run's within MOVE_MIN (run-to-run noise of a model is
+    ~1e-6 here, a real step 1e-2 and up): a step that changes no forecast is not a step, whatever its recipe diff (the
+    gate `forecast_changed regress 0%` rejects it). Measured in the metric's own scale, not digits: digits depend on the
+    data's units (favorita 2026-12-11: a re-run with no change differed in the 4th decimal and passed a 6-decimal hash)."""
+    return 1 if move is None or move > MOVE_MIN else 0
 
 
 fp = None if inner else forecast_hash()
-inner or pd.concat(pool, ignore_index=True).to_csv("output/pool.csv", index=False)
+pool_df = None if inner else pd.concat(pool, ignore_index=True)
+inner or pool_df.to_csv("output/pool.csv", index=False)
+move = None if inner else forecast_move(pool_df)
 inner or Path("output/valid_results.json").write_text(json.dumps(
     {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(float(np.mean(naive_scores)), 6),
      "skill_vs_seasonal_naive": skill(float(np.mean(naive_scores))), "windows": n_win,
@@ -306,7 +335,8 @@ inner or Path("output/valid_results.json").write_text(json.dumps(
      "series_without_complete_future_per_window": incomplete,
      "series_scored_with_fallback_error": {"count": len(unscored), "mean_error": round(float(np.mean(fb_errs)), 4)
                                            if fb_errs else None, "series": dict(list(unscored.items())[:20])},
-     "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_changed": forecast_changed(fp),
+     "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_move": None if move is None else round(move, 6),
+     "forecast_changed": forecast_changed(move),
      "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
      "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
 print(f"{n_win} {'inner' if inner else 'validation'} windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
@@ -332,11 +362,12 @@ if inner:  # the agent's own check: no marker, no valid_results.json
     for a_ in anomaly:
         print(f"ANOMALY: {a_}")
     sys.exit(0)
-if not forecast_changed(fp):
-    print("forecast unchanged: every window's forecast equals the last accepted run's, so this step changes nothing")
+if not forecast_changed(move):
+    print(f"forecast unchanged: every window's forecast is the last accepted run's (moved {move:.6f} in MASE units, "
+          f"under {MOVE_MIN}: re-run noise), so this step changes nothing")
 print(f"##autohelix[valid_score={score:.6f}]")
 # every metric config.yaml.tmpl observes must be printed, the baseline included, or the run stops at setup
-print(f"##autohelix[forecast_changed={forecast_changed(fp)}]")
+print(f"##autohelix[forecast_changed={forecast_changed(move)}]")
 for a_ in anomaly:  # last, so they end the output tail AutoHelix shows the next agent
     print(f"ANOMALY: {a_}")
 if anomaly and os.environ.get("AUTOHELIX_ITERATION", "0") != "0":  # not the zero run, not a run's baseline

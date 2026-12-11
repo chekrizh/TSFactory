@@ -140,3 +140,20 @@ def test_inner_windows_end_before_the_first_validation_window(tmp_path):
     (tmp_path / "data/history.csv").write_text(pd.read_csv(tmp_path / "data/history.csv").iloc[-120:].to_csv(index=False))
     r = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, check=False, env=env)
     assert r.returncode and "too short for inner windows" in r.stderr
+
+
+def test_rerun_noise_is_not_a_change_but_a_real_move_is(tmp_path):
+    """forecast_changed measures the move in MASE units, not digits: a previous forecast off by re-run noise (1e-5 of
+    the value, favorita's was 6e-5) counts as the same forecast, one off by 5% as a changed one."""
+    import shutil
+    import pandas as pd
+    first_days(tmp_path, cuts=2, as_of=True)
+    changed = lambda: json.loads((tmp_path / "output/valid_results.json").read_text())["forecast_changed"]
+    for factor, expect in ((1 + 1e-5, 0), (1.05, 1)):
+        prev = tmp_path / f"prev{expect}"
+        shutil.copytree(tmp_path / "output", prev / "output", dirs_exist_ok=True)
+        p = pd.read_csv(prev / "output/pool.csv")
+        p["forecast"] = p["forecast"] * factor
+        p.to_csv(prev / "output/pool.csv", index=False)
+        first_days(tmp_path, cuts=2, as_of=True, previous=prev)
+        assert changed() == expect
