@@ -20,8 +20,11 @@ import sys
 import time
 from pathlib import Path
 
+import pandas as pd
 import settings
 import yaml
+from pandas.tseries.frequencies import to_offset
+from pandas.tseries.offsets import Tick
 
 HERE = Path(__file__).resolve().parent  # kit/: the tool's own files
 ROOT = Path.cwd()  # the task folder: kit scripts run from it (tsf, AutoHelix's checks)
@@ -55,6 +58,32 @@ def recipe_for(entry, base, meta, family=None):
     return {**base, "model": m}
 
 
+def calendar_terms(freq):
+    """Fourier terms (covariates step fourier, tricks/fourier.md) for the weekly and yearly seasons the frequency can
+    hold: a period of at least 3 steps (daily: 7 and 365.25; hourly: 168 and 8766; weekly: 52.18; monthly: 12)."""
+    off = to_offset(freq)
+    if isinstance(off, Tick):
+        per_day = 86400e9 / off.nanos
+    else:  # months, weeks, business days: count steps over 20 years
+        ts = pd.date_range("2001-01-01", "2020-12-31", freq=off)
+        per_day = (len(ts) - 1) / (ts[-1] - ts[0]).days
+    terms = {}
+    for name, days in (("weekly", 7), ("yearly", 365.25)):
+        period = round(days * per_day, 2)
+        if period >= 3:
+            terms[name] = {"period": period, "k": min(3, int((period - 1) // 2))}
+    return terms
+
+
+def with_calendar(recipe, terms):
+    """The recipe with the calendar terms added as future covariates (trees take them through their future lags)."""
+    r = json.loads(json.dumps(recipe))
+    cov = r.setdefault("covariates", {}) or {}
+    r["covariates"] = {**cov, "future": True, "steps": list(cov.get("steps") or []) + [{"fourier": list(terms.values())}]}
+    r["model"].setdefault("params", {}).setdefault("lags_future_covariates", [0])
+    return r
+
+
 def run(recipe, log):
     """validate.py on all windows with this recipe; returns (status, seconds)."""
     t0 = time.time()
@@ -84,6 +113,12 @@ def write_table(out, res):
         md += [f"Covariates off: {off['model']} without past and future covariates scores "
                + (f"{off['score']} (with them: {next(r['score'] for r in rows if r['model'] == off['model'])})."
                   if off["score"] is not None else f"nothing ({off['status']})."), ""]
+    cal = res.get("calendar")
+    if cal:
+        md += [f"Calendar features (Fourier {'+'.join(cal['terms'])}): {cal['model']} scores "
+               + (f"{cal['score']} (without: {next(r['score'] for r in rows if r['model'] == cal['model'])})."
+                  if cal["score"] is not None else f"nothing ({cal['status']}).")
+               + " Reported only: the recipe starts without them.", ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
@@ -148,6 +183,15 @@ def main():
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-covariates-off.txt")
         off = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
+    cal = None
+    terms = calendar_terms(meta["freq"])
+    if best and a.family == "trees" and terms:  # do calendar features help the best tree? reported, not adopted
+        r = with_calendar(yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text()), terms)
+        rp = out / "recipes" / f"{best}-calendar.yaml"
+        rp.write_text(yaml.safe_dump(r, sort_keys=False))
+        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-calendar.txt")
+        cal = {"model": best, "terms": list(terms), "score": json.loads(
+            (ROOT / "output/valid_results.json").read_text())["valid_score"] if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
@@ -155,7 +199,7 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "covariates_off": off, "models": rows}
+           "covariates_off": off, "calendar": cal, "models": rows}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)
     print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")

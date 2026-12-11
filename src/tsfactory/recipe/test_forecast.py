@@ -342,3 +342,22 @@ def test_a_model_failed_in_the_zero_run_is_refused(tmp_path):
     r = run("AutoETS")
     assert r.returncode and "AutoETS) failed in this family's zero run (failed: ValueError: boom" in r.stderr, r.stderr
     assert run("AutoTheta").returncode == 0
+
+
+def test_zero_run_calendar_variant(tmp_path):
+    sys.path.insert(0, str(HERE))
+    from zero_run import calendar_terms, with_calendar, write_table
+    assert calendar_terms("D") == {"weekly": {"period": 7.0, "k": 3}, "yearly": {"period": 365.25, "k": 3}}
+    assert calendar_terms("h")["weekly"]["period"] == 168 and list(calendar_terms("W-SUN")) == ["yearly"]
+    assert calendar_terms("MS") == {"yearly": {"period": 12.0, "k": 3}} and calendar_terms("YS") == {}
+    rec = {"covariates": {"future": True, "steps": [{"rolling": {"window": 7}}]},
+           "model": {"class": "LightGBMModel", "params": {"lags": 14}}}
+    r = with_calendar(rec, calendar_terms("D"))
+    assert r["covariates"]["steps"][-1] == {"fourier": [{"period": 7.0, "k": 3}, {"period": 365.25, "k": 3}]}
+    assert r["model"]["params"]["lags_future_covariates"] == [0] and "lags_future_covariates" not in rec["model"]["params"]
+    write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "LightGBM", "metric": "MAE",
+                           "calendar": {"model": "LightGBM", "terms": ["weekly", "yearly"], "score": 0.9, "status": "ok"},
+                           "models": [{"model": "LightGBM", "class": "LightGBMModel", "score": 1.0, "spread": 0.1,
+                                       "minutes": 0.1, "status": "ok"}]})
+    assert "Calendar features (Fourier weekly+yearly): LightGBM scores 0.9 (without: 1.0)" in (
+        tmp_path / "RESULTS.md").read_text()
