@@ -13,7 +13,8 @@ A series whose level is ~0, not positive or all missing over the window is left 
 - local models or foundation models (they normalize their input themselves);
 - series with many zeros or near-zero recent values (they are left unscaled, the mix may confuse the model).
 
-**Default:** `target: [{level_scale: {window: $horizon}}]` for global trees; off unless tried.
+**Default:** `target: [{level_scale: {window: $horizon}}]` for global trees: the zero run starts trees with it (fev test 11.12: rohlik -3.4%, favorita -0.9%, a single series
+unchanged).
 
 **Our evidence:** none yet.
 

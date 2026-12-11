@@ -65,6 +65,8 @@ def recipe_for(entry, base, meta, family=None):
             p.setdefault("lags_past_covariates", p["lags"])
         if meta.get("static_columns"):  # static.csv
             base = {**base, "covariates": {**(base.get("covariates") or {}), "static": True}}
+        if not base.get("target"):  # trees cannot carry a shifted level: learn each series relative to its recent level
+            base = {**base, "target": [{"level_scale": {}}]}
     if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
         p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
     if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
@@ -130,6 +132,11 @@ def write_table(out, res):
                + (f"{cal['score']} (with them: {next(r['score'] for r in rows if r['model'] == cal['model'])})."
                   if cal["score"] is not None else f"nothing ({cal['status']}).")
                + " The recipe starts with them.", ""]
+    lvl = res.get("level")
+    if lvl:
+        md += [f"Level off: {lvl['model']} without the target step level_scale scores "
+               + (f"{lvl['score']} (with it: {next(r['score'] for r in rows if r['model'] == lvl['model'])})."
+                  if lvl["score"] is not None else f"nothing ({lvl['status']}).") + " The recipe starts with it.", ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
@@ -208,6 +215,15 @@ def main():
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-calendar-off.txt")
         cal = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
+    lvl = None
+    r = yaml.safe_load((out / "recipes" / f"{best}.yaml").read_text()) if best else {}
+    if any("level_scale" in t for t in r.get("target") or []):  # does level_scale help? best again without it (reported)
+        r["target"] = [t for t in r["target"] if "level_scale" not in t]
+        rp = out / "recipes" / f"{best}-level-off.yaml"
+        rp.write_text(yaml.safe_dump(r, sort_keys=False))
+        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-level-off.txt")
+        lvl = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
+               if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
@@ -215,7 +231,7 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "covariates_off": off, "calendar": cal, "models": rows}
+           "covariates_off": off, "calendar": cal, "level": lvl, "models": rows}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)
     print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")

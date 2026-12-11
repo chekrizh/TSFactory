@@ -151,7 +151,8 @@ Zero-run defaults (zero_run.py): tree, foundation and neural recipes start with 
 datetime attributes the frequency holds (daily: dayofweek, day, month, week, cyclic dayofweek and month; sub-daily:
 hour, dayofweek; weekly: week, month; monthly: month; quarterly: quarter), for the models that take future
 covariates; trees also get `lags_future_covariates: [-k..k]` (k = min(season, horizon, 7)) and `static: true` when
-static.csv exists. RESULTS.md reports the best model with the calendar off.
+static.csv exists, and `target: [{level_scale: {}}]`. RESULTS.md reports the best model with the calendar off and the
+best tree with level_scale off.
 
 Nested objects inside `params` are built the same way: `{class: Name, params: {...}}` is looked up in darts.models,
 Darts transformers, Darts likelihood models, `torch.nn` (losses), and `pytorch_lightning.callbacks`. Examples:

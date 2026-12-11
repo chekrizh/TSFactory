@@ -359,6 +359,7 @@ def test_zero_run_calendar_by_default(tmp_path):
     p = tree["model"]["params"]
     assert p["add_encoders"] == calendar("D") and p["lags_future_covariates"] == list(range(-7, 8))
     assert tree["covariates"]["static"] and not base["covariates"]["static"]
+    assert tree["target"] == [{"level_scale": {}}] and not base["target"]  # trees learn relative to the recent level
     chronos = recipe_for({"model": {"class": "Chronos2Model", "params": {"output_chunk_length": "H"}}}, base, meta,
                          "foundation")
     assert chronos["model"]["params"]["add_encoders"] == calendar("D") and not chronos["covariates"]["static"]
@@ -369,9 +370,12 @@ def test_zero_run_calendar_by_default(tmp_path):
                                             "statistical")["model"]["params"]
     write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "LightGBM", "metric": "MAE",
                            "calendar": {"model": "LightGBM", "score": 1.1, "status": "ok"},
+                           "level": {"model": "LightGBM", "score": 1.05, "status": "ok"},
                            "models": [{"model": "LightGBM", "class": "LightGBMModel", "score": 1.0, "spread": 0.1,
                                        "minutes": 0.1, "status": "ok"}]})
     assert "Calendar off: LightGBM without the calendar covariates (add_encoders) scores 1.1 (with them: 1.0)" in (
+        tmp_path / "RESULTS.md").read_text()
+    assert "Level off: LightGBM without the target step level_scale scores 1.05 (with it: 1.0)" in (
         tmp_path / "RESULTS.md").read_text()
 
 

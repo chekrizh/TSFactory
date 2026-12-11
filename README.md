@@ -64,8 +64,8 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   `--allow-noncommercial` turn them on, `--exclude MODEL` leaves out others. forecast.py refuses what is off, so an
   agent branch cannot bring it back.
 - Zero-run defaults: tree, foundation and neural models start with calendar covariates (datetime attributes the
-  frequency holds), trees also with static covariates and a window of known-covariate lags; RESULTS.md shows the
-  best model with the calendar off.
+  frequency holds), trees also with static covariates, a window of known-covariate lags and the target step
+  level_scale; RESULTS.md shows the best model with the calendar off and with level_scale off.
 - Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
   another.
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
