@@ -12,6 +12,8 @@
 # RandomForest, whose sklearn forest grows deep trees on every lag):
 # off unless the task allows them (settings.yaml allow_slow, `tsf train --allow-slow`), so a first run stays short.
 # settings.yaml exclude: names of this file to leave out. forecast.py refuses what the settings rule out.
+# zero_run.py also adds, per task: calendar covariates for trees, foundation and neural models that take future
+# covariates; for trees, covariate lags, static covariates (when static.csv exists) and the target step level_scale.
 foundation:
   Chronos-2: {license: Apache-2.0, model: {class: Chronos2Model, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   TimesFM-2.5: {license: Apache-2.0, model: {class: TimesFM2p5Model, params: {input_chunk_length: [16, 512], output_chunk_length: H,
@@ -21,7 +23,7 @@ foundation:
   TiRex-2: {license: Apache-2.0, model: {class: TiRex2Model, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   T0: {license: Apache-2.0, model: {class: T0Model, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   PatchTST-FM: {license: Apache-2.0, model: {class: PatchTSTFMModel, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
-trees:  # global, lags as features; covariate lags are added by zero_run.py when the task has covariates
+trees:  # global, lags as features
   LightGBM: {model: {class: LightGBMModel, params: {lags: L, output_chunk_length: H, multi_models: false,
                                                     random_state: 0, verbose: -1}}}
   XGBoost: {model: {class: XGBModel, params: {lags: L, output_chunk_length: H, multi_models: false, random_state: 0}}}

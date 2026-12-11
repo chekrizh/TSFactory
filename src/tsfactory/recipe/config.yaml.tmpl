@@ -43,10 +43,10 @@ gates:
   - metric: forecast_changed
     regress: 0%
   # Accept a step only if the validation score beats the last accepted one (at the start: the zero run's best) by
-  # at least 0.5%. Not 0%: on favorita (2026-12-10) every step 3%+ better on validation held on the test, steps
+  # at least 0.5%. Not 0%: on the public favorita dataset every step 3%+ better on validation held on the test, steps
   # 0.5-1% better were a coin toss, and equal-score steps piled tuning grids and duplicate members into the
-  # recipe (8x slower forecasts, a worse test score). 0.5%, not 1%: small steps that add up
-  # to a real gain are kept; equal-score clutter stays out.
+  # recipe (8x slower forecasts, a worse test score). 0.5%, not 1%: small steps that add up to a real gain are
+  # kept; equal-score clutter stays out.
   - metric: valid_score
     improve: 0.5%
 

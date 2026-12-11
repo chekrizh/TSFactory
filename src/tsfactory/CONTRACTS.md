@@ -16,11 +16,14 @@ The prep stage writes a task folder `data/`:
   validation (optional) {cutoffs, why}: only when the request fixes the windows; without them validate.py takes
   AutoGluon's default (the last 5/3/2 windows, one horizon apart; metrics.auto_cuts).
   availability (optional, {past column: {lag: k}}: published k steps late; forecast.py shifts it by k).
-  data/vintages.csv (optional): past issues of as_of columns (id, timestamp, issued, columns); a validation window
-  takes the latest issue made by its cut.   extra_metrics (optional, reported only), validation.horizon_groups (optional, [[first, last] step, ...], reported
-  only); a metric not built in is a function in data/custom_metrics.py (kit/metrics.py).
+  extra_metrics (optional, reported only), validation.horizon_groups (optional, [[first, last] step, ...], reported
+  only).
   target_tail_gaps: allowed (optional): some series' target ends before a cut on purpose (late publication, a
   closed store); each is then forecast from its own end. Without it check_passport rejects such tails.
+- `vintages.csv` (optional): past issues of as_of columns (id, timestamp, issued, columns); a validation window
+  takes the latest issue made by its cut.
+- `custom_metrics.py` (optional): a metric not built in, as a function named in `metric` or `extra_metrics`
+  (kit/metrics.py).
 - `PREP.md`: every decision with its source (request / default rule / data), and questions for the person.
 Training starts only when `kit/check_passport.py data` exits 0. validate.py and forecast.py read the passport and decide
 nothing themselves.
@@ -29,7 +32,22 @@ nothing themselves.
 `forecast.csv`: id, timestamp, one column per target with the point forecast (median), and `target|q` columns for
 each quantile level q in the passport when the model gives samples. One row per series and forecast step.
 `methods.csv` next to it: per series and model, `model` or `fallback: <reason>`.
+A free branch's own `forecast.py` (`python free_par/forecast.py WINDOW_DIR`) follows the same contract; validate.py
+runs it instead of kit/forecast.py when `$FORECAST` names it.
 
-## What the training agent may change
-Only its branch's recipe, `recipes/<family>.yaml`. `kit/` (forecast.py, validate.py, metrics.py, ...), the data and the
-passport are fixed for it.
+## Validation output (validate.py → AutoHelix gates, pool)
+`output/valid_results.json`: the score (`valid_score`), `forecast_changed` (0 when the forecasts moved less than
+metrics.MOVE_MIN from the last accepted step's), baselines, noise check, error analysis. `output/pool.csv`: every
+window's forecast and actual per series, step and target; kit/pool.py and kit/dwabi.py blend these after the branches.
+
+## What each agent may change
+- Prep agent: `prep.py` and `PREP.md`.
+- Family branch: only `recipes/<family>.yaml`, with models of its family (`--family` and the settings may rule some
+  out).
+- Free branch free-par: anything inside `free_par/` (its forecast.py, recipe, own code); no package installs.
+- Ensemble branch: only `recipes/ensemble.yaml`, a `blend:` of forecasts that already exist (members, weights, mean or
+  median, per step range); no new models.
+
+`kit/` (forecast.py, validate.py, metrics.py, ...), the data, the passport and `settings.yaml` are fixed for every
+training agent. A step is kept only if its forecasts changed and its validation score is at least 0.5% better than
+the last kept one; a family branch must also try the recipe stages in order (kit/stage_gate.py).

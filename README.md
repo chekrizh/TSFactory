@@ -3,11 +3,14 @@
 Finds a forecasting recipe for your data with a coding agent. You give raw files and a sentence about what to
 forecast; an agent prepares the data and writes the task passport, every model family runs with defaults (the zero
 run), then one agent branch per family (foundation, trees, neural, statistical) improves its recipe on validation
-windows; a step is kept only if it does not make the validation score worse. A free branch, with any model and
-its own code, runs beside the family branches; then every attempt is blended (the pool, and D-wabi's weighted median
-of the pretrained models), and an ensemble branch improves the better of the two blends. The
-result is the champion (the best recipe or code, from the zero run, a branch, the ensemble branch or a free branch) with a report that says whether it beats the simple baselines, and one
-command that reproduces its score.
+windows; a step is kept only if it changes the forecasts and improves the validation score by at least 0.5%. A free
+branch, with any model and its own code, runs beside the family branches; then every attempt is blended (the pool, and
+D-wabi's weighted median of the pretrained models), and an ensemble branch improves the better of the two blends. The
+result is the champion (the best recipe or code, from the zero run, a branch, the ensemble branch or the free branch)
+with a report that says whether it beats the simple baselines, and one command that reproduces its score.
+[docs/pipeline-stages.md](docs/pipeline-stages.md) describes the stages of a recipe and the order of a run.
+[docs/map.html](docs/map.html) is an interactive map of how it works: parts, flows, a guided tour and the code
+behind each step (one self-contained page: download it and open it in a browser; works offline).
 Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
 and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
 
@@ -24,15 +27,15 @@ Tested on macOS (Apple silicon) and Linux (x86_64, arm64 in Docker).
 
 ## Install
 
-One command (installs uv if missing, then tsf, builds the shared environment, and installs the agent skill for every
-coding agent CLI it finds):
+One command (installs uv if missing, then the latest release of tsf, builds the shared environment, and installs the
+agent skill for every coding agent CLI it finds):
 
     curl -LsSf https://raw.githubusercontent.com/chekrizh/TSFactory/main/install.sh | sh
 
 Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
 libraries). By hand, the same steps:
 
-    uv tool install git+https://github.com/chekrizh/TSFactory
+    uv tool install git+https://github.com/chekrizh/TSFactory@v0.2.0   # a release tag; without @tag: main
     tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 
@@ -47,25 +50,29 @@ One task = one folder (its own git repository, so AutoHelix's iteration commits 
     tsf init forecast/sales data/*.csv -m "Daily sales per store, forecast 28 days ahead"
     tsf prep forecast/sales      # an agent writes prep.py and PREP.md; data/ and the passport are built from it
     tsf prep forecast/sales --redo -m "the stores are in Germany"   # answers to PREP.md's questions, prep again
-    tsf train forecast/sales     # zero run, then one AutoHelix run per family (-n iterations, --time, --cost)
+    tsf train forecast/sales     # zero run, family and free branches, pool, ensemble branch (-n, --time, --cost)
+    tsf train forecast/sales --zero-only   # only the zero run: every model with defaults, no agent
     tsf status forecast/sales    # running / finished / stopped, the log, and the scores so far
-    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json)
+    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json; or the free branch's code)
     tsf reproduce forecast/sales # validation of the champion again: the same score
     tsf forecast forecast/sales new_raw/ out.csv   # the champion's forecast on fresh raw files (same names as raw/)
     tsf batch forecast/ -n 10    # train and report every prepared task under forecast/, then a summary
 
 Options of `tsf train` (and `tsf batch`); the model choices are kept in the task's `settings.yaml`:
 
-- When to stop: `-n` iterations per family (default 10 when nothing else is given), `--cost` USD and `--time` wall
-  clock per family's run (with only these, no iteration cap), `--target-score` (stop once the validation score
-  reaches it); whichever comes first.
+- When to stop: `-n` iterations per branch run (default 10 when nothing else is given; a family branch gets at least
+  7, one try per recipe stage + 2), `--cost` USD and `--time` wall clock per branch run (with only these, no iteration
+  cap), `--target-score` (stop once the validation score reaches it); whichever comes first.
+- Family branches: each agent edits only `recipes/<family>.yaml`, with models of its family. A gate makes it try the
+  recipe's stages in order (target, covariates, combine, post, tune), one try each, before anything else.
 - Models: slow ones (every neural model, RandomForest) and pretrained weights not under a permissive
   licence (TimesFM-3) are off by default, so a first run stays short and commercially usable; `--allow-slow` and
   `--allow-noncommercial` turn them on, `--exclude MODEL` leaves out others. forecast.py refuses what is off, so an
   agent branch cannot bring it back.
 - Zero-run defaults: tree, foundation and neural models start with calendar covariates (datetime attributes the
-  frequency holds), trees also with static covariates, a window of known-covariate lags and the target step
-  level_scale; RESULTS.md shows the best model with the calendar off and with level_scale off.
+  frequency holds; not the models that take no future covariates), trees also with static covariates (when there
+  are any), a window of known-covariate lags and the target step level_scale; RESULTS.md shows the best model with
+  the covariates off, with the calendar off and with level_scale off.
 - Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
   another.
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
@@ -91,8 +98,8 @@ external data. That is why tsf works from a chat that checks permissions: AutoHe
 sandbox needs `bubblewrap` and `socat` (`tsf setup` warns when they are missing). A run whose agent is refused anyway
 stops after that iteration, and `tsf status` and RESULT.md say so.
 
-Options of `tsf init`: `--agent claude-code|codex|opencode`, `--model`, `--prep-model`, `--agent-timeout`,
-`--pipeline-timeout`. Model weights go to the usual Hugging Face cache. `autohelix view` (from the shared
+Options of `tsf init`: `-f FILE` (the request from a file instead of `-m`), `--agent claude-code|codex|opencode`,
+`--model`, `--prep-model`, `--agent-timeout`, `--pipeline-timeout`. Model weights go to the usual Hugging Face cache. `autohelix view` (from the shared
 environment) shows the runs live.
 
 ## Not a production system
@@ -103,15 +110,24 @@ series.
 ## Layout
 
 - `src/tsfactory/cli.py`: the `tsf` command; `entry.py`: bare `tsf`; `skill.py` and `skills/tsfactory/`: the agent skill
-- `src/tsfactory/recipe/`: the recipe kit (AutoHelix "Training a model", ml-recipe style): forecast.py,
-  validate.py, metrics, zero run, forecast on new data, STRATEGY.md, MENU.md, DARTS_REFERENCE.md, passport check,
-  tests, lock files
+- `src/tsfactory/recipe/`: the recipe kit (AutoHelix "Training a model", ml-recipe style): forecast.py and its
+  stages (stages/), validate.py, metrics, zero run, stage gate, attempts table, pool and D-wabi, forecast on new data,
+  the branch configs (*.tmpl), STRATEGY.md, MENU.md, tricks/ (one card per option), DARTS_REFERENCE.md, passport
+  check, tests, lock files
 - `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
+- `docs/pipeline-stages.md`: how a run and a recipe are built
+- `docs/map.html`: the interactive map of the repository (generated with Interactive Map Builder)
+- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
 
 In a task folder the kit sits in `kit/`; the top level holds what you read and own (REQUEST.md, PREP.md,
-RESULT.md, raw/, prep.py, data/, recipes/, free_par/, champion/); the task's own README.md lists it.
-- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
+RESULT.md, raw/, prep.py, data/, recipes/, pool/, free_par/, champion/); the task's own README.md lists it.
+
+## Versions
+
+Releases are git tags `vX.Y.Z` with the same version in `pyproject.toml` (`tsf --version` prints it); CHANGELOG.md
+says what changed. `install.sh` installs the latest tag; `TSF_SOURCE=git+https://github.com/chekrizh/TSFactory`
+installs main instead.
 
 ## Licence
 

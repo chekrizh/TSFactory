@@ -1,74 +1,121 @@
-# Pipeline stages: how new forecasting tricks plug into the recipe
+# How a run and a recipe are built
 
-Status: agreed in principle on 2026-12-09; implemented on branch tricks-night (2026-12-09), see
-"Implemented" at the end. Not yet tested by an agent on real tasks.
+This page describes what `tsf train` does, in order, and the stages every forecast of a recipe goes through. The code
+is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the kit, copied into each task as
+`kit/`). What the stages hand over is in `src/tsfactory/CONTRACTS.md`.
 
-## Why
+## The order of a run
 
-`forecast.py` runs the same five stages for every forecast. Today they are inlined in one function
-(`run_member`, forecast.py:315), with one `if` per recipe key. Each new trick (relative_to, shrink_to_last,
-hold_last, curve_shape, by_horizon, ...) would add another `if` in the middle of it.
+1. **Prep** (`tsf prep`): an agent writes `prep.py` and `PREP.md` from `REQUEST.md` and `raw/`. `prep.py` builds
+   `data/` (history, known future, static attributes, the passport `task.json`), and `kit/check_passport.py` must
+   accept it before training starts.
+2. **Zero run** (`kit/zero_run.py`, once per family, no agent): every model of the family in `kit/zero_models.yaml`
+   runs with library defaults on the validation windows. On top of the defaults, tree, foundation and neural models
+   that take future covariates get calendar covariates (the datetime attributes the frequency holds); trees also get
+   covariate lags, static covariates when there are any, and the target step `level_scale`; neural models get a
+   scaled target. `zero/<family>/RESULTS.md` lists every model's score, and also the best model with the covariates
+   off, with the calendar off, and the best tree with `level_scale` off. The best model becomes
+   `recipes/<family>.yaml`, the start of the family branch. `tsf train --zero-only` stops here.
+3. **Family branches** (one AutoHelix run per family: foundation, trees, neural, statistical): an agent edits only
+   `recipes/<family>.yaml`. One after another, or at once with `--parallel`.
+4. **Free branch** free-par (beside the family branches; off with `--no-free` or `--family`): an agent may change
+   anything in `free_par/`, which starts as the best zero-run model of any family run through the kit. It has no
+   recipe menu and no stage order.
+5. **Pool** (`kit/pool.py`, no agent): every scored forecast (each zero-run model, each branch attempt, accepted or
+   not, free-par's included) is a member. A greedy ensemble (Caruana et al. 2004) picks at most 5 distinct members
+   with weights in tenths. Attempts whose forecasts moved less than `metrics.MOVE_MIN` from an earlier member's count
+   as the same member. Writes `recipes/pool.yaml`, `pool/members/`, `pool/pool.json` and `pool/POOL.md`.
+6. **D-wabi** (`kit/dwabi.py`, no agent): the weighted median of the pretrained models the zero run scored, a port of
+   [D-wabi](https://github.com/AbishekSriramulu/dwabi)'s point rule. Writes `recipes/dwabi.yaml` and `pool/dwabi.json`.
+7. **Ensemble branch** (off with `--no-ensemble` or `--family`): `recipes/ensemble.yaml` starts as the better of the
+   two blends, by their leave-one-window-out score, and an agent improves the combination only: members, weights,
+   mean or median, per step range. No new models.
+8. **Report** (`tsf report`): the champion is the lowest validation score among each family's result (its branch if
+   the branch improved on the zero run, else the zero run's best), the free branch's best accepted step, and the
+   ensemble branch (its best accepted step, else the better blend's leave-one-window-out score). It is accepted only
+   if it beats the best simple baseline. `champion/` gets its recipe (with blend members) or the free branch's folder;
+   `RESULT.md` says where it came from.
 
-Goal: the stages stay fixed. A trick is a small named function inside one stage, and the recipe lists the tricks of
-each stage in order. Adding a trick then needs one function, one registry entry, one MENU line and one test.
-The stage code stays as it is.
+### One step of a branch
 
-## Where this comes from
+Each AutoHelix iteration is one agent step, then checks. Before each step the agent reads:
 
-This is the common shape of forecasting libraries. We copy the shape only and stay on Darts:
+- the attempts table (`kit/attempts.py`, `output/attempts.md`): every attempt of this branch over all its runs, with
+  idea, score, decision and the agent's own verdict;
+- the knowledge file (`output/knowledge.md`): the steps every branch of the task kept;
+- the pipeline output (`kit/run_pipeline.sh` → `kit/validate.py`): score, simple baselines, noise check, error
+  analysis.
 
-- sktime: `TransformedTargetForecaster` transforms the target before the model and inverts the forecast after it, and
-  post-processes the forecast. `FallbackForecaster` provides a fallback forecast, `FhPlexForecaster` uses a different
-  forecaster per horizon step, `ForecastX` forecasts covariates first, and `ForecastingOptunaSearchCV` tunes
-  parameters of the whole pipeline.
-- Nixtla mlforecast: `target_transforms` is a list of objects with `fit_transform` / `inverse_transform`.
-- Darts: invertible `DataTransformer` and `Pipeline`, per series only (we already accept them in `transforms`).
+The agent may score its own variants on inner windows that end where the validation windows start
+(`validate.py --inner`); the validation windows are scored only by the checks. A step is kept when it passes, in
+order:
 
-## The five stages
+1. the stage gate (`kit/stage_gate.py`, family branches only): while a recipe stage is untried, the step must change
+   that stage's recipe key (see below). A step the metric gate rejects on its score still counts as tried. This is why
+   a family branch gets at least 7 iterations (five stages + 2);
+2. the recipe check (`kit/test_train.py`): the recipe is valid for its branch and forecasts one window (a free
+   branch: its script runs); its time limit only catches a hang;
+3. `forecast_changed`: the forecasts moved by more than `metrics.MOVE_MIN` (in MASE units) from the last kept step's;
+4. `valid_score`: at least 0.5% better than the last kept step (at the start: the zero run's best).
 
-| # | Stage | Where | Question it answers | Today | New tricks |
-|---|---|---|---|---|---|
-| 1 | Data preparation | prep.py, passport, check_passport.py | What is known, and as of which date? | fill, history_end, validation windows (AutoGluon's default), own end per series (target_tail_gaps), known_dynamic_kind, availability, vintages.csv | reference in target units, cutoff_day |
-| 2 | Target transform | stages/target.py | What does the model learn? | log1p, diff, mase_scale, darts transformers, relative_to | - |
-| 3 | Covariates | stages/covariates.py | Which columns does the model see, past and future? | past/future/static on-off, scale, fourier, rolling, columns, hold_last, covariate_changes | - |
-| 4 | Combining models | stages/combine.py | How are several models brought together? | ensemble: mean, median, trimmed, select, by_horizon, by_calendar, learned weights, bias correction, quantile combination; group_by, joint_targets | joint_by, diversity features |
-| 5 | Forecast adjustment | stages/post.py | What is done to a finished forecast? | clip_nonneg, shrink_to_last, curve_shape, cap_after_jump | - |
+The branch stops at `-n` iterations, `--time`, `--cost`, or once the score reaches `--target-score`.
 
-Each option has a card in kit/tricks/ (when to use it, when not, a default, our evidence); MENU.md lists them.
+## The five stages of a recipe
 
-hold_last (09.12): watch it. If agents don't use it or it doesn't help on evals, move it to epoch 2.
+`kit/forecast.py` runs the same stages for every forecast of a recipe. A trick is a small named function inside one
+stage, and the recipe lists the steps of each stage in order. Each option has a card in `kit/tricks/` (when to use it,
+when not, a default, evidence), and `kit/MENU.md` lists them.
 
-The same pattern also applies in three places outside the five stages:
+| # | Stage | Where | Question it answers | Steps |
+|---|---|---|---|---|
+| 1 | Data preparation | prep.py, passport, check_passport.py | What is known, and as of which date? | fill, history_end, validation windows, own end per series (target_tail_gaps), known_dynamic_kind, availability, vintages.csv |
+| 2 | Target transform | stages/target.py | What does the model learn? | log1p, diff, mase_scale, level_scale, relative_to, any Darts transformer (`darts`) |
+| 3 | Covariates | stages/covariates.py | Which columns does the model see, past and future? | past/future/static on-off, scale, fourier, rolling, columns, hold_last, covariate_changes |
+| 4 | Combining models | stages/combine.py | How are several models brought together? | ensemble: mean, median, trimmed, select, by_horizon, by_calendar, learned weights, bias correction, quantile combination |
+| 5 | Forecast adjustment | stages/post.py | What is done to a finished forecast? | clip_nonneg (the default), shrink_to_last, curve_shape, cap_after_jump |
 
-- **Guard (always on, not a recipe option).** Every member forecast and the final forecast are checked. NaN, inf or
-  an explosive value (beyond a ratio to the last value or to the history range) is replaced by the fallback forecast
-  and recorded in methods.csv. This replaces the NaN-only check (forecast.py:384) and the NaN->0 replacement
-  (forecast.py:475).
-- **Tuning (one mechanism for the whole recipe).** Grid or Optuna over any recipe path. Replaces `model.search`.
-- **Validation report (validate.py, set in the passport, not in the recipe).** Extra baselines and extra report
-  metrics are lists too. The agent sees them and cannot change them.
+Grouping (`series.group_by`, `series.joint_targets`) decides which series are trained together.
 
-## Interfaces
+Three more mechanisms sit outside the five stages:
+
+- **Guard** (always on, not a recipe option): every member forecast and the final forecast are checked. NaN, inf or
+  an explosive value (beyond `guard.max_ratio_to_last` times the last season's largest |value|, default 3) is
+  replaced by the fallback forecast (seasonal naive) and recorded in `methods.csv`.
+- **Tuning** (`tune`): grid or Optuna over any recipe path.
+- **Validation report** (validate.py, set by the passport, not the recipe): baselines and extra report metrics. The
+  agent sees them and cannot change them.
+
+The stage gate counts these recipe keys, in this order: `target`, `covariates`, `ensemble` (combine), `post`, `tune`.
+`kit/STRATEGY.md` gives the agent the same order.
+
+This is the common shape of forecasting libraries (sktime's `TransformedTargetForecaster`, mlforecast's
+`target_transforms`, Darts' invertible `DataTransformer` and `Pipeline`); TSFactory copies the shape and stays on
+Darts.
+
+### Interfaces
 
 Each stage keeps a registry `{name: function}` in its own module under `kit/stages/`. An unknown name stops with the
-list of known names, as `find_class` does now. A Darts transformer stays usable through a generic `darts` step.
+list of known names.
 
 1. **Data preparation** is not code in forecast.py: it is passport fields that prep.py fills and check_passport.py
-   checks. validate.py and forecast_new.py then build each window from them (for example, `future.csv` gets the
-   vintage known at the cutoff, not the actual value).
-2. **Target transform** step: `forward(ys, units, ctx) -> (ys, state)` and `inverse(preds, state) -> preds`. Steps run
-   in recipe order, and the inverse runs in reverse order. `relative_to` reads its reference column from the unit's
-   covariates, and its inverse multiplies by the reference on the horizon (last value or known future).
-3. **Covariates** step: `build(unit, y, ctx) -> unit`, which adds or removes past/future columns. It runs after the
-   target transform, because rolling features use the transformed target.
-4. **Combining models** (kit/stages/combine.py): `ensemble.models` is a list of member specs. Each member also
-   forecasts the last inner windows of the history (12 by default); these forecasts are the member store. `combine`
-   names one method; `select`, `by_horizon`, `by_calendar`, `quantiles` and `bias_correction` add to it. Anything
-   learned from the store is used only if it beats the members' median walk-forward. Grouping (`group_by` /
-   `joint_by`) decides which series are trained together and stays here.
-5. **Forecast adjustment** step: `apply(forecast, unit, ctx) -> forecast`. `forecast` is an array of shape (horizon,
-   components, samples), and `unit` gives access to the history and the known future. The step runs on the combined
-   forecast of each series, before quantiles are written.
+   checks. validate.py and forecast_new.py build each window from them (for example, `future.csv` gets the vintage
+   known at the cut, not the actual value).
+2. **Target transform** step: a forward and an inverse function. Steps run in recipe order, the inverse in reverse
+   order. `relative_to` reads its reference column from the unit's covariates, and its inverse multiplies by the
+   reference on the horizon (last value or known future).
+3. **Covariates** steps have two kinds: `ON_DATA` steps work on a series' past and future rows before they become
+   Darts TimeSeries (fourier, columns, hold_last, covariate_changes); `ON_TARGET` steps read the transformed target
+   (rolling). Fourier terms are built with the known columns, so they are scaled with them.
+4. **Combining models**: `ensemble.models` is a list of member specs. Each member also forecasts the last inner
+   windows of the history; these forecasts are the member store. `combine` names one method; `select`, `by_horizon`,
+   `by_calendar`, `quantiles` and `bias_correction` add to it. Anything learned from the store is used only if it
+   beats the members' median walk-forward, and needs at least 3 windows before the one it is scored on
+   (`combine.MIN_WINDOWS`); with fewer it falls back to equal weights.
+5. **Forecast adjustment** step: acts on each series' combined point forecast (shape (horizon,)), with access to the
+   history and the known future. Quantiles follow the adjusted point forecast by the same shift.
+
+A recipe can also be a `blend:` of whole recipes or scripts (MENU.md, "blend"): that is what the pool, D-wabi and the
+ensemble branch write. A family branch does not write one.
 
 ### Recipe shape
 
@@ -82,126 +129,29 @@ post:        [{shrink_to_last: {k: 0.5}}, {clip_nonneg: {}}]
 tune:        {method: grid, space: {post.0.shrink_to_last.k: [0, 0.25, 0.5, 1]}, windows: 12}
 ```
 
+The base of every recipe, with each key's default, is `kit/train_config.yaml`.
+
 ### Tuning
 
-- **Method:** `grid` (all combinations) or `optuna` (TPE sampler, `n_trials`, `timeout`, `seed`, pruning on the first
-  windows). Optuna is already in requirements.lock.
+- **Method:** `grid` (all combinations) or `optuna` (TPE sampler, `n_trials`, `timeout`, `seed`; no pruning).
 - **Search space:** any recipe path, so k in shrink_to_last, the weight in curve_shape and LightGBM `num_leaves` are
   tuned the same way.
-- **Scoring:** the whole recipe on rolling windows inside the window's past (as `holdout_score` today). Validation
-  windows are never used for tuning.
-- **Defaults:** more windows than now (code remark 3.6), and an estimate of the tuning time printed by
-  `validate.py --windows 1` (code remark 3.10).
+- **Scoring:** the whole recipe on rolling windows inside the forecast window's past. Validation windows are never
+  used for tuning. `validate.py --windows 1` prints an estimate of the tuning time.
 
-## Existing keys after the move
+## Validation windows
 
-| Today | After |
-|---|---|
-| series.log1p / diff / mase_scale, transforms | target: [...] |
-| covariates.fourier, features.rolling | covariates.steps |
-| series.clip_nonneg | post: [{clip_nonneg: {}}] (default list keeps today's behaviour) |
-| model.search, search_windows | tune |
-| fallback on NaN/inf only, final NaN->0 | guard (always on) |
-| series.fill | stays for internal gaps; tail gaps are not filled (own end per series, remark 3.2) |
+Without `validation.cutoffs` in the passport, validate.py takes AutoGluon's default
+(`TimeSeriesPredictor._recommend_num_val_windows_auto`, its best_quality preset): the last 5 windows for fewer than
+20 series, 3 for fewer than 100, else 2, one horizon apart, the last ending at history_end; fewer when the median
+series leaves less than max(2h+1, 10) points before the first window. Code: `metrics.auto_cuts`. The passport sets
+`cutoffs` only when the request itself fixes the windows.
 
-Decided (2026-12-09): move the existing keys once, with no aliases for the old names. The project has no
-outside users, and internal callers are fixed in the same change (zero_models.yaml, MENU.md, tests, recipes).
+Why: AutoGluon gives no reason for these numbers, and none of the sources we read (FPP3, Petropoulos et al. 2022,
+Cerqueira et al., fev-bench, Nixtla, Darts, sktime) derives the number of windows from the noise of the scores. We
+follow AutoGluon until there is a better rule. Known cost: a period with special seasons (Christmas in retail) may be
+absent from the last windows. Unlike AutoGluon, every window refits the model.
 
-## A branch runs until every stage has been tried
-
-Agreed in principle on 2026-12-09. To be checked on the eval: a branch that runs until every stage is tried,
-compared with the plain branch.
-
-Today STRATEGY.md lists the stages as advice only. A branch ends at `-n` iterations or at its budget, so agents with
-10 iterations never reach tuning (code remark 3.12). Each stage is now its own recipe key, so the branch history
-shows which stages the agent has tried.
-
-This needs only AutoHelix's own features (docs/config.md "Stop", docs/phases.md "Command environment"):
-
-- **`-n` and the budget become a ceiling**, not the planned length. AutoHelix stop conditions can only end a run
-  early. They cannot extend it.
-- **A `stop:` command** (`kit/stages_tried.py`, ~30 lines) reads `$AUTOHELIX_RUN_DIR`: history.jsonl and each
-  iteration's recipe diff, rejected iterations included. It exits 0 when every stage has at least one attempt, and 1
-  otherwise. An attempt counts as tried even if the gate rejected it. The agent's prompt lists stop commands, so the
-  agent sees the condition.
-- **The pipeline output** (`observe`, which the agent reads before every decision) prints "stages not tried yet:
-  ensemble, tune". No `autohelix hint` is needed.
-- **The metric gate is unchanged.** "Tried" does not mean "accepted": a worse ensemble is still rejected.
-
-Limitation from the box: stop commands run only after an accepted iteration. If the last missing stage is tried and
-rejected, the branch goes on until its next accepted iteration or its ceiling.
-
-Risk: earlier, forcing the agent to read every skill made results worse. The difference here is that each stage gets one attempt and the gate judges it.
-
-## Order of work
-
-1. Move the existing steps into the stages with no change in behaviour. Check: the ice cream/heater task gives the
-   same scores to the last digit for every zero-run model, because runs are deterministic.
-2. Guard (closes 3.2-3.4), then tuning (3.6, 3.10), then STRATEGY order (3.12).
-3. "Run until every stage is tried" (`stages_tried.py` + the line in the pipeline output), with an eval run against
-   the plain branch.
-4. Tricks one at a time, each with an eval run. Each one is optional for the agent, never a default.
-
-## Code remarks, checked on commit 65c4c98
-
-| Remark | Status | Where it goes |
-|---|---|---|
-| 3.1 future.csv gets actuals of known columns (validate.py:85) | real | data preparation: vintages / only deterministic known columns |
-| 3.2 tail of target filled forward (forecast.py:120) | real | data preparation: own end per series |
-| 3.3 fallback only on NaN/inf (forecast.py:384) | real | guard |
-| 3.4 final NaN/inf set to 0 (forecast.py:475) | real | guard |
-| 3.5 stale metric list | already fixed (MENU.md:120, CONTRACTS.md:12) | - |
-| 3.6 search_windows 3, ensemble.windows 1 | real | tuning defaults |
-| 3.7 families() takes rs[-1] (cli.py:548) | real | separate small fix in cli.py |
-| 3.8 autohelix resume refuses after later commits | AutoHelix behaviour | hint in error text / README |
-| 3.9 nested Claude Code denies writes | already fixed (sandbox settings, stop on denials, cli.py:277) | - |
-| 3.10 model.search cost invisible | real | tuning |
-| 3.11 0% gate accepts equality | decision of 2026-12-08 | reopen only if wanted |
-| 3.12 STRATEGY order (tuning last) | real | STRATEGY.md after tuning lands |
-
-## Later (epoch 2)
-
-The same interfaces let an agent write a new step as a task-local file and register it, without touching the fixed
-stage code. Not planned now.
-
-## Implemented (branch tricks-night, 2026-12-09)
-
-Where the code differs from the plan above:
-
-- **Covariate steps have two kinds** (kit/stages/covariates.py): `ON_DATA` steps work on a series' past and future rows
-  before they become TimeSeries (fourier, columns, hold_last, covariate_changes); `ON_TARGET` steps read the
-  transformed target (rolling). Fourier terms are built with the known columns so they are scaled with them, as before.
-- **Post steps act on each series' combined point forecast** (shape (horizon,)), not on samples; quantiles follow the
-  adjusted point forecast by the same shift as before.
-- **Guard**: `guard.max_ratio_to_last` (default 3) compares |point forecast| with the last season's largest |value|.
-- **"Run until every stage is tried" is a gate, not a stop command** (kit/stage_gate.py, first gate of each branch):
-  while a stage is untried, a candidate that does not change that stage's recipe key is rejected and the reason names
-  the stage. A try counts once it passed this gate, even if the metric gate rejected it. tsf raises `-n` to at least 7.
-  This avoids the stop-command limitation above (stop commands run only after accepted iterations).
-- **tune** replaces model.search; Optuna runs without pruning; inner windows by AutoGluon's rule (see "Validation windows").
-- Remark 3.1: the passport says per known column `deterministic` or `as_of` (`known_dynamic_kind`). Validation gives
-  an as_of column the issue made by the cut from data/vintages.csv, else its value at the cut held flat; inner checks
-  (tune, ensemble weights) always hold it flat.
-- **Combining** (added later the same day, from the combining shortlist): stages/combine.py, see Interfaces 4 and the
-  cards ensemble*.md. Not built: item 17 (diversity features, epoch 2) and BOA.
-- **Passport additions**: target_tail_gaps, availability (lag only), vintages.csv, extra_metrics and custom metrics,
-  validation.horizon_groups (report only).
-
-## Validation windows (2026-12-10)
-
-**Copied from AutoGluon, on purpose.** Without `validation.cutoffs` in the passport, validate.py takes AutoGluon's
-default (`TimeSeriesPredictor._recommend_num_val_windows_auto`, its best_quality preset; read in autogluon master
-fa30f56): the last 5 windows for fewer than 20 series, 3 for fewer than 100, else 2, one horizon apart, the last
-ending at history_end; fewer when the median series leaves less than max(2h+1, 10) points before the first window.
-Code: `metrics.auto_cuts`. The passport sets `cutoffs` only when the request itself fixes the windows.
-
-Why: AutoGluon gives no reason for these numbers, and no source we read derives the number of windows from the noise
-of the scores (research notes: FPP3, Petropoulos et al. 2022, Cerqueira et al., fev-bench,
-Nixtla, Darts, sktime). Our own rule before this (the use schedule shifted back one cycle, up to 10 windows) was our
-invention, cost 2.5-5x more fits per iteration and kept old data. We follow AutoGluon until we have a better rule.
-Known cost: a use period with special seasons (Christmas in retail) may be absent from the last windows.
-Unlike AutoGluon we refit in every window (their best_quality refits every round(sqrt(windows))).
-The inner windows of tune and ensemble weights (inside each validation window) follow the same rule (was 5 and 12).
-Consequence: learned combining needs MIN_WINDOWS = 3 windows before the one it is scored on, so with the default
-2-3 inner windows it falls back to equal weights; a recipe can still set `ensemble.windows` higher.
-
+The inner windows of tuning and of learned ensemble weights (inside each validation window) follow the same rule, so
+with the default 2-3 inner windows learned combining falls back to equal weights; a recipe can set
+`ensemble.windows` higher.
