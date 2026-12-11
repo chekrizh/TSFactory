@@ -1,0 +1,186 @@
+"""The pool: nothing tried is thrown away. Every forecast scored on the validation windows (each zero-run model of
+every family, each branch attempt, accepted or rejected) is a member; a greedy ensemble (Caruana et al. 2004) picks
+from them: start empty, add with replacement the member that most lowers the score of the ensemble's mean, repeat;
+the weights are the pick counts. A rejected attempt, worse alone, enters when it errs differently from the others.
+Usage (from the task folder, after the branches): python kit/pool.py
+Members: zero/<family>/runs/<model>.pool.csv (recipe zero/<family>/recipes/<model>.yaml) and every iteration's
+.autohelix/runs/<run>/iterations/NNN/observe/pipeline/output/pool.csv (recipe: `git show <tree>:recipes/<family>.yaml`,
+the candidate's tree, else its commit, else the run's base). validate.py writes pool.csv. A member whose rows or
+actuals differ from the most common set (other windows, other data) is dropped, so is a forecast equal to an earlier
+member's. Scored with the task metric (metrics.series_error) exactly as validate.py does: per window the mean over
+series and targets (series where the metric is undefined left out), then the mean over windows.
+PICKS = 10: weights in tenths. The validation windows are few (2-5), and finer weights would fit them, not the
+future; AutoGluon's 100 picks assume many more scored points. MAX_MEMBERS = 5 distinct members: the blend refits each
+member at every forecast, so its cost stays within five recipes.
+Honest score: leave one window out (pick on the other windows, score the one left out, average over windows), the
+number to compare with the branches. The in-sample score (picked and scored on all windows) is optimistic. With one
+window there is no honest score and the blend is no champion candidate.
+Writes recipes/pool.yaml (blend: [{recipe: ../pool/members/<name>.yaml, weight}], forecast.py runs it),
+pool/members/<name>.yaml, pool/pool.json and pool/POOL.md."""
+import hashlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+from metrics import series_error
+
+PICKS, MAX_MEMBERS = 10, 5
+KEYS = ["window", "id", "timestamp", "target"]
+
+
+def candidates(root: Path) -> list:
+    """(name, recipe text, pool.csv, accepted) of every scored forecast: zero runs first, then branch attempts."""
+    out = []
+    for res in sorted(root.glob("zero/*/results.json")):
+        fam = res.parent.name
+        for p in sorted((res.parent / "runs").glob("*.pool.csv")):
+            model = p.name[:-len(".pool.csv")]
+            rp = res.parent / "recipes" / f"{model}.yaml"
+            if rp.exists():
+                out.append((f"zero-{fam}-{model}", rp.read_text(), p, True))
+    runs = [(json.loads(rj.read_text()), rj.parent) for rj in root.glob(".autohelix/runs/*/run.json")]
+    for run, d in sorted(runs, key=lambda x: (x[0].get("created_at", 0), x[1].name)):
+        h = d / "history.jsonl"
+        last = {}
+        for line in (h.read_text().splitlines() if h.exists() else []):
+            if line.strip():
+                r = json.loads(line)
+                last[r["iteration"]] = r  # a retried iteration keeps its last record
+        for it, r in sorted(last.items()):
+            p = d / "iterations" / f"{it:03d}" / "observe/pipeline/output/pool.csv"
+            ref = r.get("tree") or r.get("commit") or r.get("base") or run.get("base_commit")
+            if not p.exists() or not ref:
+                continue
+            g = subprocess.run(["git", "-C", str(root), "show", f"{ref}:recipes/{run['name']}.yaml"],
+                               capture_output=True, text=True, check=False)
+            if g.returncode == 0:
+                out.append((f"{run['name']}-{d.name[-4:]}-i{it}", g.stdout, p, bool(r.get("accepted"))))
+    return out
+
+
+class Pool:
+    """The members' forecasts aligned on the common rows, and the task metric on any weighted mean of them."""
+
+    def __init__(self, root: Path, cands: list):
+        meta = json.loads((root / "data/task.json").read_text())
+        self.metric, self.s = meta.get("metric") or "MASE", max(1, meta["seasonality"])
+        qs = [str(q) for q in meta.get("quantile_levels") or []] if self.metric == "WQL" else []
+        cols = ["forecast"] + [f"forecast|{q}" for q in qs]
+        frames = {}
+        for name, _, p, _ in cands:
+            f = pd.read_csv(p, dtype={"id": str})
+            if all(c in f for c in cols):
+                frames[name] = f.sort_values(KEYS + ["step"]).reset_index(drop=True)
+        keyset = {n: hashlib.sha1(f[KEYS].to_csv(index=False).encode()).hexdigest() for n, f in frames.items()}
+        common = pd.Series(list(keyset.values())).mode()
+        ref = next((f for n, f in frames.items() if keyset[n] == common.iloc[0]), None) if len(common) else None
+        self.names, seen, P = [], set(), []
+        for name, f in frames.items():
+            if ref is None or keyset[name] != common.iloc[0] or not np.allclose(f.actual, ref.actual, equal_nan=True):
+                continue  # incomplete, other windows or other data
+            fp = hashlib.sha1(np.round(f[cols].to_numpy(float), 6).tobytes()).hexdigest()
+            if fp in seen or not np.isfinite(f[cols].to_numpy(float)).all():
+                continue  # the same forecast as an earlier member (or a broken one)
+            seen.add(fp)
+            self.names.append(name)
+            P.append(f[cols].to_numpy(float))
+        self.P = np.stack(P) if P else np.zeros((0, 0, len(cols)))  # members x rows x (point, quantiles)
+        self.qs = [float(q) for q in qs]
+        self.windows, self.units = [], []
+        if ref is None:
+            return
+        hist = pd.read_csv(root / "data/history.csv", parse_dates=[meta["timestamp_column"]])
+        idc, tsc = meta["id_column"], meta["timestamp_column"]
+        hist[idc] = hist[idc].astype(str)
+        hg = dict(tuple(hist.groupby(idc, sort=False)))  # file order kept, as validate.py's past
+        self.windows = sorted(ref.window.unique(), key=lambda w: -int(w[1:]))  # oldest first (w5 ... w1)
+        for (w, i, t), g in ref.groupby(["window", "id", "target"], sort=False):
+            y = hg[i]
+            y = y[y[tsc] <= pd.Timestamp(g.cut.iloc[0])][t].to_numpy(float)
+            self.units.append((self.windows.index(w), g.index.to_numpy(), g.actual.to_numpy(float), y))
+
+    def scores(self, w: np.ndarray, only=None) -> np.ndarray:
+        """Per window, the metric of the weighted mean of the members (weights w); nan for windows not in `only`."""
+        f = np.tensordot(w / w.sum(), self.P, axes=1)  # rows x (point, quantiles)
+        errs = [[] for _ in self.windows]
+        for k, idx, a, y in self.units:
+            if only is not None and k not in only:
+                continue
+            qf = {q: f[idx, j + 1] for j, q in enumerate(self.qs)} if self.qs else None
+            e = series_error(self.metric, a, f[idx, 0], y, self.s, qf)
+            if np.isfinite(e):
+                errs[k].append(e)
+        return np.array([np.mean(e) if e else np.nan for e in errs])
+
+    def caruana(self, only) -> np.ndarray:
+        """Pick counts after PICKS greedy picks, chosen on the windows `only`."""
+        n = np.zeros(len(self.names))
+        for _ in range(PICKS):
+            allowed = np.flatnonzero(n) if np.count_nonzero(n) >= MAX_MEMBERS else range(len(n))
+            best = min(allowed, key=lambda j: np.nanmean(self.scores(n + np.eye(len(n))[j], only)))  # ties: earlier
+            n[best] += 1
+        return n
+
+
+def main(root=Path(".")):
+    cands = candidates(root)
+    pool = Pool(root, cands)
+    out = root / "pool"
+    shutil.rmtree(out, ignore_errors=True)
+    (out / "members").mkdir(parents=True)
+    (root / "recipes/pool.yaml").unlink(missing_ok=True)
+    md = ["# Pool: every attempt, blended", ""]
+    if len(pool.names) < 2:
+        md.append(f"{len(cands)} scored forecast(s) found, {len(pool.names)} complete and distinct: nothing to blend.")
+        (out / "POOL.md").write_text("\n".join(md) + "\n")
+        print(md[-1])
+        return
+    allw = set(range(len(pool.windows)))
+    single = {n: float(np.mean(pool.scores(np.eye(len(pool.names))[j]))) for j, n in enumerate(pool.names)}
+    n = pool.caruana(allw)
+    in_sample = float(np.mean(pool.scores(n)))
+    honest = None
+    if len(allw) > 1:  # leave one window out: pick on the others, score the one left out
+        honest = float(np.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)]))
+    rec = {n_: text for n_, text, _, _ in cands}
+    accepted = {n_ for n_, _, _, a in cands if a and not n_.startswith("zero-")}
+    members = []
+    for j in np.flatnonzero(n):
+        name = pool.names[j]
+        (out / "members" / f"{name}.yaml").write_text(rec[name])
+        members.append({"name": name, "weight": round(float(n[j]) / PICKS, 4), "score": round(single[name], 6)})
+    (root / "recipes").mkdir(exist_ok=True)
+    (root / "recipes/pool.yaml").write_text(
+        "# The pool's blend (kit/pool.py, pool/POOL.md): the weighted mean of its members' forecasts.\n"
+        + yaml.safe_dump({"blend": [{"recipe": f"../pool/members/{m['name']}.yaml", "weight": m["weight"]}
+                                    for m in members]}, sort_keys=False))
+    best = min(single, key=single.get)
+    acc = {k: v for k, v in single.items() if k in accepted}
+    best_acc = min(acc, key=acc.get) if acc else None
+    res = {"metric": pool.metric, "windows": len(allw), "candidates": len(cands), "members_distinct": len(pool.names),
+           "picks": PICKS, "max_members": MAX_MEMBERS, "honest_score": None if honest is None else round(honest, 6),
+           "in_sample_score": round(in_sample, 6), "members": members,
+           "best_single": {"name": best, "score": round(single[best], 6)},
+           "best_branch_step": {"name": best_acc, "score": round(acc[best_acc], 6)} if best_acc else None}
+    (out / "pool.json").write_text(json.dumps(res, indent=2) + "\n")
+    md += [(f"{len(cands)} scored forecasts, {len(pool.names)} complete and distinct, on {len(allw)} validation "
+            f"window(s); {pool.metric}, lower is better. Greedy ensemble: {PICKS} picks with replacement, at most "
+            f"{MAX_MEMBERS} distinct members; weight = picks / {PICKS}."), "",
+           (f"Honest score (leave one window out: picked on the other windows, scored on the one left out): {honest:.6f}."
+            if honest is not None else "One validation window: no honest score; the blend is not a champion candidate."),
+           f"In-sample score (picked and scored on all windows; optimistic): {in_sample:.6f}.",
+           f"Best single member: {best} {single[best]:.6f}."
+           + (f" Best accepted branch step: {best_acc} {acc[best_acc]:.6f}." if best_acc else ""), "",
+           f"| member | weight | {pool.metric} alone |", "|---|---|---|"]
+    md += [f"| {m['name']} | {m['weight']} | {m['score']} |" for m in members]
+    md += ["", "Recipe: recipes/pool.yaml (members in pool/members/)."]
+    (out / "POOL.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
+if __name__ == "__main__":
+    main()

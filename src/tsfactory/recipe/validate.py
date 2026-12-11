@@ -7,7 +7,9 @@ its future there is complete; short histories are kept (forecast.py gives them t
 metric is undefined are scored with metrics.fallback_error and reported apart, not mixed into the score.
 Prints ##autohelix[valid_score=N] and writes output/valid_results.json (also the seasonal naive score on the same
 windows, the spread over windows, error by horizon third, the passport's validation.horizon_groups and extra_metrics,
-the 20 worst series, fallback forecasts per window).
+the 20 worst series, fallback forecasts per window), and output/pool.csv: every window's forecast and actual per
+series, step and target (kit/pool.py blends the forecasts of every attempt; it rebuilds each series' history from the
+`cut` column and data/history.csv, as the metric needs it).
 Windows: task.json validation.cutoffs when the request fixed them; else AutoGluon's default (metrics.auto_cuts): the
 last 5, 3 or 2 windows (fewer than 20, fewer than 100, more series), one horizon apart, the last ending at history_end.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
@@ -69,6 +71,8 @@ end = pd.Timestamp(meta["history_end"])
 pub_meta = {k: v for k, v in meta.items() if k not in ("history_end", "validation")}  # what forecast.py gets on new data
 out = Path("output/inner" if inner else "output/valid")
 shutil.rmtree(out, ignore_errors=True)
+inner or Path("output/pool.csv").unlink(missing_ok=True)  # never a stale pool.csv beside a failed check
+pool = []  # per window: forecast and actual of every (series, step, target), for kit/pool.py
 scores, naive_scores, by_step, per_series, t_total = [], [], [], {}, 0.0
 unscored, fb_errs, fb_forecasts, incomplete, n_forecasts = {}, [], {}, {}, 0
 base_scores = {b: [] for b in BASELINES}
@@ -134,7 +138,13 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
     errs, nerrs, berrs = [], [], {b: [] for b in BASELINES}
     gerrs, xerrs = {g: [] for g in groups}, {x: [] for x in extras}
     pg = dict(tuple(past.groupby(idc, sort=False)))
+    ms = m.sort_values([idc, tsc], kind="stable")
     for t in targets:
+        if f"{t}_fc" in ms:
+            pool.append(pd.DataFrame({"window": f"w{k}", "cut": cut, "id": ms[idc], "timestamp": ms[tsc],
+                                      "step": ms.groupby(idc).cumcount() + 1, "target": t, "actual": ms[t],
+                                      "forecast": ms[f"{t}_fc"],
+                                      **{f"forecast|{q}": ms[f"{t}|{q}"] for q in qlevels if f"{t}|{q}" in ms}}))
         col = f"{t}_fc" if f"{t}_fc" in m else None
         if col is None or m[col].isna().any() or not np.isfinite(m[col].to_numpy(float)).all():
             sys.exit(f"w{k}: forecast.csv lacks values for target {t} on some rows (missing column, NaN or inf)")
@@ -273,6 +283,7 @@ def forecast_changed(fp):
 
 
 fp = None if inner else forecast_hash()
+inner or pd.concat(pool, ignore_index=True).to_csv("output/pool.csv", index=False)
 inner or Path("output/valid_results.json").write_text(json.dumps(
     {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(float(np.mean(naive_scores)), 6),
      "skill_vs_seasonal_naive": skill(float(np.mean(naive_scores))), "windows": n_win,

@@ -48,7 +48,7 @@ RECIPE, PREP = PKG / "recipe", PKG / "prep"
 FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # foundation, trees, neural, statistical
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
-                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py")
+                "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -56,7 +56,8 @@ TASK_README = """# Forecasting task (TSFactory)
 Yours to read: REQUEST.md (what was asked), PREP.md (data decisions and open questions), RESULT.md (the result),
 champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as given), prep.py (turns raw/ into data/),
 data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
-family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/).
+family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/), pool/
+(every attempt's forecasts blended after the branches: POOL.md, a champion candidate as recipes/pool.yaml).
 settings.yaml: your choices for training (which models may run, CPU cores, a target score); `tsf train` flags set them.
 
 kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
@@ -488,6 +489,12 @@ def train(t: Path, env: Path, a) -> list:
             failed.append(f)
         if last and last["denied"]:
             print(f"{f}: the {DENIED} (see `tsf status`); nothing it did counts", flush=True)
+    if (t / KIT / "pool.py").exists():  # every attempt's forecasts blended (pool/POOL.md); older tasks lack it
+        try:
+            sh("python", f"{KIT}/pool.py", cwd=t, env=in_env(env))
+            commit(t, "Pool: every attempt blended", "pool", "recipes")
+        except Failed as e:  # the branches' results stand without it
+            print(f"pool: {e}", flush=True)
     return failed
 
 
@@ -688,6 +695,21 @@ def classes(v) -> set:
     return set().union(*map(classes, v)) if isinstance(v, list) else set()
 
 
+def pool_candidate(t: Path):
+    """The pool's blend (kit/pool.py) as a champion candidate, scored by its honest (leave-one-window-out) score; None
+    without one (no pool, or one validation window: its only score is optimistic)."""
+    try:
+        p = json.loads((t / "pool/pool.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if p.get("honest_score") is None or not (t / "recipes/pool.yaml").exists():
+        return None
+    return {"family": "pool", "score": p["honest_score"], "source": "pool", "recipe": t / "recipes/pool.yaml",
+            "in_sample": p["in_sample_score"], "noise": None, "results": None,
+            "where": (f"pool: a blend of {len(p['members'])} attempts (pool/POOL.md), scored leaving one window out; "
+                      f"in-sample {p['in_sample_score']}")}
+
+
 def report(t: Path) -> str:
     """RESULT.md and champion/. The champion is the family result with the lowest score; it is accepted only if it
     beats the best simple baseline (otherwise a plain baseline forecasts better, and the report says so and fails)."""
@@ -695,7 +717,8 @@ def report(t: Path) -> str:
     scored = [r for r in rows if r["score"] is not None]
     if not scored:
         raise Failed(f"{t}: nothing scored yet: run `tsf train`")
-    best = min(scored, key=lambda r: r["score"])
+    pool = pool_candidate(t)
+    best = min(scored + ([pool] if pool else []), key=lambda r: r["score"])
     z = next((r["zero"] for r in scored if r["zero"]), {})
     metric = z.get("metric", "MASE")
     bases = {k: v for k, v in (z.get("simple_baselines") or {}).items() if k != "metric" and v is not None}
@@ -704,12 +727,23 @@ def report(t: Path) -> str:
     ch = t / "champion"
     shutil.rmtree(ch, ignore_errors=True)
     ch.mkdir()
-    shutil.copy(best["recipe"], ch / "recipe.yaml")
+    rec = yaml.safe_load(Path(best["recipe"]).read_text())
+    if "blend" in rec:  # its members beside it, so that champion/ runs on its own
+        (ch / "members").mkdir()
+        for m in rec["blend"]:
+            k = "script" if "script" in m else "recipe"
+            src = Path(best["recipe"]).parent / m[k]
+            shutil.copy(src, ch / "members" / src.name)
+            m[k] = f"members/{src.name}"
+        (ch / "recipe.yaml").write_text(yaml.safe_dump(rec, sort_keys=False))
+    else:
+        shutil.copy(best["recipe"], ch / "recipe.yaml")
     for f in ("forecast.py", "metrics.py", "stages", "settings.py"):  # with recipe.yaml: run from the task folder as
         if (t / KIT / f).exists():  # RECIPE=champion/recipe.yaml python champion/forecast.py WINDOW_DIR (settings.py:
             copy(t / KIT / f, ch / f)  # not in tasks made before it)
     (ch / "score.json").write_text(json.dumps({
-        "family": best["family"], "metric": metric, "valid_score": best["score"], "source": best["source"],
+        "family": best["family"], "metric": metric, "valid_score": best.get("in_sample", best["score"]),
+        "honest_score": best["score"] if pool is best else None, "source": best["source"],
         "from": best["where"], "best_simple_baseline": {base_name: bases[base_name]} if base_name else None,
         "beats_best_simple_baseline": beats}, indent=2) + "\n")
     md = [f"# Result: {json.loads((t / 'data/task.json').read_text()).get('task_name', t.name)}", ""]
@@ -737,7 +771,8 @@ def report(t: Path) -> str:
                "Simple baselines: " + ", ".join(f"{k} {v}" for k, v in bases.items()), ""]
     zm = yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
     lic = {e["model"]["class"]: e["license"] for fam in zm.values() for e in fam.values() if e.get("license")}
-    used = sorted(classes(yaml.safe_load((ch / "recipe.yaml").read_text())) & set(lic))
+    used = sorted(set().union(*(classes(yaml.safe_load(p.read_text()))
+                                for p in [ch / "recipe.yaml", *ch.glob("members/*.yaml")])) & set(lic))
     if used:
         md += ["Pretrained weights in the champion: " + ", ".join(f"{c} ({lic[c]})" for c in used)
                + ("; NOT a permissive licence: check before commercial use" if any(lic[c] not in PERMISSIVE
@@ -747,6 +782,12 @@ def report(t: Path) -> str:
         md.append(f"| {r['family']} | {r['zero_model'] or ''} | {r['zero_best'] or ''} | "
                   f"{r['branch_score'] if r['branch_score'] is not None else ''} | {r['source'] or ''} | "
                   f"{branch_note(r)} |")
+    if (t / "pool/pool.json").exists():
+        p = json.loads((t / "pool/pool.json").read_text())
+        md += ["", f"Pool (every attempt blended, pool/POOL.md): {metric} "
+               + (f"{p['honest_score']} leaving one window out, " if p.get("honest_score") is not None
+                  else "no honest score (one validation window), ")
+               + f"{p['in_sample_score']} in-sample (optimistic); best single attempt {p['best_single']['score']}."]
     (t / "RESULT.md").write_text("\n".join(md) + "\n")
     commit(t, f"Report: champion {best['family']} {best['score']} ({best['source']})", "RESULT.md", "champion")
     out = (t / "RESULT.md").read_text()

@@ -1,0 +1,95 @@
+"""pool.py: the greedy blend over every scored forecast, its leave-one-window-out score, and validate.py's pool.csv
+rescored to the same score (dev test, not copied to tasks)."""
+import json
+import shutil
+import subprocess
+
+import numpy as np
+import pandas as pd
+import pool
+import yaml
+from test_validate_windows import first_days
+
+T = pd.date_range("2024-01-01", periods=20, freq="D")
+
+
+def task(d, forecasts):
+    """A task folder with a 2-window pool: forecasts {name: {window: offset from the actual}}; the first name is a
+    zero-run model, the others branch attempts of one AutoHelix run (recipes in git)."""
+    (d / "data").mkdir(parents=True)
+    pd.DataFrame({"id": "a", "t": T, "y": np.arange(20.0)}).to_csv(d / "data/history.csv", index=False)
+    (d / "data/task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
+                                                  "freq": "D", "horizon": 3, "seasonality": 1, "metric": "MAE"}))
+    rows = []
+    for w, cut in (("w2", 13), ("w1", 16)):
+        rows.append(pd.DataFrame({"window": w, "cut": T[cut], "id": "a", "timestamp": T[cut + 1:cut + 4],
+                                  "step": [1, 2, 3], "target": "y", "actual": np.arange(cut + 1.0, cut + 4)}))
+    base = pd.concat(rows, ignore_index=True)
+
+    def pool_csv(off):
+        return base.assign(forecast=base.actual + base.window.map(off))
+
+    names = list(forecasts)
+    z = d / "zero/trees"
+    (z / "runs").mkdir(parents=True)
+    (z / "recipes").mkdir()
+    (z / "results.json").write_text("{}")
+    (z / "recipes" / f"{names[0]}.yaml").write_text(f"model: {{class: {names[0]}}}\n")
+    pool_csv(forecasts[names[0]]).to_csv(z / "runs" / f"{names[0]}.pool.csv", index=False)
+    run = d / ".autohelix/runs/20261211-0000-trees-abcd"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text(json.dumps({"name": "trees", "created_at": 1}))
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    (d / "recipes").mkdir()
+    hist = []
+    for it, n in enumerate(names[1:], 1):
+        (d / "recipes/trees.yaml").write_text(f"model: {{class: {n}}}\n")
+        subprocess.run(["git", "-C", str(d), "add", "recipes"], check=True)
+        subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", n],
+                       check=True)
+        sha = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        hist.append({"iteration": it, "accepted": False, "tree": sha})
+        o = run / f"iterations/{it:03d}/observe/pipeline/output"
+        o.mkdir(parents=True)
+        pool_csv(forecasts[n]).to_csv(o / "pool.csv", index=False)
+    (run / "history.jsonl").write_text("\n".join(map(json.dumps, hist)) + "\n")
+    pool.main(d)
+    return json.loads((d / "pool/pool.json").read_text())
+
+
+def test_opposite_errors_blend_beats_both(tmp_path):
+    # Hi forecasts 1 high, Lo 1 low on both windows: half and half is exact; Dup repeats Hi and is dropped
+    r = task(tmp_path, {"Hi": {"w2": 1, "w1": 1}, "Lo": {"w2": -1, "w1": -1}, "Dup": {"w2": 1, "w1": 1}})
+    assert r["members_distinct"] == 2
+    assert {m["name"]: m["weight"] for m in r["members"]} == {"zero-trees-Hi": 0.5, "trees-abcd-i1": 0.5}
+    assert r["in_sample_score"] == 0 and r["honest_score"] == 0 and r["best_single"]["score"] == 1
+    blend = yaml.safe_load((tmp_path / "recipes/pool.yaml").read_text())["blend"]
+    assert [yaml.safe_load((tmp_path / "recipes" / m["recipe"]).read_text())["model"]["class"] for m in blend] == \
+        ["Hi", "Lo"]  # the rejected attempt's recipe, from its git tree
+
+
+def test_honest_score_is_scored_on_the_window_left_out(tmp_path):
+    # w2: A +1, B -1 (the blend is exact); w1: A exact, B +3. On both windows A alone wins (0.5): in-sample 0.5.
+    # Left out w2: picked on w1 -> A only -> w2 error 1. Left out w1: picked on w2 -> half/half -> w1 error 1.5.
+    r = task(tmp_path, {"A": {"w2": 1, "w1": 0}, "B": {"w2": -1, "w1": 3}})
+    assert r["in_sample_score"] == 0.5
+    assert r["honest_score"] == 1.25
+
+
+def test_validate_pool_csv_rescores_to_its_score_and_a_blend_validates(tmp_path):
+    # validate.py on a blend recipe; pool.py, rebuilding each series' history from data/history.csv, gets its score
+    for n, m in (("m1", "{class: NaiveSeasonal, params: {K: 7}}"), ("m2", "{class: NaiveMean}")):
+        (tmp_path / f"{n}.yaml").write_text(f"model: {m}\n")
+    first_days(tmp_path, n_ids=2, cuts=2, over={"metric": "MASE", "seasonality": 1},
+               recipe="blend: [{recipe: m1.yaml, weight: 3}, {recipe: m2.yaml, weight: 1}]\n")
+    want = json.loads((tmp_path / "output/valid_results.json").read_text())["valid_score"]
+    z = tmp_path / "zero/x"
+    (z / "runs").mkdir(parents=True)
+    (z / "recipes").mkdir()
+    shutil.copy(tmp_path / "output/pool.csv", z / "runs/b.pool.csv")
+    (z / "recipes/b.yaml").write_text("")
+    (z / "results.json").write_text("{}")
+    p = pool.Pool(tmp_path, pool.candidates(tmp_path))
+    assert len(p.windows) == 2
+    assert abs(np.mean(p.scores(np.ones(1))) - want) < 1e-5

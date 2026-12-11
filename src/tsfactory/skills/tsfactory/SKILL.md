@@ -185,7 +185,8 @@ stop following it, say so, so the user doesn't assume it finished.
 When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
-zero run's model or a branch iteration) and which branches ran idle: an idle
+zero run's model, a branch iteration, or the pool: a blend of every attempt,
+pool/POOL.md, scored leaving one window out) and which branches ran idle: an idle
 branch spent its budget without improving on the zero run, which tells the user
 whether more iterations are likely to help. If RESULT.md says NOT ACCEPTED, no
 model beat the best simple baseline: lead with that and with the baseline it

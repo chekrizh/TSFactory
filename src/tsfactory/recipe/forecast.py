@@ -11,7 +11,10 @@ import itertools
 import json
 import os
 import random
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import warnings
 from pathlib import Path
@@ -642,15 +645,11 @@ def unknown_keys(cfg):
     return bad
 
 
-def main():
-    wdir = Path(sys.argv[1])
-    # RECIPE is a path from the current folder (the task folder: recipes/<family>.yaml, champion/recipe.yaml)
-    cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text()) or {}
+def run_recipe(cfg, meta, wdir):
+    """One recipe (not a blend) on one window: (forecast frame, methods rows, members rows)."""
     if bad := unknown_keys(cfg):
         sys.exit(f"recipe: unknown key(s) {', '.join(bad)}; every key is in kit/MENU.md")
-    meta = json.loads((wdir / "task.json").read_text())
     idc, tsc, h = meta["id_column"], meta["timestamp_column"], meta["horizon"]
-    t0 = time.time()
     cfg = tune(cfg, meta, wdir)
     seed_all(int(cfg.get("seed", 0)))
     data = load(wdir, meta, cfg)
@@ -661,15 +660,66 @@ def main():
         df.insert(0, tsc, data[i]["fut_ts"][:h])
         df.insert(0, idc, i)
         rows.append(df)
-    fc = pd.concat(rows, ignore_index=True)
+    return pd.concat(rows, ignore_index=True), methods, mrows
+
+
+def blend(cfg, meta, wdir, base):
+    """`blend:` the weighted mean of its members' forecasts. A member is {recipe: path, weight} (run here, in this
+    process, as a recipe of its own: its tune, its ensemble) or {script: path, weight} (`python path WINDOW_DIR` on a
+    copy of the window, writing forecast.csv there); paths are relative to the blend file's folder. Quantile columns
+    are averaged with the same weights when every member has the same ones; otherwise only the point forecast."""
+    idc, tsc = meta["id_column"], meta["timestamp_column"]
+    fcs, ws, methods = [], [], []
+    for m in cfg["blend"]:
+        if "script" in m:
+            with tempfile.TemporaryDirectory() as tmp:
+                tw = Path(tmp) / wdir.name
+                shutil.copytree(wdir, tw)
+                (tw / "forecast.csv").unlink(missing_ok=True)
+                if subprocess.run([sys.executable, str(base / m["script"]), str(tw)], check=False).returncode:
+                    sys.exit(f"blend: member script {m['script']} failed")
+                fc = pd.read_csv(tw / "forecast.csv", parse_dates=[tsc])
+        else:
+            sub = yaml.safe_load((base / m["recipe"]).read_text()) or {}
+            if "blend" in sub:
+                sys.exit(f"blend: member {m['recipe']} is a blend itself; list its members instead")
+            fc, mth, _ = run_recipe(sub, meta, wdir)
+            methods += [{**r, "member": f"{m['recipe']}:{r['member']}"} for r in mth]
+        fcs.append(fc.astype({idc: str}).set_index([idc, tsc]))
+        ws.append(float(m["weight"]))
+    same = all(set(fc.columns) == set(fcs[0].columns) for fc in fcs)
+    keep = list(fcs[0].columns) if same else meta["target_columns"]
+    if not same:
+        print("blend: the members' quantile columns differ; only the point forecast is blended", file=sys.stderr)
+    w = np.asarray(ws) / sum(ws)
+    out = sum(wk * fc.reindex(fcs[0].index)[keep] for wk, fc in zip(w, fcs))
+    if out.isna().any().any():
+        sys.exit("blend: the members forecast different series or timestamps")
+    return out.reset_index(), methods
+
+
+def main():
+    wdir = Path(sys.argv[1])
+    # RECIPE is a path from the current folder (the task folder: recipes/<family>.yaml, champion/recipe.yaml)
+    rp = Path(os.environ.get("RECIPE") or HERE / "train_config.yaml")
+    cfg = yaml.safe_load(rp.read_text()) or {}
+    meta = json.loads((wdir / "task.json").read_text())
+    idc, tsc = meta["id_column"], meta["timestamp_column"]
+    t0 = time.time()
+    mrows = []
+    if "blend" in cfg:
+        fc, methods = blend(cfg, meta, wdir, rp.parent)
+        what = f"a blend of {len(cfg['blend'])} member(s)"
+    else:
+        fc, methods, mrows = run_recipe(cfg, meta, wdir)
+        what = f"{len((cfg.get('ensemble') or {}).get('models') or [cfg['model']])} model(s)"
     pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
     if mrows:  # members' own forecasts (id, step 0.., target, member, value)
         pd.DataFrame(mrows).to_csv(wdir / "members.csv", index=False)
     if not np.isfinite(fc[fc.columns.drop([idc, tsc])].to_numpy(float)).all():  # the guard makes this impossible
         sys.exit("forecast.csv would hold NaN or inf: a bug in the guard, please report it")
     fc.to_csv(wdir / "forecast.csv", index=False)
-    n_m = len((cfg.get("ensemble") or {}).get("models") or [cfg["model"]])
-    print(f"forecast: {len(data)} series, {n_m} model(s), {time.time() - t0:.1f}s")
+    print(f"forecast: {fc[idc].nunique()} series, {what}, {time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":

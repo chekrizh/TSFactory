@@ -66,3 +66,35 @@ def test_no_model_beats_the_best_baseline_fails(tmp_path):
         cli.report(t)
     assert "NOT ACCEPTED" in (t / "RESULT.md").read_text()
     assert champion(t)[0]["beats_best_simple_baseline"] is False
+
+
+def add_pool(t, honest, in_sample=0.9):
+    """pool/ and recipes/pool.yaml as kit/pool.py writes them (two members)."""
+    (t / "pool/members").mkdir(parents=True)
+    for n in ("m1", "m2"):
+        (t / "pool/members" / f"{n}.yaml").write_text(yaml.safe_dump({"model": {"class": f"Pool{n}"}}))
+    (t / "recipes/pool.yaml").write_text(yaml.safe_dump({"blend": [
+        {"recipe": "../pool/members/m1.yaml", "weight": 0.7}, {"recipe": "../pool/members/m2.yaml", "weight": 0.3}]}))
+    (t / "pool/pool.json").write_text(json.dumps({
+        "honest_score": honest, "in_sample_score": in_sample, "members": [{"name": "m1"}, {"name": "m2"}],
+        "best_single": {"name": "m1", "score": 1.2}}))
+
+
+def test_pool_blend_is_champion_on_its_honest_score_and_runs_standalone(tmp_path):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {"statistical": [1.2]}, {"seasonal_naive": 1.68})
+    add_pool(t, honest=1.1)
+    out = cli.report(t)
+    s, r = champion(t)
+    assert (s["source"], s["valid_score"], s["honest_score"]) == ("pool", 0.9, 1.1)  # reproduce reruns in-sample
+    assert [m["recipe"] for m in r["blend"]] == ["members/m1.yaml", "members/m2.yaml"]
+    assert yaml.safe_load((t / "champion/members/m2.yaml").read_text())["model"]["class"] == "Poolm2"
+    assert "leaving one window out" in out
+
+
+def test_pool_loses_when_its_honest_score_is_worse(tmp_path):
+    # in-sample 0.9 would win; the honest 1.25 does not
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {"statistical": [1.2]}, {"seasonal_naive": 1.68})
+    add_pool(t, honest=1.25)
+    cli.report(t)
+    s, _ = champion(t)
+    assert (s["source"], s["valid_score"]) == ("branch", 1.2)

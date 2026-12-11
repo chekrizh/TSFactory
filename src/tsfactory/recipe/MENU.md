@@ -174,6 +174,23 @@ model:   # any statsforecast model through Darts: name it as a string, its argum
   params: {model: MSTL, model_kwargs: {season_length: [24, 168]}}
 ```
 
+### blend: a weighted mean of whole recipes
+
+A recipe with a top-level `blend:` (and nothing else) forecasts with each member and writes the weighted mean of their
+forecasts (quantile columns too, with the same weights, when every member has the same ones; else the point only).
+A member is `{recipe: <path>, weight}` (a recipe of its own, run in the same forecast.py process with its own tune,
+ensemble and post steps; not a blend itself) or `{script: <path>, weight}` (`python <path> WINDOW_DIR` on a copy of
+the window, writing forecast.csv there in forecast.py's format). Paths are relative to the blend file's folder;
+weights need not sum to 1. `tsf train` writes one after the branches, recipes/pool.yaml (kit/pool.py, pool/POOL.md):
+a greedy ensemble over every attempt of every branch and every zero-run model. Inside one recipe, `ensemble`
+(above) is the tool; a branch's agent does not write `blend`.
+
+```yaml
+blend:
+  - {recipe: ../pool/members/trees-e6w1-i3.yaml, weight: 0.6}
+  - {recipe: ../pool/members/zero-statistical-AutoETS.yaml, weight: 0.4}
+```
+
 ## Model families
 
 The families, all reachable by `model.class` (full list and arguments: DARTS_REFERENCE.md):

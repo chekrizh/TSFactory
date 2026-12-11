@@ -7,7 +7,8 @@ Usage: python kit/zero_run.py FAMILY   (from the task folder)
   window includes downloading and loading its weights, so it says little about the rest). A model whose every forecast
   was the fallback (history too short for it) gets no score.
 Writes zero/FAMILY/: RESULTS.md (the table the branch's agent reads), results.json, recipes/<model>.yaml,
-runs/<model>.json (validate.py's valid_results.json), logs/<model>.txt; and recipes/FAMILY.yaml = the best model's
+runs/<model>.json (validate.py's valid_results.json), runs/<model>.pool.csv (its forecasts, for kit/pool.py),
+logs/<model>.txt; and recipes/FAMILY.yaml = the best model's
 recipe, the branch's starting point (the family's first model when none was scored: `tsf train` then runs the
 family's zero run again rather than start a branch from an unscored recipe)."""
 import argparse
@@ -95,6 +96,7 @@ def run(recipe, log):
         lines = [x.strip() for x in Path(log).read_text().splitlines() if x.strip()]
         why = [x for x in lines if re.match(r"[\w.]*(Error|Exception)\b", x)] or lines or ["?"]  # the error line
         return f"failed: {why[-1][:200]}", time.time() - t0
+    shutil.copy(ROOT / "output/pool.csv", (ROOT / recipe).parent.parent / "runs" / f"{Path(recipe).stem}.pool.csv")
     return "ok", time.time() - t0
 
 

@@ -361,3 +361,16 @@ def test_zero_run_calendar_variant(tmp_path):
                                        "minutes": 0.1, "status": "ok"}]})
     assert "Calendar features (Fourier weekly+yearly): LightGBM scores 0.9 (without: 1.0)" in (
         tmp_path / "RESULTS.md").read_text()
+
+
+def test_blend_is_the_weighted_mean_of_its_members(tmp_path):
+    # two recipes and a script member; paths relative to the blend file's folder (tmp_path)
+    a, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}})
+    b, _ = window(tmp_path, {"model": {"class": "NaiveMean", "params": {}}})
+    (tmp_path / "a.yaml").write_text(yaml.safe_dump({"model": {"class": "NaiveSeasonal", "params": {"K": 12}}}))
+    (tmp_path / "b.yaml").write_text(yaml.safe_dump({"model": {"class": "NaiveMean", "params": {}}}))
+    (tmp_path / "s.py").write_text("import sys, pandas as pd\nw = sys.argv[1]\n"
+                                   "pd.read_csv(w + '/future.csv').assign(y=100.0).to_csv(w + '/forecast.csv', index=False)\n")
+    fc, _ = window(tmp_path, {"blend": [{"recipe": "a.yaml", "weight": 1}, {"recipe": "b.yaml", "weight": 2},
+                                        {"script": "s.py", "weight": 1}]})
+    assert np.allclose(fc.y, (a.y + 2 * b.y + 100) / 4)

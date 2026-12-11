@@ -71,6 +71,7 @@ observe:
     timeout: {pipeline_timeout}
     capture:
       - output/valid_results.json
+      - output/pool.csv   # every attempt's validation forecasts: kit/pool.py blends them after the branches
     metrics:
       valid_score: lower
       forecast_changed: higher
