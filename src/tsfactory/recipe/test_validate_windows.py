@@ -122,3 +122,21 @@ def test_an_ensemble_worse_than_every_member_is_an_anomaly(tmp_path):
     assert r.returncode == 1 and r.stdout.rstrip().splitlines()[-1].startswith("ANOMALY: the ensemble")
     first_days(tmp_path, cuts=2)  # a sound single model: no anomaly
     assert json.loads((tmp_path / "output/valid_results.json").read_text())["anomalies"] == []
+
+
+def test_inner_windows_end_before_the_first_validation_window(tmp_path):
+    # the agent's own check: as many windows, one horizon apart, the last ending the day before validation starts
+    firsts = first_days(tmp_path, cuts=2)
+    before = (tmp_path / "output/valid_results.json").read_text()
+    env = {k: v for k, v in os.environ.items() if k != "AUTOHELIX_CALL"}  # the agent's shell
+    run = [sys.executable, str(HERE / "validate.py"), "--inner"]
+    r = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, check=False, env={**env, "RECIPE": str(tmp_path / "r.yaml")})
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    assert "##autohelix" not in r.stdout and "2 inner windows, MAE" in r.stdout
+    assert (tmp_path / "output/valid_results.json").read_text() == before
+    fut = [pd.read_csv(w / "future.csv").t for w in sorted((tmp_path / "output/inner").iterdir())]
+    assert sorted(f.min() for f in fut) == ["2024-09-11", "2024-10-09"]  # 28 days apart, as the validation windows
+    assert max(f.max() for f in fut) == "2024-11-05" < firsts[0] == "2024-11-06"  # validation starts the next day
+    (tmp_path / "data/history.csv").write_text(pd.read_csv(tmp_path / "data/history.csv").iloc[-120:].to_csv(index=False))
+    r = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, check=False, env=env)
+    assert r.returncode and "too short for inner windows" in r.stderr

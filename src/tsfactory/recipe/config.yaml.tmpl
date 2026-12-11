@@ -14,7 +14,10 @@ goal: |
   code and docs: read it, do not change it.
   Before deciding, read the attempts table (every attempt of this branch, all runs) and the pipeline output of the
   last iteration: baselines, noise check, error analysis.
-  You cannot score variants yourself: the full validation runs only in the checks after the iteration.
+  You may score variants yourself on the inner windows (as many as the validation windows, right before them):
+  `RECIPE=recipes/{family}.yaml python kit/validate.py --inner`. In your sandbox joblib runs in one process, so it is
+  slower than the checks; watch the time limit. The checks after the iteration score the validation windows, which
+  you never see.
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
   otherwise it is discarded.
   Do not install packages: the environment is prebuilt.

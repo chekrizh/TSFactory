@@ -10,10 +10,13 @@ windows, the spread over windows, error by horizon third, the passport's validat
 the 20 worst series, fallback forecasts per window).
 Windows: task.json validation.cutoffs when the request fixed them; else AutoGluon's default (metrics.auto_cuts): the
 last 5, 3 or 2 windows (fewer than 20, fewer than 100, more series), one horizon apart, the last ending at history_end.
-Usage: python kit/validate.py [--windows N]   (from the task folder)      (N: only the last N windows)
+Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
 The full check runs only under AutoHelix ($AUTOHELIX_CALL, set for gates and observe entries, not for the agent) or
 the zero run, so the agent cannot choose between its own variants on the validation windows; `--windows 1` (timing,
 smoke test) always runs.
+--inner (the agent's own scoring, always runs): the same number of windows, same horizon and spacing, shifted back so
+the last one ends right before the first validation window; they never overlap it. Writes output/inner/, prints the
+score and the summary, but no ##autohelix marker and no output/valid_results.json.
 """
 import argparse
 import json
@@ -52,10 +55,11 @@ def simple_forecasts(y, h, s):
 
 cutoffs = (meta.get("validation") or {}).get("cutoffs")  # the passport's windows (check_passport.py)
 ap.add_argument("--windows", type=int, help="use only the last N windows")
-one_window = ap.parse_args().windows == 1
-if not one_window and not os.environ.get("AUTOHELIX_CALL"):  # as AutoHelix's soft hold-out (docs/concepts.md)
+ap.add_argument("--inner", action="store_true", help="the windows right before the validation windows")
+one_window, inner = ap.parse_args().windows == 1, ap.parse_args().inner
+if not one_window and not inner and not os.environ.get("AUTOHELIX_CALL"):  # as AutoHelix's soft hold-out (docs/concepts.md)
     sys.exit("the full validation runs only in AutoHelix's checks after each iteration (or the zero run); "
-             "`--windows 1` is for timing and smoke tests")
+             "`--windows 1` is for timing and smoke tests; score your variants with `--inner`")
 
 hist = pd.read_csv("data/history.csv", parse_dates=[tsc])
 hist[idc] = hist[idc].astype(str)
@@ -63,7 +67,7 @@ static = Path("data/static.csv")
 step = to_offset(meta["freq"])
 end = pd.Timestamp(meta["history_end"])
 pub_meta = {k: v for k, v in meta.items() if k not in ("history_end", "validation")}  # what forecast.py gets on new data
-out = Path("output/valid")
+out = Path("output/inner" if inner else "output/valid")
 shutil.rmtree(out, ignore_errors=True)
 scores, naive_scores, by_step, per_series, t_total = [], [], [], {}, 0.0
 unscored, fb_errs, fb_forecasts, incomplete, n_forecasts = {}, [], {}, {}, 0
@@ -80,6 +84,13 @@ vint = Path("data/vintages.csv")  # optional: past issues of as_of columns (id, 
 vint = pd.read_csv(vint, parse_dates=[tsc, "issued"]).astype({idc: str}) if vint.exists() else None
 cuts = (sorted(pd.Timestamp(c) for c in cutoffs) if cutoffs  # the request fixed them; else AutoGluon's
         else auto_cuts(hist.groupby(idc)[targets].count().max(axis=1).to_numpy(), h, end, step))
+if inner:  # shifted back by the windows' span plus one horizon: the last inner future ends at the first validation cut
+    back = len(pd.date_range(cuts[0], cuts[-1], freq=step)) - 1 + h
+    cuts = [c - back * step for c in cuts]
+    need = max(2 * h + 1, 10)  # metrics.auto_windows: points a series needs before its first window
+    if not hist[hist[tsc] <= cuts[0]].groupby(idc)[targets].count().max(axis=1).max() >= need:  # NaN: no rows
+        sys.exit(f"the history is too short for inner windows: no series has {need} points before {cuts[0]}, the "
+                 "first inner cut (they end where the validation windows start)")
 cuts = cuts[-ap.parse_args().windows:] if ap.parse_args().windows else cuts
 n_win = len(cuts)
 for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the window's past
@@ -238,7 +249,7 @@ def noise_check():
             "noise_2se": round(2 * se, 6), "verdict": verdict}
 
 
-noise = noise_check()
+noise = None if inner else noise_check()
 
 
 def forecast_hash():
@@ -261,8 +272,8 @@ def forecast_changed(fp):
     return 0 if old.get("forecast_hash") == fp else 1
 
 
-fp = forecast_hash()
-Path("output/valid_results.json").write_text(json.dumps(
+fp = None if inner else forecast_hash()
+inner or Path("output/valid_results.json").write_text(json.dumps(
     {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(float(np.mean(naive_scores)), 6),
      "skill_vs_seasonal_naive": skill(float(np.mean(naive_scores))), "windows": n_win,
      "simple_baselines": bases, "best_simple_baseline": best_base,
@@ -284,7 +295,7 @@ Path("output/valid_results.json").write_text(json.dumps(
      "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_changed": forecast_changed(fp),
      "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
      "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
-print(f"{n_win} validation windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
+print(f"{n_win} {'inner' if inner else 'validation'} windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
       + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level)" if signed[1] else ""))
 print(f"simple baselines: " + ", ".join(f"{b} {v:.4f}" for b, v in bases.items())
       + f"; best {best_base}, skill against it " + (f"{skill(bases[best_base]):+.1%}" if skill(bases[best_base]) is not None else "n/a"))
@@ -303,6 +314,10 @@ if as_of:
         else "their value at its cut, held flat, not their actual future (no data/vintages.csv)"))
 if unscored:
     print(f"{len(unscored)} series scored with the fallback error ({metric} undefined for them): valid_results.json")
+if inner:  # the agent's own check: no marker, no valid_results.json
+    for a_ in anomaly:
+        print(f"ANOMALY: {a_}")
+    sys.exit(0)
 if not forecast_changed(fp):
     print("forecast unchanged: every window's forecast equals the last accepted run's, so this step changes nothing")
 print(f"##autohelix[valid_score={score:.6f}]")

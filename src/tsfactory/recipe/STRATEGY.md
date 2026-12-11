@@ -2,9 +2,11 @@
 
 The pipeline output after each iteration shows the simple baselines, a noise check against the last accepted
 iteration, and a short error analysis. Read it before each decision.
-You do not score variants yourself: the full validation runs only in AutoHelix's checks after the iteration
-(`validate.py` refuses otherwise), so these windows stay a check, not a tuning set. Make one change per iteration and
-judge it by the next pipeline output. `RECIPE=recipes/<family>.yaml python kit/validate.py --windows 1` is for timing and smoke tests only.
+The validation windows are scored only in AutoHelix's checks after the iteration (`validate.py` refuses otherwise), so
+they stay a check, not a tuning set. Within an iteration you may score variants on the inner windows, the same number
+right before the validation windows: `RECIPE=recipes/<family>.yaml python kit/validate.py --inner` (slower in your
+sandbox: joblib runs in one process there; watch the time limit). Keep one change per iteration and judge it by the
+next pipeline output. `RECIPE=recipes/<family>.yaml python kit/validate.py --windows 1` is for timing and smoke tests.
 
 The recipe has five stages (MENU.md): target, covariates, combine (ensemble), post, tune. Try them in this order;
 each stage gets at least one attempt before the next (the stage gate rejects a candidate that skips the next untried
