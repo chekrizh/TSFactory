@@ -153,7 +153,7 @@ def check_known_from_target(m, hist):
                 err.append(f"known column {c} is marked deterministic but its history is read off the target {t} "
                            f"({'equal to it' if same else '1 exactly where it is 0'}): its future is only a rule's "
                            f"guess, and validation would hand the model the real outcome; mark it as_of in "
-                           f"known_dynamic_kind (or build it from a calendar fixed in advance)")
+                           f"known_dynamic_kind and keep the column as it is (its history explains the target)")
     return err
 
 

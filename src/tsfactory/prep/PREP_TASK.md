@@ -30,11 +30,11 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   end. If the data really ends there (late publication, a store closed), set `target_tail_gaps: allowed` and say why
   in PREP.md; never fill such a tail forward or interpolate it. If prep lost the rows, fix prep.py.
 - For each known covariate say in `known_dynamic_kind` whether it is `deterministic` (its future value is fixed in
-  advance and never revised: calendar, holidays, closures fixed in advance by a calendar, a price set before the
-  forecast) or `as_of` (an estimate available at forecast time that later changes: weather forecast, futures price, a
-  revised plan). A known column computed from the target or from what actually happened (closed = zero sales on the
-  day) is not deterministic: its history is the actual outcome, its future only a rule's guess; mark it `as_of`, or
-  validation would hand the model the real outcome (check_passport rejects such a deterministic column). Validation gives
+  advance and never revised: calendar, holidays, a price set before the forecast) or `as_of` (an estimate available
+  at forecast time that later changes: weather forecast, futures price, a revised plan). A known column computed from
+  the target or from what actually happened (closed = zero sales on the day) is kept as it is, since its history
+  explains the target, and marked `as_of`: marked deterministic, validation would hand the model the real outcome
+  (check_passport rejects that). Validation gives
   deterministic columns their actual future; an `as_of` column gets its value at each window's cut, held flat, so a
   real forecast of it may do better than validation shows. If the data keeps past issues of the estimate (each with
   the date it was made), write them to data/vintages.csv (id, timestamp, issued, the as_of columns): a window then
@@ -46,8 +46,8 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   the country (and region, if the request or data name one) the series belong to, in history and in future.csv. If
   the country cannot be told from the request or the data, ask (see below) and continue without them.
 - Closures (a series regularly or temporarily closed, e.g. a shop on Sundays): a 0/1 known covariate (1 = closed),
-  in history and in future.csv; keep the target 0 on those days. Closures read off the target (zero sales) are
-  `as_of`, not `deterministic` (above).
+  in history and in future.csv; keep the target 0 on those days. Closures read off the target (zero sales) are kept
+  as they are and marked `as_of` (above).
 - Values only the person knows (planned promotions, prices): do not guess. Add the question to PREP.md under
   "Questions for the person" and continue without them.
 
