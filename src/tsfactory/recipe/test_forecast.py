@@ -377,12 +377,6 @@ def test_zero_run_calendar_by_default(tmp_path):
         tmp_path / "RESULTS.md").read_text()
     assert "Level off: LightGBM without the target step level_scale scores 1.05 (with it: 1.0)" in (
         tmp_path / "RESULTS.md").read_text()
-    write_table(tmp_path, {"family": "statistical", "windows": 2, "simple_baselines": None, "best": "AutoETS",
-                           "metric": "MAE", "models": [
-                               {"model": m, "class": "StatsForecastModel", "score": 1.0, "spread": 0.1, "minutes": t,
-                                "status": "ok"} for m, t in (("AutoETS", 1.0), ("AutoTheta", 2.0), ("AutoARIMA", 40.0))]})
-    md = (tmp_path / "RESULTS.md").read_text()
-    assert "Slow on this data (over 5x the family's median time): AutoARIMA 40.0 min (median 2.0 min)" in md
 
 
 def test_level_scale_round_trip_cut_and_zero_level():

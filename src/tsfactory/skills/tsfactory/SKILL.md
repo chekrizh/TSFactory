@@ -361,7 +361,12 @@ out, an accepted step on the validation windows, optimistic), or a free branch:
 its folder of code) and which branches ran
 idle: an idle
 branch spent its budget without improving on the zero run, which tells the user
-whether more iterations are likely to help. If RESULT.md says NOT ACCEPTED, no
+whether more iterations are likely to help. Then read the minutes column of each
+`zero/<family>/RESULTS.md` and judge whether a model's time is out of proportion
+to what it gave: far slower than the rest of its family and not among the
+leaders. If one is, name it with its minutes and score and suggest
+`--exclude MODEL` for the next runs; the person decides, never leave a model out
+yourself. Say nothing when no model stands out. If RESULT.md says NOT ACCEPTED, no
 model beat the best simple baseline: lead with that and with the baseline it
 names, since forecasting with that baseline is then the better choice.
 

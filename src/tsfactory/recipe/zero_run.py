@@ -139,12 +139,6 @@ def write_table(out, res):
                   if lvl["score"] is not None else f"nothing ({lvl['status']}).") + " The recipe starts with it.", ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
-    ran = sorted(r["minutes"] for r in rows if r["minutes"])
-    slow = [r for r in rows if ran and r["minutes"] and r["minutes"] > max(5 * ran[len(ran) // 2], 5)]
-    if slow:  # not marked slow, but slow on this data: say so; the person decides (tsf train --exclude)
-        md += ["Slow on this data (over 5x the family's median time): " + ", ".join(
-            f"{r['model']} {r['minutes']} min" for r in slow) + f" (median {ran[len(ran) // 2]} min). To leave one "
-            "out of the next runs: `tsf train --exclude MODEL`.", ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
     for r in rows:
         md.append(f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
