@@ -48,9 +48,11 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
 - Target values that measure not the quantity but the object not working (a shop closed or not yet open, a machine
   down, an item out of stock: usually zeros or gaps where the series is otherwise busy): mark them with a 0/1 known
   covariate (1 = not working), in history and in future.csv, and keep the target as it is on those days. Without it
-  the model learns those zeros as demand. Build it from what is known: a closure calendar if the request or data give
-  one, otherwise read it off the target (a day at zero where the series is normally well above zero, the zeros before
-  a series starts); a column read off the target is `as_of` (above), its future the state at the cut. Say in PREP.md
+  the model learns those zeros as demand. Build it from both sources, not one instead of the other: in history read it off the
+  target (a day at zero where the series is normally well above zero, the zeros before a series starts); in the
+  future add every closure known in advance (a calendar the request or data give, or days on which the history shows
+  every series closed every year, e.g. a national holiday) on top of the state at the cut. A column read off the
+  target is `as_of` (above). Say in PREP.md
   how you told these from real lows.
 - Values only the person knows (planned promotions, prices): do not guess. Add the question to PREP.md under
   "Questions for the person" and continue without them.
