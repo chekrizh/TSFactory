@@ -1,0 +1,27 @@
+# Changelog
+
+Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
+
+## 0.2.0 (2026-12-11)
+
+- Recipe stages: target, covariates, combine, post and tune as step lists, one card per option in `kit/tricks/`;
+  a stage gate makes a family branch try every stage once before anything else.
+- Gates: a step must change the forecasts (measured in MASE units) and improve the validation score by at least 0.5%.
+- Free branch (`free_par/`): any installed model and its own code, beside the family branches (`--no-free`).
+- Pool: every scored attempt is kept (`output/pool.csv`) and blended; D-wabi's weighted median of the pretrained
+  models; an ensemble branch improves the better of the two (`--no-ensemble`).
+- Attempts table: every branch agent sees all past attempts with their idea, score and decision.
+- Zero run: calendar covariates by default, the target step level_scale for trees, RESULTS.md reports the best model
+  with each default turned off; the agent judges slow models from the zero run's minutes and suggests `--exclude`.
+- Task settings kept in `settings.yaml` (`--allow-slow`, `--allow-noncommercial`, `--exclude`, `--cores`,
+  `--target-score`); `--zero-only`, `--parallel`; validation windows follow AutoGluon's default.
+- Data prep: reworked instructions (known columns need a future source, closures and holidays, `future.csv` for
+  computable known columns, as_of columns read off the target).
+- `install.sh` installs the latest release tag.
+- Docs: README, CONTRACTS.md and docs/pipeline-stages.md describe the current code; `docs/map.html`, an
+  interactive map of the repository.
+
+## 0.1.0 (2026-12-09)
+
+First public state: `tsf init`, `prep`, `train`, `status`, `report`, `reproduce`, `forecast`, `batch`; the zero run
+and one AutoHelix branch per model family; the agent skill.
