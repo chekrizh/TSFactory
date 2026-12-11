@@ -19,8 +19,10 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
 - Keep gaps as missing values (empty cells); the pipeline fills them. Drop exact duplicate rows only.
 - Ids are strings. Timestamps on a regular grid at the task frequency; resample only if the request asks for another
   frequency than the raw data has.
-- Covariates must be numbers. Encode text (a holiday name, a category) as numbers: a 0/1 flag or integer codes that
-  are the same in history and future.
+- Covariates must be numbers. Encode text (a holiday or event name, a category) as integer codes that are the same in
+  history and future, keeping what the text tells apart: which holiday or event it is, not only that there is one (a
+  single 0/1 flag loses that Christmas, Mother's Day and a bridge day move the target differently). Many rare names:
+  group them into kinds first and say how in PREP.md.
 - A covariate is *known* when its future values exist at forecast time (calendar, holidays, planned prices the request
   says will be given); otherwise it is *past* (observed only up to now). If the request says future values will be
   supplied with each forecast, set `known_future_source: at_forecast_time`: then at forecast time the raw files also
@@ -42,8 +44,11 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
 - A past covariate published late (a monthly statistic out mid next month, a report a week late): set
   `availability: {column: {lag: k}}`, k whole steps of delay; forecast.py then uses at each time the value from k steps
   earlier, so validation (where the history holds every value) sees what the real forecast will see.
-- Public holidays are a basic known covariate: add them yourself, a 0/1 flag (1 on a holiday date) from the `holidays` package for
-  the country (and region, if the request or data name one) the series belong to, in history and in future.csv. If
+- Public holidays are a basic known covariate: add them yourself from the `holidays` package for the country (and
+  region, if the request or data name one) the series belong to, in history and in future.csv, unless the data
+  already has them. Give each holiday its kind (a code per holiday name, as above), and the days until the next one
+  and since the last one (capped at a few weeks), because a holiday moves the target around it too: stocking up
+  before, a lull or a rebound after. Do the same for events in the data (a holiday column, promotions, events). If
   the country cannot be told from the request or the data, ask (see below) and continue without them.
 - Target values that measure not the quantity but the object not working (a shop closed or not yet open, a machine
   down, an item out of stock: usually zeros or gaps where the series is otherwise busy): mark them with a 0/1 known
