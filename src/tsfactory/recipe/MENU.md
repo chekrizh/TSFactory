@@ -182,9 +182,7 @@ A member is `{recipe: <path>, weight}` (a recipe of its own, run in the same for
 ensemble and post steps; not a blend itself) or `{script: <path>, weight}` (`python <path> WINDOW_DIR` on a copy of
 the window, writing forecast.csv there in forecast.py's format). Paths are relative to the blend file's folder;
 weights need not sum to 1. `tsf train` writes one after the branches, recipes/pool.yaml (kit/pool.py, pool/POOL.md):
-a greedy ensemble over every attempt of every branch and every zero-run model, or, when it scores better leaving one
-window out, the weighted median of the five best alone (`combine: median` beside `blend:`: the weighted median of
-the members' forecasts instead of the mean). Inside one recipe, `ensemble`
+a greedy ensemble over every attempt of every branch and every zero-run model. Inside one recipe, `ensemble`
 (above) is the tool; a branch's agent does not write `blend`.
 
 ```yaml

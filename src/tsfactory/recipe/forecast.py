@@ -664,11 +664,10 @@ def run_recipe(cfg, meta, wdir):
 
 
 def blend(cfg, meta, wdir, base):
-    """`blend:` the weighted mean of its members' forecasts (with `combine: median`, the weighted median). A member is
-    {recipe: path, weight} (run here, in this process, as a recipe of its own: its tune, its ensemble) or
-    {script: path, weight} (`python path WINDOW_DIR` on a copy of the window, writing forecast.csv there); paths are
-    relative to the blend file's folder. Quantile columns are combined with the same weights when every member has
-    the same ones; otherwise only the point forecast."""
+    """`blend:` the weighted mean of its members' forecasts. A member is {recipe: path, weight} (run here, in this
+    process, as a recipe of its own: its tune, its ensemble) or {script: path, weight} (`python path WINDOW_DIR` on a
+    copy of the window, writing forecast.csv there); paths are relative to the blend file's folder. Quantile columns
+    are averaged with the same weights when every member has the same ones; otherwise only the point forecast."""
     idc, tsc = meta["id_column"], meta["timestamp_column"]
     fcs, ws, methods = [], [], []
     for m in cfg["blend"]:
@@ -693,12 +692,7 @@ def blend(cfg, meta, wdir, base):
     if not same:
         print("blend: the members' quantile columns differ; only the point forecast is blended", file=sys.stderr)
     w = np.asarray(ws) / sum(ws)
-    if cfg.get("combine") == "median":  # the weighted median per row and column (kit/pool.py's median blend)
-        from pool import wmedian  # here: a kit without pool.py never has a median blend
-        P = np.stack([fc.reindex(fcs[0].index)[keep].to_numpy(float) for fc in fcs])
-        out = pd.DataFrame(np.where(np.isnan(P).any(0), np.nan, wmedian(P, w)), index=fcs[0].index, columns=keep)
-    else:
-        out = sum(wk * fc.reindex(fcs[0].index)[keep] for wk, fc in zip(w, fcs))
+    out = sum(wk * fc.reindex(fcs[0].index)[keep] for wk, fc in zip(w, fcs))
     if out.isna().any().any():
         sys.exit("blend: the members forecast different series or timestamps")
     return out.reset_index(), methods

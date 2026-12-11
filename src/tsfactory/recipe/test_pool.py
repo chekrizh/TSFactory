@@ -88,7 +88,8 @@ def test_honest_score_is_scored_on_the_window_left_out(tmp_path):
     # w2: A +1, B -1 (the blend is exact); w1: A exact, B +3. On both windows A alone wins (0.5): in-sample 0.5.
     # Left out w2: picked on w1 -> A only -> w2 error 1. Left out w1: picked on w2 -> half/half -> w1 error 1.5.
     r = task(tmp_path, {"A": {"w2": 1, "w1": 0}, "B": {"w2": -1, "w1": 3}})
-    assert r["honest_mean"] == 1.25
+    assert r["in_sample_score"] == 0.5
+    assert r["honest_score"] == 1.25
 
 
 def test_validate_pool_csv_rescores_to_its_score_and_a_blend_validates(tmp_path):
@@ -107,20 +108,3 @@ def test_validate_pool_csv_rescores_to_its_score_and_a_blend_validates(tmp_path)
     p = pool.Pool(tmp_path, pool.candidates(tmp_path))
     assert len(p.windows) == 2
     assert abs(np.mean(p.scores(np.ones(1))) - want) < 1e-5
-
-
-def test_median_blend_wins_when_a_member_has_one_wild_window(tmp_path):
-    # A +2, B -2 on both windows; C exact on w2, +30 on w1. Left out w1: the greedy mean, fit on w2, is C alone -> 30;
-    # the median, fit on one window (equal weights), is the middle of (+2, -2, +30) -> 2. Left out w2: both exact (0).
-    r = task(tmp_path, {"A": {"w2": 2, "w1": 2}, "B": {"w2": -2, "w1": -2}, "C": {"w2": 0, "w1": 30}})
-    assert (r["honest_mean"], r["honest_median"]) == (15, 1)
-    assert r["combine"] == "median" and r["honest_score"] == 1
-    rec = yaml.safe_load((tmp_path / "recipes/pool.yaml").read_text())
-    assert rec["combine"] == "median" and len(rec["blend"]) == 3
-
-
-def test_weighted_median():
-    P = np.array([[[1.0]], [[2.0]], [[10.0]]])
-    assert pool.wmedian(P, np.array([1, 1, 1]))[0, 0] == 2
-    assert pool.wmedian(P, np.array([1, 1, 0]))[0, 0] == 1.5  # lands on half: the mean of the two
-    assert pool.wmedian(P, np.array([1, 1, 5]))[0, 0] == 10

@@ -16,10 +16,6 @@ member at every forecast, so its cost stays within five recipes.
 Honest score: leave one window out (pick on the other windows, score the one left out, average over windows), the
 number to compare with the branches. The in-sample score (picked and scored on all windows) is optimistic. With one
 window there is no honest score and the blend is no champion candidate.
-Second rule, the median blend (D-wabi, the fev entry): the weighted MEDIAN of the MAX_MEMBERS members best alone on
-the fit windows, weights 1/(member's mean error there) shrunk toward equal: w = (1-a)*w_err + a*equal, a = min(1,
-1/windows) (one window: equal weights; more windows: the errors count more). It is fit and scored leaving one window
-out the same way; the rule with the better honest score is written (`combine: median` in pool.yaml for the median).
 Writes recipes/pool.yaml (blend: [{recipe: ../pool/members/<name>.yaml, weight}] or, for a free-par attempt,
 {script: ../pool/members/<name>/forecast.py, weight}; forecast.py runs it), pool/members/, pool/pool.json and
 pool/POOL.md."""
@@ -121,10 +117,9 @@ class Pool:
             y = y[y[tsc] <= pd.Timestamp(g.cut.iloc[0])][t].to_numpy(float)
             self.units.append((self.windows.index(w), g.index.to_numpy(), g.actual.to_numpy(float), y))
 
-    def scores(self, w: np.ndarray, only=None, median=False) -> np.ndarray:
-        """Per window, the metric of the weighted mean (or median) of the members (weights w); nan for windows not in
-        `only`."""
-        f = wmedian(self.P, w) if median else np.tensordot(w / w.sum(), self.P, axes=1)  # rows x (point, quantiles)
+    def scores(self, w: np.ndarray, only=None) -> np.ndarray:
+        """Per window, the metric of the weighted mean of the members (weights w); nan for windows not in `only`."""
+        f = np.tensordot(w / w.sum(), self.P, axes=1)  # rows x (point, quantiles)
         errs = [[] for _ in self.windows]
         for k, idx, a, y in self.units:
             if only is not None and k not in only:
@@ -144,29 +139,6 @@ class Pool:
             n[best] += 1
         return n
 
-    def median_weights(self, single: np.ndarray, only) -> np.ndarray:
-        """D-wabi weights fit on the windows `only` from the members' own per-window scores `single` (members x
-        windows): the MAX_MEMBERS best alone, inverse error shrunk toward equal weights; 0 for the others."""
-        err = np.nanmean(single[:, sorted(only)], axis=1)
-        top = np.argsort(err, kind="stable")[:MAX_MEMBERS]
-        inv = 1 / np.maximum(err[top], 1e-9)
-        a = min(1.0, 1 / len(only))
-        w = np.zeros(len(err))
-        w[top] = (1 - a) * inv / inv.sum() + a / len(top)
-        return w
-
-
-def wmedian(P: np.ndarray, w: np.ndarray) -> np.ndarray:
-    """Weighted median over members (axis 0) of P (members x rows x cols): sort each cell's values, take the value
-    where the cumulative weight crosses half (the mean of the two values when it lands exactly on half)."""
-    keep = w > 0
-    P, w = P[keep], w[keep] / w[keep].sum()
-    o = np.argsort(P, axis=0, kind="stable")
-    v, c = np.take_along_axis(P, o, 0), np.cumsum(w[o], axis=0)
-    lo = np.take_along_axis(v, (c < 0.5 - 1e-9).sum(0)[None], 0)[0]
-    hi = np.take_along_axis(v, np.minimum((c <= 0.5 + 1e-9).sum(0), len(w) - 1)[None], 0)[0]
-    return (lo + hi) / 2
-
 
 def main(root=Path(".")):
     cands = candidates(root)
@@ -182,24 +154,18 @@ def main(root=Path(".")):
         print(md[-1])
         return
     allw = set(range(len(pool.windows)))
-    per = np.array([pool.scores(e) for e in np.eye(len(pool.names))])  # members x windows, each alone
-    single = {n: float(np.mean(per[j])) for j, n in enumerate(pool.names)}
-    n, wm = pool.caruana(allw), pool.median_weights(per, allw)
-    in_mean, in_median = float(np.mean(pool.scores(n))), float(np.mean(pool.scores(wm, median=True)))
-    h_mean = h_median = None
-    if len(allw) > 1:  # leave one window out: fit on the others, score the one left out
-        h_mean = float(np.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)]))
-        h_median = float(np.mean([pool.scores(pool.median_weights(per, allw - {k}), {k}, median=True)[k]
-                                  for k in sorted(allw)]))
-    median = h_median is not None and h_median < h_mean
-    honest, in_sample = (h_median, in_median) if median else (h_mean, in_mean)
+    single = {n: float(np.mean(pool.scores(np.eye(len(pool.names))[j]))) for j, n in enumerate(pool.names)}
+    n = pool.caruana(allw)
+    in_sample = float(np.mean(pool.scores(n)))
+    honest = None
+    if len(allw) > 1:  # leave one window out: pick on the others, score the one left out
+        honest = float(np.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)]))
     rec = {n_: text for n_, text, _, _ in cands}
     accepted = {n_ for n_, _, _, a in cands if a and not n_.startswith("zero-")}
     members, blend = [], []
-    weights = wm if median else n / PICKS
-    for j in np.flatnonzero(weights):
+    for j in np.flatnonzero(n):
         name, src = pool.names[j], rec[pool.names[j]]
-        w = round(float(weights[j]), 4)
+        w = round(float(n[j]) / PICKS, 4)
         if isinstance(src, str):
             (out / "members" / f"{name}.yaml").write_text(src)
             blend.append({"recipe": f"../pool/members/{name}.yaml", "weight": w})
@@ -212,30 +178,23 @@ def main(root=Path(".")):
         members.append({"name": name, "weight": w, "score": round(single[name], 6)})
     (root / "recipes").mkdir(exist_ok=True)
     (root / "recipes/pool.yaml").write_text(
-        f"# The pool's blend (kit/pool.py, pool/POOL.md): the weighted {'median' if median else 'mean'} of its "
-        "members' forecasts.\n" + yaml.safe_dump({"blend": blend, **({"combine": "median"} if median else {})},
-                                                  sort_keys=False))
+        "# The pool's blend (kit/pool.py, pool/POOL.md): the weighted mean of its members' forecasts.\n"
+        + yaml.safe_dump({"blend": blend}, sort_keys=False))
     best = min(single, key=single.get)
     acc = {k: v for k, v in single.items() if k in accepted}
     best_acc = min(acc, key=acc.get) if acc else None
     res = {"metric": pool.metric, "windows": len(allw), "candidates": len(cands), "members_distinct": len(pool.names),
-           "picks": PICKS, "max_members": MAX_MEMBERS, "combine": "median" if median else "mean",
-           "honest_score": None if honest is None else round(honest, 6), "in_sample_score": round(in_sample, 6),
-           "honest_mean": None if h_mean is None else round(h_mean, 6),
-           "honest_median": None if h_median is None else round(h_median, 6), "members": members,
+           "picks": PICKS, "max_members": MAX_MEMBERS, "honest_score": None if honest is None else round(honest, 6),
+           "in_sample_score": round(in_sample, 6), "members": members,
            "best_single": {"name": best, "score": round(single[best], 6)},
            "best_branch_step": {"name": best_acc, "score": round(acc[best_acc], 6)} if best_acc else None}
     (out / "pool.json").write_text(json.dumps(res, indent=2) + "\n")
     md += [(f"{len(cands)} scored forecasts, {len(pool.names)} complete and distinct, on {len(allw)} validation "
             f"window(s); {pool.metric}, lower is better. Greedy ensemble: {PICKS} picks with replacement, at most "
             f"{MAX_MEMBERS} distinct members; weight = picks / {PICKS}."), "",
-           (f"Median blend (D-wabi): the weighted median of the {MAX_MEMBERS} members best alone, weights 1/error "
-            "shrunk toward equal by a = min(1, 1/windows)."), "",
-           (f"Honest scores (leave one window out: fit on the other windows, scored on the one left out): greedy mean "
-            f"{h_mean:.6f}, median {h_median:.6f}; written: the {'median' if median else 'greedy mean'}."
-            if honest is not None else "One validation window: no honest score; the blend is not a champion candidate "
-            "(the greedy mean is written)."),
-           f"In-sample score of the written blend (fit and scored on all windows; optimistic): {in_sample:.6f}.",
+           (f"Honest score (leave one window out: picked on the other windows, scored on the one left out): {honest:.6f}."
+            if honest is not None else "One validation window: no honest score; the blend is not a champion candidate."),
+           f"In-sample score (picked and scored on all windows; optimistic): {in_sample:.6f}.",
            f"Best single member: {best} {single[best]:.6f}."
            + (f" Best accepted branch step: {best_acc} {acc[best_acc]:.6f}." if best_acc else ""), "",
            f"| member | weight | {pool.metric} alone |", "|---|---|---|"]
