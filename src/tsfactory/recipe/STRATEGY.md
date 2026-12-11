@@ -1,6 +1,6 @@
 # STRATEGY: in which order to try things in your branch
 
-(For a family branch. A free branch, free-par or free-seq, has no stages and no stage gate: its goal says what it may
+(For a family branch. The free branch, free-par, has no stages and no stage gate: its goal says what it may
 change; the noise rule (6) holds for it too. It scores its variants with `FORECAST=<folder>/forecast.py python
 kit/validate.py --inner`.)
 

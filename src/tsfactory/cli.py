@@ -4,7 +4,7 @@
   tsf prep DIR        an agent writes prep.py (AutoHelix run `prep`), then prep.py builds data/ and the passport is checked
   tsf prep DIR --redo -m "answers"   the prep agent again, after the person answered PREP.md's questions
   tsf train DIR       zero run (every model of each family with defaults), then one AutoHelix run per family branch
-                      and the free branch free-par, the pool (every attempt blended), then the free branch free-seq
+                      and the free branch free-par, then the pool (every attempt blended)
   tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
   tsf status DIR      where the task is: prep, zero run, branches and their scores
   tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score)
@@ -60,8 +60,7 @@ champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as giv
 data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
 family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/), pool/
 (every attempt's forecasts blended after the branches: POOL.md, a champion candidate as recipes/pool.yaml),
-free_par/ and free_seq/ (the free branches' own forecasting code: any model, no recipe menu; free-par runs beside the
-family branches, free-seq starts from the pool's blend).
+free_par/ (the free branch's own forecasting code: any model, no recipe menu; it runs beside the family branches).
 settings.yaml: your choices for training (which models may run, CPU cores, a target score); `tsf train` flags set them.
 
 kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
@@ -71,7 +70,7 @@ STUB = entry.STUB  # in the prep.py stub
 PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as recipe/forecast.py
 MIN_ITERATIONS = 7  # kit/stage_gate.py: 5 stages, one try each, + 2
 DEFAULT_ITERATIONS = 10  # per family when no stop is given: earlier branches' last real gain came at iterations 7-12
-FREE = {"free-par": "free_par", "free-seq": "free_seq"}  # free branches (no family, no menu, no stage gate): their folders
+FREE = {"free-par": "free_par"}  # free branches (no family, no menu, no stage gate): their folders
 GIT = ["git", "-c", "user.name=tsf", "-c", "user.email=tsf@localhost"]
 
 
@@ -273,11 +272,11 @@ def prep_written(t: Path) -> bool:
     return STUB not in (t / "prep.py").read_text()
 
 
-def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None, n=None) -> int:
+def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None) -> int:
     """One AutoHelix run of autohelix/CONFIG; it lands its accepted code on the checked-out branch (--land auto).
     Watched: once an iteration's agent is refused its tools, the run is asked to stop after that iteration (the rest
-    would be refused too and cost money for nothing); it then counts as failed. n: iterations instead of -n."""
-    n = a.iterations if n is None else n
+    would be refused too and cost money for nothing); it then counts as failed."""
+    n = a.iterations
     if n is None and not (a.time or a.cost):  # no stop given: the default count; with --time or --cost only, no count
         n = 3 if config == "prep" else DEFAULT_ITERATIONS
     if n is not None and config in FAMILIES and int(n) < MIN_ITERATIONS:  # the stage gate: one try per stage + 2
@@ -497,9 +496,6 @@ def train(t: Path, env: Path, a) -> list:
             commit(t, "Pool: every attempt blended", "pool", "recipes")
         except Failed as e:  # the branches' results stand without it
             print(f"pool: {e}", flush=True)
-    if free and free_start(t, "free-seq", metric):
-        todo.append("free-seq")
-        failed += ["free-seq"] if autohelix_run(t, env, "free-seq", a, n=a.free_seq_iterations) else []
     runs = branch_runs(t)
     for f in todo:  # a run whose every iteration lost its agent (not signed in, no quota) did nothing: say so
         last = (runs.get(f) or [None])[-1]
@@ -514,38 +510,23 @@ def train(t: Path, env: Path, a) -> list:
 def free_start(t: Path, branch: str, metric: str) -> bool:
     """A free branch's folder and config, committed; False when it has nothing to start from. The folder is made once
     (a later `tsf train` goes on from its last accepted code, as the family branches): free_par/ from the best
-    zero-run model of any family, free_seq/ from the pool's blend (recipes/pool.yaml, its members copied in). Either
-    way forecast.py runs the kit with recipe.yaml beside it. The config is written each time, its agent settings and
-    time limits from a family's config (as `tsf init` wrote them from its flags)."""
+    zero-run model of any family; forecast.py runs the kit with recipe.yaml beside it. The config is written each
+    time, its agent settings and time limits from a family's config (as `tsf init` wrote them from its flags)."""
     folder = t / FREE[branch]
     if not folder.exists():
-        if branch == "free-par":
-            zs = [r for r in families(t) if r["zero_best"] is not None]
-            if not zs:
-                return False
-            z = min(zs, key=lambda r: r["zero_best"])
-            start = t / "zero" / z["family"] / "recipes" / f"{z['zero_model']}.yaml"
-            folder.mkdir()
-            shutil.copy(start, folder / "recipe.yaml")
-        else:
-            if not (t / "recipes/pool.yaml").exists():
-                print("free-seq: no pool to start from (pool/POOL.md); not run", flush=True)
-                return False
-            folder.mkdir()
-            shutil.copytree(t / "pool/members", folder / "members")
-            (folder / "recipe.yaml").write_text((t / "recipes/pool.yaml").read_text().replace("../pool/members/",
-                                                                                              "members/"))
+        zs = [r for r in families(t) if r["zero_best"] is not None]
+        if not zs:
+            return False
+        z = min(zs, key=lambda r: r["zero_best"])
+        folder.mkdir()
+        shutil.copy(t / "zero" / z["family"] / "recipes" / f"{z['zero_model']}.yaml", folder / "recipe.yaml")
         shutil.copy(RECIPE / "free_forecast.py", folder / "forecast.py")
     fc = yaml.safe_load(next((t / "autohelix" / f / "config.yaml") for f in FAMILIES
                              if (t / "autohelix" / f / "config.yaml").exists()).read_text())
     ag = fc["agent"]
     start = ("Your folder starts as the best model of the zero run over all families, run through the kit "
              f"({FREE[branch]}/recipe.yaml). The family branches run beside or before you; their attempts and yours "
-             "are blended after all of them (kit/pool.py)." if branch == "free-par" else
-             "Your folder starts as the pool: the blend of every attempt of this task so far (pool/POOL.md; "
-             f"{FREE[branch]}/recipe.yaml lists its members, copied into {FREE[branch]}/members/). Its weights were "
-             "picked on the validation windows, so its starting score is optimistic: beat it with real changes, not "
-             "by fitting the weights to the windows.")
+             "are blended after all of them (kit/pool.py).")
     (t / "autohelix" / branch).mkdir(exist_ok=True)
     (t / "autohelix" / branch / "config.yaml").write_text(render(
         RECIPE / "config.free.yaml.tmpl", start=start, branch=branch, folder=FREE[branch], metric=metric,
@@ -710,7 +691,7 @@ def families(t: Path) -> list:
 def free_rows(t: Path) -> list:
     """Per free branch that ran: its runs and, once it accepted a step, its result (score of its best accepted step,
     its folder as the forecasting code). Without an accepted step no score: free-par's start is a zero-run model
-    (already a family's result), free-seq's is the pool's blend scored on the windows its weights were picked on."""
+    (already a family's result)."""
     runs, rows = branch_runs(t), []
     for b, folder in FREE.items():
         rs = runs.get(b, [])
@@ -868,11 +849,6 @@ def report(t: Path) -> str:
             f"better), from the {best['where']}. "
             + ("Code: champion/ (its forecast.py, as `python champion/forecast.py WINDOW_DIR` from the task folder)"
                if best["source"] == "free" else "Recipe: champion/recipe.yaml") + "; `tsf reproduce` reruns it."), ""]
-    if best["family"] == "free-seq":
-        p = json.loads((t / "pool/pool.json").read_text()) if (t / "pool/pool.json").exists() else {}
-        md += [("Its validation score is optimistic, as the pool's in-sample score: free-seq started from the pool's "
-                "blend, whose weights were picked on these same validation windows (pool: in-sample "
-                f"{p.get('in_sample_score')}, leaving one window out {p.get('honest_score')})."), ""]
     if urls := free_urls(t):
         md += [("Web addresses in the free branches' code (outside data is allowed only if it was known before the "
                 "history ends; check each): " + ", ".join(urls)), ""]
@@ -996,9 +972,7 @@ def main():
             p.add_argument("--family", action="append", choices=FAMILIES,
                            help="only this family (repeatable); no free branches")
             p.add_argument("--no-free", action="store_true",
-                           help="no free branches (free-par beside the families, free-seq after the pool)")
-            p.add_argument("--free-seq-iterations", type=int, default=5,
-                           help="agent iterations of free-seq, the free branch after the pool [5]")
+                           help="no free branch (free-par, beside the families)")
             p.add_argument("--zero-only", action="store_true",
                            help="only the zero run, no branches (e.g. before copying the task to compare agent models)")
             p.add_argument("--allow-noncommercial", action="store_true",

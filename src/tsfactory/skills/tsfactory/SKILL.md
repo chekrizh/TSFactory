@@ -92,12 +92,10 @@ says otherwise, so nothing needs remembering:
   commercially; `--allow-noncommercial` turns them on, only when the user says
   their use is non-commercial;
 - `--exclude MODEL` leaves out any other model by name;
-- two free branches run too (no model family, no recipe menu; the agent may
-  write its own forecasting code in the task's `free_par/` or `free_seq/`):
-  free-par beside the family branches, with as many iterations as a family,
-  and free-seq after the pool (the blend of every attempt), 5 iterations
-  (`--free-seq-iterations N`); `--no-free` turns both off. They may use
-  outside data known before the history ends; RESULT.md lists any web
+- a free branch, free-par, runs too (no model family, no recipe menu; the
+  agent may write its own forecasting code in the task's `free_par/`): beside
+  the family branches, with as many iterations as a family; `--no-free` turns
+  it off. It may use outside data known before the history ends; RESULT.md lists any web
   address in their code for the user to check;
 - the iterations are run by this session's agent CLI with its default model
   (Claude Code: Sonnet for the branches, Opus for prep); Codex (`codex`) or
@@ -153,13 +151,12 @@ task is now ready to train.
 End with the training command, every flag written out, and what it limits:
 the flags from the starting answers, the models that stay off and how to turn
 them on. `--cost` and `--time` apply to each run (each family's branch and each
-free branch), so the total money is up to the number of runs times `--cost`;
+the free branch), so the total money is up to the number of runs times `--cost`;
 say that total. For example:
 
 > `tsf train forecast/sales -n 10 --cost 3`: the zero run, then three family
 > branches (neural is off: all its models are slow) and free-par of up to 10
-> iterations and $3 each, then the pool and free-seq (5 iterations, $3), so at
-> most about $15. Off: RandomForest (slow),
+> iterations and $3 each, then the pool, so at most about $12. Off: RandomForest (slow),
 > TimesFM-3 (non-commercial). Afterwards `tsf report forecast/sales` builds the
 > champion and RESULT.md.
 
@@ -197,7 +194,7 @@ compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
 zero run's model, a branch iteration, the pool: a blend of every attempt,
 pool/POOL.md, scored leaving one window out, or a free branch: its folder of
-code; free-seq's score is optimistic, RESULT.md says so) and which branches ran
+code) and which branches ran
 idle: an idle
 branch spent its budget without improving on the zero run, which tells the user
 whether more iterations are likely to help. If RESULT.md says NOT ACCEPTED, no
