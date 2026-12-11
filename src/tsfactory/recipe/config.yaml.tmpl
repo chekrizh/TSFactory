@@ -13,8 +13,12 @@ goal: |
   data/task.json describes the task. kit/STRATEGY.md says in which order to try the recipe's stages; a
   gate rejects a step that skips the next untried stage. kit/ is the tool's own
   code and docs: read it, do not change it.
-  Before deciding, read the attempts table (every attempt of this branch, all runs) and the pipeline output of the
-  last iteration: baselines, noise check, error analysis.
+  Before deciding, read the attempts table (every attempt of this branch, all runs), the knowledge file (the steps
+  every branch of this task kept, other families included: leads to test, not results) and the pipeline output of
+  the last iteration: baselines, noise check, error analysis.
+  From iteration 2 on, the first line of your notes is your verdict on the previous attempt, from its score,
+  decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
+  Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
   You may score variants yourself on the inner windows (as many as the validation windows, right before them):
   `RECIPE=recipes/{family}.yaml python kit/validate.py --inner`. In your sandbox joblib runs in one process, so it is
   slower than the checks; watch the time limit. The checks after the iteration score the validation windows, which
@@ -57,6 +61,11 @@ observe:
     command: python kit/attempts.py {family}
     capture:
       - output/attempts.md
+  # the kept steps of every branch of the task (all families), so a branch learns from the others
+  - name: knowledge
+    command: python kit/attempts.py --knowledge
+    capture:
+      - output/knowledge.md
   - name: pipeline
     command: bash kit/run_pipeline.sh recipes/{family}.yaml
     timeout: {pipeline_timeout}
