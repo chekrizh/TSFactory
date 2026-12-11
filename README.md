@@ -14,6 +14,20 @@ behind each step (one self-contained page: download it and open it in a browser;
 Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
 and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
 
+## How it works
+
+The big picture, then the full map ([docs/map.html](docs/map.html), interactive: download it and open it in a browser):
+
+![The big picture and the full map](docs/img/map-overview.gif)
+
+`tsf train`: zero run, family and free branches, pool and D-wabi, ensemble branch:
+
+![tsf train, step by step](docs/img/map-train.gif)
+
+What keeps a branch from getting worse: a step the gates reject:
+
+![A step the gates reject](docs/img/map-reject.gif)
+
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/): installs `tsf` and builds its environment (Python 3.12 and the exact package
