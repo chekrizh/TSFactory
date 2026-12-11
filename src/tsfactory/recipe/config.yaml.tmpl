@@ -12,13 +12,11 @@ goal: |
   data/task.json describes the task. kit/STRATEGY.md says in which order to try the recipe's stages; a
   gate rejects a step that skips the next untried stage. kit/ is the tool's own
   code and docs: read it, do not change it.
-  Before deciding, read the attempts table (observe `attempts`: every attempt of this branch in all its runs, with
-  its score and decision) and the pipeline output of the last iteration: baselines, noise check, error analysis.
-  Do not repeat an idea from the attempts table unless you say what is different this time.
+  Before deciding, read the attempts table (every attempt of this branch, all runs) and the pipeline output of the
+  last iteration: baselines, noise check, error analysis.
   You cannot score variants yourself: the full validation runs only in the checks after the iteration.
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
-  otherwise it is discarded. A step whose pipeline output ends in ANOMALY lines is discarded too: something is
-  broken (the lines say what), not merely worse.
+  otherwise it is discarded.
   Do not install packages: the environment is prebuilt.
   Your own commands run in a sandbox without worker processes (joblib runs in one process there): do not lower n_jobs
   in the recipe for that; the checks run outside the sandbox. Put multi-statement Python in a file and run one
