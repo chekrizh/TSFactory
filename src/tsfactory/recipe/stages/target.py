@@ -2,6 +2,7 @@
 mapped back by the inverses in reverse order. A step is `forward(ys, units, spec, ctx) -> (ys, state)` and
 `inverse(preds, state, spec, ctx) -> preds` on lists of Darts TimeSeries (one per series unit)."""
 import sys
+import warnings
 
 import numpy as np
 
@@ -47,6 +48,21 @@ def mase_scale_fwd(ys, units, spec, ctx):
 
 def mase_scale_inv(preds, scales, spec, ctx):
     return [p.with_values(p.all_values() * c[None, :, None]) for p, c in zip(preds, scales)]
+
+
+def level_scale_fwd(ys, units, spec, ctx):
+    """{window: N}: divide each series by the mean of its last N values (default: the horizon) before the cut, the end
+    of the history the forecast starts from (no later value), and multiply the forecast back: a global model learns
+    the shape, the level comes from the series. A series whose level is ~0, not positive or all missing over the
+    window is left as it is."""
+    n, scales = int((spec or {}).get("window") or ctx["horizon"]), []
+    for y in ys:
+        v = y.values()
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lv, typ = np.nanmean(v[-n:], axis=0), np.nanmean(np.abs(v), axis=0)
+        scales.append(np.where(np.isfinite(lv) & (lv > 0) & (lv > 1e-3 * typ), lv, 1.0))
+    return [y.with_values(y.all_values() / c[None, :, None]) for y, c in zip(ys, scales)], scales
 
 
 def darts_fwd(ys, units, spec, ctx):
@@ -108,6 +124,7 @@ def relative_to_inv(preds, refs, spec, ctx):
 
 
 STEPS = {"log1p": (log1p_fwd, log1p_inv), "diff": (diff_fwd, diff_inv), "mase_scale": (mase_scale_fwd, mase_scale_inv),
+         "level_scale": (level_scale_fwd, mase_scale_inv),
          "darts": (darts_fwd, darts_inv), "relative_to": (relative_to_fwd, relative_to_inv)}
 
 
