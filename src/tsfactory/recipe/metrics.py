@@ -87,6 +87,21 @@ def series_error(metric, actual, pred, hist, s, quantiles=None):
     return float(np.nanmean(v)) if np.isfinite(v).any() else float("nan")
 
 
+MOVE_MIN = 0.0005  # a forecast that moved less than this (in MASE units) is the same one re-run (noise ~1e-6, a step 1e-2+)
+
+
+def mase_move(new, old, hist, s):
+    """Mean |new - old| over the horizon in the series' MASE scale (seasonal differences of its history before the
+    cut; a zero or missing scale falls back to |old|'s mean): scale-free, so units (thousands of sales, cents) don't
+    matter. validate.py's step gate and pool.py's duplicate filter both measure with it."""
+    d = float(np.mean(np.abs(np.asarray(new, float) - np.asarray(old, float))))
+    hist = np.asarray(hist, float)
+    sc = float(np.nanmean(np.abs(hist[s:] - hist[:-s]))) if len(hist) > s else float("nan")
+    if not (np.isfinite(sc) and sc > 0):
+        sc = float(np.mean(np.abs(np.asarray(old, float)))) or 1.0
+    return d / sc
+
+
 def fallback_error(actual, pred, hist):
     """Mean absolute error relative to the mean level of the history (plain MAE when that level is 0)."""
     e = float(np.nanmean(np.abs(np.asarray(actual, float) - np.asarray(pred, float))))

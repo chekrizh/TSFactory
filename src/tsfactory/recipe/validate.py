@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent  # kit/; data/, output/ and the recipe ar
 
 import numpy as np
 import pandas as pd
-from metrics import auto_cuts, fallback_error, series_error
+from metrics import MOVE_MIN, auto_cuts, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
 meta = json.loads(Path("data/task.json").read_text())
@@ -277,7 +277,6 @@ def forecast_hash():
     return h_.hexdigest()
 
 
-MOVE_MIN = 0.0005  # forecast_changed: a forecast that moved less (in MASE units) is the same one re-run
 
 
 def forecast_move(new):

@@ -108,3 +108,10 @@ def test_validate_pool_csv_rescores_to_its_score_and_a_blend_validates(tmp_path)
     p = pool.Pool(tmp_path, pool.candidates(tmp_path))
     assert len(p.windows) == 2
     assert abs(np.mean(p.scores(np.ones(1))) - want) < 1e-5
+
+
+def test_a_rerun_with_noise_is_one_member(tmp_path):
+    # Near repeats Hi with re-run noise (1e-5 here, 4th decimal on favorita's thousands): a 6-digit hash kept both;
+    # the step gate's measure (move under MOVE_MIN in MASE units) makes them one
+    r = task(tmp_path, {"Hi": {"w2": 1, "w1": 1}, "Lo": {"w2": -1, "w1": -1}, "Near": {"w2": 1.00001, "w1": 1.00001}})
+    assert r["members_distinct"] == 2

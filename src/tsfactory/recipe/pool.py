@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-from metrics import series_error
+from metrics import MOVE_MIN, mase_move, series_error
 
 PICKS, MAX_MEMBERS = 10, 5
 KEYS = ["window", "id", "timestamp", "target"]
@@ -118,6 +118,12 @@ class Pool:
             y = hg[i]
             y = y[y[tsc] <= pd.Timestamp(g.cut.iloc[0])][t].to_numpy(float)
             self.units.append((self.windows.index(w), g.index.to_numpy(), g.actual.to_numpy(float), y))
+        keep = []  # near-duplicates (a re-run of the same attempt: moved under MOVE_MIN in MASE units, the step gate's
+        for j in range(len(self.names)):  # measure) are one member; digits alone depend on the data's units
+            if all(np.mean([mase_move(self.P[j][idx, 0], self.P[k][idx, 0], y, self.s) for _, idx, _, y in self.units])
+                   >= MOVE_MIN for k in keep):
+                keep.append(j)
+        self.names, self.P = [self.names[j] for j in keep], self.P[keep]
 
     def scores(self, w: np.ndarray, only=None, f=None) -> np.ndarray:
         """Per window, the metric of the weighted mean of the members (weights w; or of the forecast f, rows x
