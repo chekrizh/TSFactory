@@ -1,0 +1,75 @@
+goal: |
+  Lower the validation score of the {branch} branch's forecast
+  You work on the {branch} branch of this forecasting task, a free branch: no model family, no recipe menu to keep
+  to, no stage order. Your forecasting code is the folder {folder}/: `python {folder}/forecast.py WINDOW_DIR` reads
+  past.csv, future.csv, static.csv (when there is one) and task.json in WINDOW_DIR and writes WINDOW_DIR/forecast.csv
+  with the columns kit/forecast.py writes (the id and timestamp columns, one column per target; `<target>|<q>`
+  quantile columns when the metric is WQL), one row per series and step of future.csv. The score is the task metric,
+  {metric} (`metric` in data/task.json); lower is better.
+  {start}
+  You may change anything inside {folder}/: the recipe (every option of kit/MENU.md, any model of any family in
+  kit/zero_models.yaml; their cards in kit/tricks/, all Darts details in kit/DARTS_REFERENCE.md), call the kit or not,
+  write your own features, your own models from any library installed in the environment, your own code. Only
+  {folder}/ is kept: changes elsewhere are discarded. kit/ is the tool's own code and docs: read it, do not change it.
+  Do not install packages: the environment is shared and prebuilt; use what is installed (`python -m pip list`).
+  Outside data is allowed (the network is open) only if it was known before the history ends: in each window, nothing
+  published after the last timestamp of its past.csv. The report lists every http(s) address in the free branches'
+  code for a person to check.
+  data/task.json describes the task; zero/<family>/RESULTS.md shows every model of every family with library
+  defaults on the same validation windows.
+  Before deciding, read the attempts table (every attempt of this branch, all runs), the knowledge file (the steps
+  every branch of this task kept: leads to test, not results) and the pipeline output of the last iteration:
+  baselines, noise check, error analysis.
+  From iteration 2 on, the first line of your notes is your verdict on the previous attempt, from its score,
+  decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
+  Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
+  You may score variants yourself on the inner windows (as many as the validation windows, right before them):
+  `FORECAST={folder}/forecast.py python kit/validate.py --inner`. In your sandbox joblib runs in one process, so it
+  is slower than the checks; watch the time limit. The checks after the iteration score the validation windows,
+  which you never see.
+  A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
+  otherwise it is discarded.
+  Your own commands run in a sandbox without worker processes (joblib runs in one process there): do not lower n_jobs
+  for that; the checks run outside the sandbox. Put multi-statement Python in a file and run one command per shell
+  call (no `;` or `&&` chains): the sandbox asks approval for compound commands, and nobody answers.
+
+gates:
+  # No stage gate: a free branch has no recipe stages. A hang guard only, as the pipeline's.
+  - command: FORECAST={folder}/forecast.py GATE_TIMEOUT=43200 python -m pytest kit/test_train.py -q
+    timeout: {pipeline_timeout}
+  # as the family branches (config.yaml.tmpl): a step that changes no forecast is no step; listed before the score gate
+  - metric: forecast_changed
+    regress: 0%
+  - metric: valid_score
+    improve: 0.5%
+
+stop:
+  - python kit/settings.py stop
+
+observe:
+  - name: attempts
+    command: python kit/attempts.py {branch}
+    capture:
+      - output/attempts.md
+  - name: knowledge
+    command: python kit/attempts.py --knowledge
+    capture:
+      - output/knowledge.md
+  - name: pipeline
+    command: bash kit/run_pipeline.sh {folder}/forecast.py
+    timeout: {pipeline_timeout}
+    capture:
+      - output/valid_results.json
+      - output/pool.csv   # free-par's attempts join the pool (kit/pool.py)
+    metrics:
+      valid_score: lower
+      forecast_changed: higher
+
+scope:
+  editable: [{folder}/]
+
+agent:
+  cli: {agent}
+  model: {model}
+  timeout: {agent_timeout}
+{extra_args}

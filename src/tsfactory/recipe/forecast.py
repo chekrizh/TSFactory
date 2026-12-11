@@ -713,7 +713,8 @@ def main():
     else:
         fc, methods, mrows = run_recipe(cfg, meta, wdir)
         what = f"{len((cfg.get('ensemble') or {}).get('models') or [cfg['model']])} model(s)"
-    pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
+    if methods:  # none from a blend of script members only (their methods stay in their own copy of the window)
+        pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
     if mrows:  # members' own forecasts (id, step 0.., target, member, value)
         pd.DataFrame(mrows).to_csv(wdir / "members.csv", index=False)
     if not np.isfinite(fc[fc.columns.drop([idc, tsc])].to_numpy(float)).all():  # the guard makes this impossible

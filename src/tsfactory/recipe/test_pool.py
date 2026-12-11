@@ -13,9 +13,9 @@ from test_validate_windows import first_days
 T = pd.date_range("2024-01-01", periods=20, freq="D")
 
 
-def task(d, forecasts):
+def task(d, forecasts, run_name="trees"):
     """A task folder with a 2-window pool: forecasts {name: {window: offset from the actual}}; the first name is a
-    zero-run model, the others branch attempts of one AutoHelix run (recipes in git)."""
+    zero-run model, the others branch attempts of one AutoHelix run (recipes in git; for free-par its folder)."""
     (d / "data").mkdir(parents=True)
     pd.DataFrame({"id": "a", "t": T, "y": np.arange(20.0)}).to_csv(d / "data/history.csv", index=False)
     (d / "data/task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
@@ -38,13 +38,18 @@ def task(d, forecasts):
     pool_csv(forecasts[names[0]]).to_csv(z / "runs" / f"{names[0]}.pool.csv", index=False)
     run = d / ".autohelix/runs/20261211-0000-trees-abcd"
     run.mkdir(parents=True)
-    (run / "run.json").write_text(json.dumps({"name": "trees", "created_at": 1}))
+    (run / "run.json").write_text(json.dumps({"name": run_name, "created_at": 1}))
     subprocess.run(["git", "init", "-q", str(d)], check=True)
     (d / "recipes").mkdir()
+    (d / "free_par").mkdir()
     hist = []
     for it, n in enumerate(names[1:], 1):
-        (d / "recipes/trees.yaml").write_text(f"model: {{class: {n}}}\n")
-        subprocess.run(["git", "-C", str(d), "add", "recipes"], check=True)
+        if run_name == "free-par":
+            shutil.copy(pool.Path(pool.__file__).parent / "free_forecast.py", d / "free_par/forecast.py")
+            (d / "free_par/recipe.yaml").write_text(f"model: {{class: {n}}}\n")
+        else:
+            (d / "recipes/trees.yaml").write_text(f"model: {{class: {n}}}\n")
+        subprocess.run(["git", "-C", str(d), "add", "recipes", "free_par"], check=True)
         subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", n],
                        check=True)
         sha = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
@@ -67,6 +72,16 @@ def test_opposite_errors_blend_beats_both(tmp_path):
     blend = yaml.safe_load((tmp_path / "recipes/pool.yaml").read_text())["blend"]
     assert [yaml.safe_load((tmp_path / "recipes" / m["recipe"]).read_text())["model"]["class"] for m in blend] == \
         ["Hi", "Lo"]  # the rejected attempt's recipe, from its git tree
+
+
+def test_free_par_attempt_is_a_script_member_with_its_folder(tmp_path):
+    r = task(tmp_path, {"Hi": {"w2": 1, "w1": 1}, "Lo": {"w2": -1, "w1": -1}}, run_name="free-par")
+    assert {m["name"] for m in r["members"]} == {"zero-trees-Hi", "free-par-abcd-i1"}
+    blend = yaml.safe_load((tmp_path / "recipes/pool.yaml").read_text())["blend"]
+    assert blend[1]["script"] == "../pool/members/free-par-abcd-i1/forecast.py"
+    member = tmp_path / "pool/members/free-par-abcd-i1"
+    assert (member / "forecast.py").exists()  # the folder at that attempt's tree, runnable on its own
+    assert yaml.safe_load((member / "recipe.yaml").read_text())["model"]["class"] == "Lo"
 
 
 def test_honest_score_is_scored_on_the_window_left_out(tmp_path):

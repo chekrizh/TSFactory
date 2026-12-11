@@ -1,5 +1,9 @@
 # STRATEGY: in which order to try things in your branch
 
+(For a family branch. A free branch, free-par or free-seq, has no stages and no stage gate: its goal says what it may
+change; the noise rule (6) holds for it too. It scores its variants with `FORECAST=<folder>/forecast.py python
+kit/validate.py --inner`.)
+
 The pipeline output after each iteration shows the simple baselines, a noise check against the last accepted
 iteration, and a short error analysis. Read it before each decision.
 The validation windows are scored only in AutoHelix's checks after the iteration (`validate.py` refuses otherwise), so

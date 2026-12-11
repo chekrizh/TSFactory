@@ -3,6 +3,7 @@ encodings, holidays for the new future dates), the passport is checked, then for
 forecasts the horizon after the new history_end. `tsf forecast` runs it in the shared environment.
 
 Usage (from the task folder): python kit/forecast_new.py NEW_RAW_DIR OUT_DIR [RECIPE]   (RECIPE: champion/recipe.yaml)
+$FORECAST: a forecasting script to run instead of kit/forecast.py (a champion from a free branch: champion/forecast.py).
 OUT_DIR/forecast.csv is the forecast; past.csv, future.csv, task.json next to it are what it was made from."""
 import json
 import os
@@ -86,7 +87,7 @@ def main():
                  pd.read_csv("data/history.csv", usecols=[idc])[idc].astype(str).unique())
     os.environ["RECIPE"] = recipe
     os.environ.setdefault("HF_HUB_OFFLINE", "1")  # foundation-model weights from the cache training filled
-    run(sys.executable, HERE / "forecast.py", out)
+    run(sys.executable, os.environ.get("FORECAST") or HERE / "forecast.py", out)
     fc = pd.read_csv(out / "forecast.csv")
     for c in fc.columns:  # 6 significant digits: the rest is model noise, and 15 decimals read as false precision
         if c not in (idc, m["timestamp_column"]) and pd.api.types.is_float_dtype(fc[c]):

@@ -3,8 +3,9 @@
 Finds a forecasting recipe for your data with a coding agent. You give raw files and a sentence about what to
 forecast; an agent prepares the data and writes the task passport, every model family runs with defaults (the zero
 run), then one agent branch per family (foundation, trees, neural, statistical) improves its recipe on validation
-windows; a step is kept only if it does not make the validation score worse. The result is the champion (the best
-recipe, from the zero run or a branch) with a report that says whether it beats the simple baselines, and one
+windows; a step is kept only if it does not make the validation score worse. Two free branches, with any model and
+their own code, run too: one beside the family branches, one after every attempt so far was blended (the pool). The
+result is the champion (the best recipe or code, from the zero run, a branch, the pool or a free branch) with a report that says whether it beats the simple baselines, and one
 command that reproduces its score.
 Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
 and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
@@ -63,6 +64,14 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   agent branch cannot bring it back.
 - Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
   another.
+- Free branches (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
+  them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
+  the task's `free_par/` folder (any installed model, its own features and code, calling the kit or not; no package
+  installs, the environment is shared). Its attempts join the pool. free-seq runs after the pool, starting from its
+  blend in `free_seq/`, for `--free-seq-iterations N` iterations (default 5); its score starts from the pool's
+  in-sample one, so RESULT.md calls it optimistic when free-seq is the champion. Outside data is allowed only if it
+  was known before the history ends; RESULT.md lists every web address in the free folders for you to check.
+  `--no-free` turns both off; `--family` runs no free branch.
 
 `prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add
@@ -94,7 +103,7 @@ series.
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
 
 In a task folder the kit sits in `kit/`; the top level holds what you read and own (REQUEST.md, PREP.md,
-RESULT.md, raw/, prep.py, data/, recipes/, champion/); the task's own README.md lists it.
+RESULT.md, raw/, prep.py, data/, recipes/, free_par/, free_seq/, champion/); the task's own README.md lists it.
 - `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
 
 ## Licence

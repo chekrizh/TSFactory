@@ -13,6 +13,9 @@ series, step and target (kit/pool.py blends the forecasts of every attempt; it r
 Windows: task.json validation.cutoffs when the request fixed them; else AutoGluon's default (metrics.auto_cuts): the
 last 5, 3 or 2 windows (fewer than 20, fewer than 100, more series), one horizon apart, the last ending at history_end.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
+$FORECAST: the forecasting script to run instead of kit/forecast.py (a free branch's FOLDER/forecast.py, same contract:
+`python SCRIPT WINDOW_DIR` writes WINDOW_DIR/forecast.csv); a path from the task folder. Without it, kit/forecast.py
+with $RECIPE.
 The full check runs only under AutoHelix ($AUTOHELIX_CALL, set for gates and observe entries, not for the agent) or
 the zero run, so the agent cannot choose between its own variants on the validation windows; `--windows 1` (timing,
 smoke test) always runs.
@@ -123,7 +126,7 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         st[st[idc].astype(str).isin(ids)].to_csv(wd / "static.csv", index=False)
     (wd / "task.json").write_text(json.dumps(pub_meta, indent=2))
     t0 = time.time()
-    child = subprocess.Popen([sys.executable, str(HERE / "forecast.py"), str(wd)])
+    child = subprocess.Popen([sys.executable, os.environ.get("FORECAST") or str(HERE / "forecast.py"), str(wd)])
     signal.signal(signal.SIGTERM, lambda *_: (child.kill(), sys.exit(143)))  # no orphan forecast.py on a timeout
     r = child
     r.wait()

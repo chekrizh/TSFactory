@@ -5,7 +5,8 @@ the weights are the pick counts. A rejected attempt, worse alone, enters when it
 Usage (from the task folder, after the branches): python kit/pool.py
 Members: zero/<family>/runs/<model>.pool.csv (recipe zero/<family>/recipes/<model>.yaml) and every iteration's
 .autohelix/runs/<run>/iterations/NNN/observe/pipeline/output/pool.csv (recipe: `git show <tree>:recipes/<family>.yaml`,
-the candidate's tree, else its commit, else the run's base). validate.py writes pool.csv. A member whose rows or
+the candidate's tree, else its commit, else the run's base; the free-par branch's attempts: its folder free_par/ at
+that tree, a script member). validate.py writes pool.csv. A member whose rows or
 actuals differ from the most common set (other windows, other data) is dropped, so is a forecast equal to an earlier
 member's. Scored with the task metric (metrics.series_error) exactly as validate.py does: per window the mean over
 series and targets (series where the metric is undefined left out), then the mean over windows.
@@ -15,12 +16,15 @@ member at every forecast, so its cost stays within five recipes.
 Honest score: leave one window out (pick on the other windows, score the one left out, average over windows), the
 number to compare with the branches. The in-sample score (picked and scored on all windows) is optimistic. With one
 window there is no honest score and the blend is no champion candidate.
-Writes recipes/pool.yaml (blend: [{recipe: ../pool/members/<name>.yaml, weight}], forecast.py runs it),
-pool/members/<name>.yaml, pool/pool.json and pool/POOL.md."""
+Writes recipes/pool.yaml (blend: [{recipe: ../pool/members/<name>.yaml, weight}] or, for a free-par attempt,
+{script: ../pool/members/<name>/forecast.py, weight}; forecast.py runs it), pool/members/, pool/pool.json and
+pool/POOL.md."""
 import hashlib
+import io
 import json
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import numpy as np
@@ -30,10 +34,16 @@ from metrics import series_error
 
 PICKS, MAX_MEMBERS = 10, 5
 KEYS = ["window", "id", "timestamp", "target"]
+SCRIPT_RUNS = {"free-par": "free_par"}  # free branches whose attempts are a folder with its own forecast.py
+
+
+def git(root: Path, *args, **kw):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False, **kw)
 
 
 def candidates(root: Path) -> list:
-    """(name, recipe text, pool.csv, accepted) of every scored forecast: zero runs first, then branch attempts."""
+    """(name, source, pool.csv, accepted) of every scored forecast: zero runs first, then branch attempts. The source is
+    a recipe's text, or (folder, git ref) for a free-par attempt (its folder at that tree)."""
     out = []
     for res in sorted(root.glob("zero/*/results.json")):
         fam = res.parent.name
@@ -55,10 +65,14 @@ def candidates(root: Path) -> list:
             ref = r.get("tree") or r.get("commit") or r.get("base") or run.get("base_commit")
             if not p.exists() or not ref:
                 continue
-            g = subprocess.run(["git", "-C", str(root), "show", f"{ref}:recipes/{run['name']}.yaml"],
-                               capture_output=True, text=True, check=False)
+            name = f"{run['name']}-{d.name[-4:]}-i{it}"
+            if folder := SCRIPT_RUNS.get(run["name"]):
+                if git(root, "cat-file", "-e", f"{ref}:{folder}/forecast.py").returncode == 0:
+                    out.append((name, (folder, ref), p, bool(r.get("accepted"))))
+                continue
+            g = git(root, "show", f"{ref}:recipes/{run['name']}.yaml", text=True)
             if g.returncode == 0:
-                out.append((f"{run['name']}-{d.name[-4:]}-i{it}", g.stdout, p, bool(r.get("accepted"))))
+                out.append((name, g.stdout, p, bool(r.get("accepted"))))
     return out
 
 
@@ -148,16 +162,24 @@ def main(root=Path(".")):
         honest = float(np.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)]))
     rec = {n_: text for n_, text, _, _ in cands}
     accepted = {n_ for n_, _, _, a in cands if a and not n_.startswith("zero-")}
-    members = []
+    members, blend = [], []
     for j in np.flatnonzero(n):
-        name = pool.names[j]
-        (out / "members" / f"{name}.yaml").write_text(rec[name])
-        members.append({"name": name, "weight": round(float(n[j]) / PICKS, 4), "score": round(single[name], 6)})
+        name, src = pool.names[j], rec[pool.names[j]]
+        w = round(float(n[j]) / PICKS, 4)
+        if isinstance(src, str):
+            (out / "members" / f"{name}.yaml").write_text(src)
+            blend.append({"recipe": f"../pool/members/{name}.yaml", "weight": w})
+        else:  # a free-par attempt: its folder at that tree, runnable on its own (its forecast.py finds kit/)
+            folder, ref = src
+            (out / "members" / name).mkdir()
+            with tarfile.open(fileobj=io.BytesIO(git(root, "archive", f"{ref}:{folder}").stdout)) as tar:
+                tar.extractall(out / "members" / name, filter="data")
+            blend.append({"script": f"../pool/members/{name}/forecast.py", "weight": w})
+        members.append({"name": name, "weight": w, "score": round(single[name], 6)})
     (root / "recipes").mkdir(exist_ok=True)
     (root / "recipes/pool.yaml").write_text(
         "# The pool's blend (kit/pool.py, pool/POOL.md): the weighted mean of its members' forecasts.\n"
-        + yaml.safe_dump({"blend": [{"recipe": f"../pool/members/{m['name']}.yaml", "weight": m["weight"]}
-                                    for m in members]}, sort_keys=False))
+        + yaml.safe_dump({"blend": blend}, sort_keys=False))
     best = min(single, key=single.get)
     acc = {k: v for k, v in single.items() if k in accepted}
     best_acc = min(acc, key=acc.get) if acc else None

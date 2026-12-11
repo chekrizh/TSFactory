@@ -92,6 +92,13 @@ says otherwise, so nothing needs remembering:
   commercially; `--allow-noncommercial` turns them on, only when the user says
   their use is non-commercial;
 - `--exclude MODEL` leaves out any other model by name;
+- two free branches run too (no model family, no recipe menu; the agent may
+  write its own forecasting code in the task's `free_par/` or `free_seq/`):
+  free-par beside the family branches, with as many iterations as a family,
+  and free-seq after the pool (the blend of every attempt), 5 iterations
+  (`--free-seq-iterations N`); `--no-free` turns both off. They may use
+  outside data known before the history ends; RESULT.md lists any web
+  address in their code for the user to check;
 - the iterations are run by this session's agent CLI with its default model
   (Claude Code: Sonnet for the branches, Opus for prep); Codex (`codex`) or
   OpenCode (`opencode`, also with a local model) can run them instead
@@ -145,16 +152,19 @@ task is now ready to train.
 
 End with the training command, every flag written out, and what it limits:
 the flags from the starting answers, the models that stay off and how to turn
-them on. `--cost` and `--time` apply to each family's run, so the total money
-is up to the number of families times `--cost`; say that total. For example:
+them on. `--cost` and `--time` apply to each run (each family's branch and each
+free branch), so the total money is up to the number of runs times `--cost`;
+say that total. For example:
 
 > `tsf train forecast/sales -n 10 --cost 3`: the zero run, then three family
-> branches (neural is off: all its models are slow) of up to 10 iterations and
-> $3 each, so at most about $9. Off: RandomForest (slow),
+> branches (neural is off: all its models are slow) and free-par of up to 10
+> iterations and $3 each, then the pool and free-seq (5 iterations, $3), so at
+> most about $15. Off: RandomForest (slow),
 > TimesFM-3 (non-commercial). Afterwards `tsf report forecast/sales` builds the
 > champion and RESULT.md.
 
-Fewer than 7 iterations is raised to 7 (one try per recipe stage, plus two).
+Fewer than 7 iterations is raised to 7 for a family branch (one try per recipe
+stage, plus two).
 Propose more iterations when the user wants the most out of a task and the last
 run was still improving near its end; `tsf train` again continues from where
 the branches stopped. The choices are kept in the task's `settings.yaml`, so a
@@ -185,8 +195,10 @@ stop following it, say so, so the user doesn't assume it finished.
 When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
-zero run's model, a branch iteration, or the pool: a blend of every attempt,
-pool/POOL.md, scored leaving one window out) and which branches ran idle: an idle
+zero run's model, a branch iteration, the pool: a blend of every attempt,
+pool/POOL.md, scored leaving one window out, or a free branch: its folder of
+code; free-seq's score is optimistic, RESULT.md says so) and which branches ran
+idle: an idle
 branch spent its budget without improving on the zero run, which tells the user
 whether more iterations are likely to help. If RESULT.md says NOT ACCEPTED, no
 model beat the best simple baseline: lead with that and with the baseline it
@@ -227,7 +239,8 @@ Everything is in files, so answer from them and change nothing:
   baseline and whether the champion beats it, the licence of any pretrained
   weights the champion uses, and per family the zero run's best model, the
   branch score and what the branch did (iterations, accepted, idle, within noise).
-- `champion/`: `recipe.yaml`, `forecast.py`, `score.json`: what the user takes away.
+- `champion/`: `recipe.yaml`, `forecast.py`, `score.json`: what the user takes away (from a free branch: that
+  branch's folder, its own `forecast.py`, run from the task folder).
 - `PREP.md`, `data/task.json`: how the data was prepared, and the passport.
 - `python kit/attempts.py FAMILY` (from the task folder): every attempt of that branch over all its runs, with
   the idea (what changed and the expected effect), the score, the decision and the agent's verdict on it; the same

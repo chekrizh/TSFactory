@@ -11,12 +11,13 @@ forecast/sales/
   prep.py, PREP.md    data preparation and one line per decision with its source
   data/               history.csv, future.csv, static.csv, task.json (the passport)
   zero/<family>/      zero run: every model of the family with defaults
-  recipes/<family>.yaml   each family's current recipe
-  champion/           recipe.yaml, forecast.py, score.json
+  recipes/<family>.yaml   each family's current recipe (recipes/pool.yaml: the pool's blend, pool/)
+  free_par/, free_seq/    the free branches' own forecasting code (forecast.py, recipe.yaml, anything they add)
+  champion/           recipe.yaml, forecast.py, score.json (from a free branch: its folder)
   RESULT.md           the report
   settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score
                       (`tsf train` flags write it; licenses.yaml in tasks made before it)
-  autohelix/          run configs (prep and one per family); .autohelix/ holds the runs
+  autohelix/          run configs (prep, one per family, free-par, free-seq); .autohelix/ holds the runs
   .tsf/               prep/train .json and .log: the background run, its exit code and output (not in git)
   README.md           which files are the user's, and what kit/ is
   kit/                the tool's own code and docs (forecast.py, validate.py, MENU.md, ...), copied in by `tsf init`; not edited

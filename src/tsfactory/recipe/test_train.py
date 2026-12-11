@@ -1,4 +1,5 @@
-"""Gates: the recipe ($RECIPE, default train_config.yaml) is valid and forecast.py trains and forecasts on one validation window."""
+"""Gates: the recipe ($RECIPE, default train_config.yaml) is valid and forecast.py trains and forecasts on one validation window.
+A free branch sets $FORECAST (its FOLDER/forecast.py) instead: no recipe to check, its script runs on the window."""
 import os
 import subprocess
 import sys
@@ -11,6 +12,8 @@ NAIVE = {"NaiveSeasonal", "NaiveDrift", "NaiveMean", "NaiveMovingAverage"}
 
 
 def test_config_valid():
+    if os.environ.get("FORECAST"):  # a free branch: its own code, no recipe rules
+        return
     cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text())  # from the task folder
     assert isinstance(cfg, dict)
     models = (cfg.get("ensemble") or {}).get("models") or [cfg.get("model")]
