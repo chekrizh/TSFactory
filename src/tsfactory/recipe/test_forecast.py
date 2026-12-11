@@ -374,3 +374,8 @@ def test_blend_is_the_weighted_mean_of_its_members(tmp_path):
     fc, _ = window(tmp_path, {"blend": [{"recipe": "a.yaml", "weight": 1}, {"recipe": "b.yaml", "weight": 2},
                                         {"script": "s.py", "weight": 1}]})
     assert np.allclose(fc.y, (a.y + 2 * b.y + 100) / 4)
+    # combine: median: the weighted median per row (equal weights: the middle of the three forecasts)
+    fc, _ = window(tmp_path, {"combine": "median", "blend": [{"recipe": "a.yaml", "weight": 1},
+                                                             {"recipe": "b.yaml", "weight": 1},
+                                                             {"script": "s.py", "weight": 1}]})
+    assert np.allclose(fc.y, np.median([a.y, b.y, np.full(len(a), 100.0)], axis=0))
