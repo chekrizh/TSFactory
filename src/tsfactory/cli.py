@@ -978,7 +978,7 @@ def main():
             p.add_argument("--allow-noncommercial", action="store_true",
                            help="also models whose weights are not under a permissive licence (kept for the task)")
             p.add_argument("--allow-slow", action="store_true",
-                           help="also the models marked slow in kit/zero_models.yaml: neural, RandomForest, AutoARIMA "
+                           help="also the models marked slow in kit/zero_models.yaml: neural, RandomForest "
                                 "(kept for the task)")
             p.add_argument("--exclude", action="append", metavar="MODEL",
                            help="leave out these models (names in kit/zero_models.yaml, comma-separated or repeated; "
