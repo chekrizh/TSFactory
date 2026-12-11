@@ -1,6 +1,6 @@
 ---
 name: tsfactory
-description: "Forecasts time series with TSFactory (`tsf`): turns raw data files and a short request ('use TSFactory to forecast X', 'сделай прогноз через tsf', 'обучи задачи в forecast/') into a prepared forecasting task, asks the task, horizon, machine load and stop condition, hands off a training command with its limits and the models left off (slow, non-commercial), trains when asked (one task or a batch), and explains results (champion, score against baselines, licence of its weights). Not for deploying or scheduling forecasts, general forecasting advice without tsf, reviewing ML designs, or spreadsheets and charts."
+description: "Drives TSFactory (`tsf`) for a person who wants a time-series forecast: turns raw data files and a short request into a prepared task, asks in plain words only what the person decides (horizon, spending, machine) with a default each, hands off the exact training command with its limits, total cost and the models left off, trains one task or a batch, and explains results (best recipe against simple baselines, licence). Use whenever someone says 'use TSFactory / tsf to forecast X', 'сделай прогноз через tsf', 'обучи forecast/sales', 'обучи все задачи в forecast/', 'запускай на ночь, до $10, без вопросов', 'что получилось в RESULT.md', or points at a tsf task folder. Not for deploying or scheduling forecasts, forecasting advice without tsf, reviewing ML designs, spreadsheets or charts."
 ---
 
 # TSFactory
@@ -10,7 +10,8 @@ forecasting recipe with a report. One task is one folder, its own git
 repository. A preparation agent writes `prep.py` and the task passport, a zero
 run tries every model of each family (foundation, trees, neural, statistical)
 with defaults, then one agent branch per family improves its recipe on
-validation windows. Each agent step is an AutoHelix run. What the user takes
+validation windows; after the pool (a blend of every attempt), an ensemble
+branch improves the better blend. Each agent step is an AutoHelix run. What the user takes
 away: `champion/` (recipe, `forecast.py`, score), `prep.py` with `PREP.md`,
 `RESULT.md`, and `tsf reproduce`, which reruns the champion's validation and
 must give the same score. [task folder](references/task-folder.md) has the
@@ -36,7 +37,8 @@ change a default after reading why it was chosen.
 Preparing a task (`tsf init`, `tsf prep`) is part of setting it up: the user
 needs the passport to decide whether training is worth its cost. Training
 (`tsf train`) runs agents across the model families and is the expensive step, so it
-starts when the user asks for it.
+starts only when the person agrees to its command and total (see "Start training
+only on a yes").
 
 ## Starting a session
 
@@ -44,13 +46,40 @@ Look before asking: the README, the data files and any task folders (the first
 prompt may list them). `tsf status DIR` shows one task's state and scores
 without changing anything.
 
-Then a short message the user can react to:
+Then one short message the person can answer in a line, in their language and
+in the plain words of the table below:
 
-- With tasks: what isn't obvious from the list. A finished task's champion and
-  score against the baselines; a task whose training failed and why; a task
-  prepared but not trained. Then what could come next, with two or three options.
+- With tasks: only what isn't obvious from the list. A finished task's best
+  result and how it compares with the simple forecasts; a task whose training
+  failed and why; a task prepared but not trained. Then two or three next steps
+  to pick from.
 - Without tasks: what data you found (files, how many series, frequency at a
-  glance) and two or three things it could forecast, so the user can pick one.
+  glance), then the starting questions below. If the files could forecast
+  several things, the first question offers two or three of them.
+
+### Plain words
+
+The person decides money, time and what to forecast; tsf's own terms don't help
+them decide, so the starting questions and the hand-off use the right column.
+Flags appear there only in a command, never in a question or an explanation.
+
+| tsf term | Say instead |
+|---|---|
+| zero run | first every model is tried once with its standard settings (no agent, no agent cost) |
+| family branch, one per family | an agent that improves one group of models: pretrained models (foundation), tree models (trees), statistical models (statistical), neural nets (neural) |
+| free branch, free-par | one more agent that writes its own forecasting code |
+| run (`--cost`, `--time` are per run) | agent run: each of those agents |
+| iteration | attempt |
+| pool | a blend of all attempts |
+| ensemble branch | one more agent, after the others, that improves the best blend of their forecasts (no new models) |
+| champion | the best recipe |
+| baselines | simple forecasts, such as repeating the last value |
+| passport | what the task now is |
+| slow models (`slow` in `kit/zero_models.yaml`) | neural nets and RandomForest: they take far longer than the rest |
+| non-commercial weights | a pretrained model (TimesFM-3) whose licence does not allow commercial use |
+
+AutoHelix, settings.yaml and flag names stay out of those messages; `tsf
+status` and `tsf report` may be named as what you will run.
 
 ## Setting up a task
 
@@ -63,52 +92,85 @@ the data has to end up in the request.
 
 ### The starting questions
 
-Ask once, in one message, before `tsf init`, the three things only the user can
-decide, each with the default you will use if they don't say:
+Before `tsf init`, one message, in this order:
 
-1. **The task and the horizon**: what to forecast and how far ahead (a business
-   decision; prep has no default for the horizon). Offer your best guess from
-   the files so the user can just confirm.
-2. **How much of the machine** training may take: all CPU cores (the default),
-   a number of cores (`--cores N`, per model), and whether the family branches
-   run one after another (the default) or at once (`--parallel`: faster, but
-   each branch takes its cores, so the machine is busy for everything else).
-3. **When to stop**: by default each family's branch runs 10 iterations, with no
-   money or time cap. The user may instead give iterations (`-n`), money per
-   family's run (`--cost`), wall clock per run (`--time`), a validation score to
-   reach (`--target-score`), or several (whichever comes first). With only
-   `--time` or `--cost` there is no iteration cap ("run it overnight").
+1. One or two lines: what you found.
+2. At most three numbered questions, one line each: the question in plain
+   words, then "default: ..." (what you will use if they don't say).
+   1. **What and how far ahead**: your best guess from the files, as a
+      sentence the person can confirm ("daily sales per store, 4 weeks
+      ahead?"); default: that guess. Only the person decides the horizon (prep
+      has none), so a "yes" to the message is their choice of your guess.
+   2. **How much the agents may spend**: default is the CLI's own, said as it
+      is: 10 attempts per agent run, no money or time cap. Name the other ways
+      in words: a sum for everything, "until morning", a quality target. A sum
+      you propose is a suggestion, not the default: label it so.
+   3. **The computer**: default all cores, agents one after another; or fewer
+      cores, or all agents at once (faster, the computer is busy meanwhile).
+   Ask a fourth only if the files can't answer it and it changes the task: the
+   country if public holidays matter and it isn't evident, what an unclear
+   column means, whether a calendar file is known for the future. It has a
+   default too ("no holidays", "promo only where the file has it").
+3. One paragraph "If you just say yes:", four or five short sentences, opening
+   with: a yes starts preparing the task (an agent run, so it costs a little);
+   training is asked for separately, after the passport. Then what training will run, in plain words; the
+   number of agent runs and the money total, or "no money cap"; what stays off
+   and why, one short clause each (slow models; TimesFM-3 for its licence; the
+   person turns them on by saying so, the licence one only if their use is
+   non-commercial); who runs the agents (this session's agent CLI with its
+   default model: Claude Code runs Sonnet for the agents, Opus for prep; Codex
+   or OpenCode, also with a local model, can run them instead).
 
-In the same message, below the questions, say what will happen unless the user
-says otherwise, so nothing needs remembering:
+No commands and no flags in this message: nothing runs before the answer. It
+fits on a phone screen, so the person can answer "да", "4 недели, до $10" or
+"быстро, без нейросетей". When the person answers only part, go on with the
+defaults for the rest and say which you used.
 
-- the families and how many models the zero run tries (count
-  `kit/zero_models.yaml` after `tsf init`, or the packaged one before);
-- slow models are off: every neural model and RandomForest (marked
-  `slow` in `kit/zero_models.yaml`); `--allow-slow` turns them on (the neural
-  family then runs too);
-- pretrained models whose weights are not under a permissive licence (such as
-  TimesFM-3) are off, because a forecast made with them may not be usable
-  commercially; `--allow-noncommercial` turns them on, only when the user says
-  their use is non-commercial;
-- `--exclude MODEL` leaves out any other model by name;
-- a free branch, free-par, runs too (no model family, no recipe menu; the
-  agent may write its own forecasting code in the task's `free_par/`): beside
-  the family branches, with as many iterations as a family; `--no-free` turns
-  it off. It may use outside data known before the history ends; RESULT.md lists any web
-  address in their code for the user to check;
-- after the pool, an ensemble branch improves the better blend (the pool or
-  D-wabi's median of the pretrained models): same iterations, no new models;
-  `--no-ensemble` turns it off;
-- the iterations are run by this session's agent CLI with its default model
-  (Claude Code: Sonnet for the branches, Opus for prep); Codex (`codex`) or
-  OpenCode (`opencode`, also with a local model) can run them instead
-  (`tsf init --agent`, `--model`).
+When the person is in a hurry or asks for brevity ("просто запусти, некогда",
+"be brief"): the questions, one line each with the default, plus one line
+"If you just say yes: I prepare the task, then ask before training (N agent
+runs, no money cap; off: neural nets and RandomForest (slow), TimesFM-3
+(licence))". At most 6 lines; the rest only on
+request. A hurried person reads a short message and skips a long one.
 
-Ask about anything else only if the files can't answer it and it changes the
-task: the country if public holidays matter and it isn't evident, or what an
-unclear column means. When the user answers only part, go on with the defaults
-for the rest and say which you used.
+### Turning answers into flags
+
+| The person says | Flags |
+|---|---|
+| what and how far ahead | the `tsf init -m` request (horizon in their units) |
+| a sum for everything ("до $10") | one task: `--cost` = sum / runs; a batch: `--cost` = sum / (tasks x runs); rounded down to cents |
+| a time for everything ("до утра", "on the night") | `--time` = hours / runs for one task, hours / (tasks x runs) for a batch, when the agents run one after another; with `--parallel` the family and free agents of a task run at once and the ensemble agent after them, so hours / (2 x tasks), or hours / tasks with `--no-ensemble`; the zero runs come before and are extra |
+| a number of attempts | `-n N` (a family's agent gets at least 7) |
+| a quality target | `--target-score` |
+| "быстро", "quick" with no sum or time | `-n 7`, the smallest a family's agent takes; everything else default |
+| neural nets wanted ("с нейросетями", "включи нейронки") | `--allow-slow` |
+| their use is non-commercial, in their own words | `--allow-noncommercial` ("internal research", "для себя" don't say that: ask) |
+| leave out a model by name | `--exclude MODEL` |
+| fewer cores / all agents at once | `--cores N` / `--parallel` |
+| no free agent | `--no-free` |
+| no blend-improving agent | `--no-ensemble` |
+| nothing about a point | its default (no flag) |
+
+Several limits stop each agent run at whichever comes first; with only `--time`
+or `--cost` there is no attempt cap.
+
+**Counting runs.** Runs = the families that run + the free agent + the
+ensemble agent. A family
+runs when at least one of its models in `kit/zero_models.yaml` (the packaged
+one before `tsf init`) is allowed, and, with `--family`, only the families
+named. The free agent adds one run unless `--no-free` or `--family` is given
+(`--family` means no free branch). The ensemble agent runs after the pool and
+improves the better blend (the pool, or D-wabi's median of the pretrained
+models), no new models, with
+the same attempts, `--cost` and `--time`, and adds one run unless
+`--no-ensemble` or `--family` is given. `--zero-only` means no agent runs at all, so no agent money.
+Packaged models: foundation, trees and statistical run (all neural models are
+slow), so 3 + free + ensemble = 5 runs; with `--allow-slow`, 6.
+The total is runs x `--cost`; for `tsf batch`, tasks x runs x `--cost`. Without
+`--cost` there is no money cap: say so.
+
+Example: "$5 for all 6 tasks" with the packaged models: 6 tasks x 5 runs = 30
+runs, `--cost` = 5 / 30 = 0.16 (rounded down), total 30 x $0.16 = $4.80.
 
 ### Prepare
 
@@ -118,7 +180,8 @@ for the rest and say which you used.
    repository (AutoHelix commits every iteration there, keeping the user's
    repository clean). Put the request in the user's terms plus what you learned:
    target, horizon, what the other files are. Pass `--agent` for the CLI this
-   session runs in, since the user is logged in to it.
+   session runs in, since the user is logged in to it (`--model` sets another
+   agent model, as the person chose in the starting answers).
 2. `tsf prep DIR`: the preparation agent writes `prep.py` and `PREP.md`, then
    `prep.py` builds `data/` and the passport is checked against the data. The
    first `prep` or `train` on a machine builds the shared environment (about 5
@@ -151,42 +214,138 @@ task is now ready to train.
 
 ### Hand off
 
-End with the training command, every flag written out, and what it limits:
-the flags from the starting answers, the models that stay off and how to turn
-them on. `--cost` and `--time` apply to each run (runs = families + the free
-branch + the ensemble branch), so the total money is up to the number of runs
-times `--cost`; say that total. For example:
+The hand-off is the message the person says yes to, so it carries everything
+the yes covers, in this order:
 
-> `tsf train forecast/sales -n 10 --cost 3`: the zero run, then three family
-> branches (neural is off: all its models are slow) and free-par of up to 10
-> iterations and $3 each, then the pool and the ensemble branch (also $3), so at
-> most about $15. Off: RandomForest (slow),
-> TimesFM-3 (non-commercial). Afterwards `tsf report forecast/sales` builds the
-> champion and RESULT.md.
+1. The command in a code block, every flag written out.
+2. What it limits, in words: each agent run stops at N attempts, $X or T hours,
+   whichever comes first.
+3. Runs and total: which agents run, how many, and the total ("5 agent runs x $3
+   = at most $15"), or "no money cap" with a sum they could set. For a batch,
+   tasks x runs x `--cost`.
+4. What stays off and why, one clause each, and what to say to turn it on.
+5. If a limit looks too small, one line saying so (see "Never cut agent work").
+6. What comes after (`tsf report`), then "Start?".
+
+Parts 2-5 are one short line each, in that order: the hand-off is the command
+plus at most four lines and the question. Anything else (how the agents work,
+following the run, the report) only when the person asks. When the person is
+in a hurry or asks for brevity: the short-reply minimum below, plus a one-line
+question if a yes is needed.
+
+**The short-reply minimum.** Every short reply that shows a command for the
+first time (a hand-off in a hurry, the start under "no questions") carries all
+of these, one short line each, and nothing more. It does not apply to the reply
+after a yes (see "Training"):
+
+1. The command, every flag written out.
+2. What it limits: attempts, `--cost`, and `--time` whenever the person gave a
+   time ("до утра" = `--time` that ends the agents by that hour, from the
+   flags table).
+3. The money total, or "no money cap".
+4. The models left off, each with the reason and how to turn it on, in a few
+   words (neural nets and RandomForest: slow, say "with neural nets";
+   TimesFM-3: licence, only if your use is non-commercial).
+5. "Runs in the background; I follow it with `tsf status`" (once started).
+6. The too-small line when a limit looks too small: "looks small; raise it, or
+   as it is: you decide".
+
+Brevity means no prose beyond these items, never fewer of them: each is
+something the person would otherwise not know (a cap, a gap in the models, a
+run they must not assume finished).
+
+For example:
+
+> ```
+> tsf train forecast/sales -n 10 --cost 3
+> ```
+> Each agent run stops after 10 attempts or $3.
+> Five agent runs (pretrained, tree and statistical models, one writing its own code, then one improving the best blend): at most $15.
+> Off: neural nets and RandomForest (slow; say "with neural nets"), TimesFM-3 (licence not for commercial use).
+> Then `tsf report` picks the best recipe. Start?
 
 Fewer than 7 iterations is raised to 7 for a family branch (one try per recipe
 stage, plus two).
 Propose more iterations when the user wants the most out of a task and the last
 run was still improving near its end; `tsf train` again continues from where
-the branches stopped. The choices are kept in the task's `settings.yaml`, so a
-later `tsf train` keeps them without the flags.
+the branches stopped. `settings.yaml` keeps only the model choices
+(`--allow-slow`, `--allow-noncommercial`, `--exclude`), `--cores` and
+`--target-score`. `-n`, `--cost`, `--time` and `--parallel` are not kept, so a
+bare later `tsf train` has no money cap: write the limits into every new
+command and tell the person to repeat them when they run it themselves.
 
-The spending limit is the user's decision. If a limit looks too small for all
-families, say so rather than dropping families with `--family` to fit it: a
-result without them looks complete while being weaker than it could be.
 For several prepared tasks, `tsf batch ROOT` with the same flags trains and
 reports every prepared task under ROOT one after another (in parallel they
 would compete for memory) and prints a summary. The limits apply per task, so
 the total is up to tasks x runs x `--cost`; say that total, since it is the
-number the user's budget is compared with.
+number the person's budget is compared with.
+
+### Ask the horizon before `tsf init`
+
+Baseline: told "просто запусти, мне некогда", the agent ran `tsf init` and
+`tsf prep` with a guessed horizon "while waiting".
+
+`tsf init` and `tsf prep` start only after the person has answered the
+starting questions, or said yes to your guessed horizon.
+
+| Thought | Reality |
+|---|---|
+| "Prep is cheap, I'll start it meanwhile" | Prep is an agent run: it costs money, and the first one builds a 2-7 GB environment. |
+| "I'll redo it if they change the horizon" | The guess goes into REQUEST.md and later reads as the person's decision. |
+| "They said just run it, they're busy" | They agreed to a forecast, not to your horizon; one line to answer costs them less than a wrong passport. |
+
+### Never cut agent work to fit a budget or a deadline
+
+Baseline: with $5 for 6 tasks "by lunch", the agent ran `tsf batch forecast
+--zero-only` ("too little per run to help") and started.
+
+`--zero-only`, `--family`, `--no-free`, `--no-ensemble`, `--exclude` and fewer slow or
+non-commercial models than asked go into a command only on the person's own
+word. When a limit looks too small, keep every agent run, split the limit over
+all of them, and say it in one line: "$0.16 per agent run looks small: an
+attempt often costs more; raise it to $X, or start as it is?". The person
+decides; a result without some agents looks complete while being weaker than
+it could be.
+
+| Thought | Reality |
+|---|---|
+| "The zero run alone costs $0 and fits" | It answers a different question than the one they paid for; offer it, don't choose it. |
+| "Too little per run to help anyway" | Say so in one line; the money is theirs to spend or raise. |
+| "They want it fast, fewer agents is faster" | Fewer attempts (`-n`) or `--time` is faster without dropping anyone; offer those. |
+
+### Start training only on a yes
+
+Baseline: "Train them all, $2 per run is fine" was taken as a yes and the batch
+started; a changed plan started without a yes.
+
+Training starts on either: an explicit yes to a hand-off that showed the command
+and the total, or the person's own budget together with "no questions"
+("без вопросов", "не спрашивай", "don't ask"). "Train them all", "обучи",
+"давай" and "$2 per run is fine" ask for training; they are not a yes to a
+command the person hasn't seen: give the hand-off.
+
+### The computer settings are the person's
+
+Baseline: told "на ночь" on a 32-core server, the agent added `--parallel
+--cores 6`; without the skill, "all cores but one".
+
+`--cores` and `--parallel` go into a command only when the person asked for
+fewer cores or for all agents at once. tsf runs on any machine and its defaults
+already take every core; a deadline is a reason to say the time looks short and
+offer "all at once", not to choose it.
 
 ## Training
 
-When the user asks: `tsf train DIR` with the agreed flags. If there was no
-hand-off in this session, give it first, in a line or two (limits, total,
-licence): without `--cost` or `--time` a run has no spending cap. When the user
-already gave a budget and wants no questions, turn it into flags yourself, start,
-and state the flags and the models left off in the reply. It runs without
+When the person agrees ("Start training only on a yes"): `tsf train DIR` with
+the agreed flags. If there was no hand-off in this session, give it first:
+without `--cost` or `--time` a run has no spending cap. When the person gave a
+budget and "no questions", turn it into flags with the table above, start, and
+reply with the short-reply minimum (see "Hand off"), no question. After a yes
+to a command already shown, start it and reply in one line (two at most):
+started, the command, the total or "no money cap", "runs in the background, I
+follow it with `tsf status`". Nothing else: the person has just seen the
+limits and the models left off.
+It runs without
 stopping for questions, in the background: follow it with `tsf status DIR`
 until it says finished (`autohelix view` in the task folder shows the runs in
 detail). "STOPPED" means the process was killed or the machine restarted: say
@@ -231,7 +390,7 @@ Give every copy the same `-n` and `--cost`, and at least two copies per model:
 one run is one random attempt, and repeats of one model already differ by a
 few percent. Compare the champions' scores, and if the user can, check them on
 data that came after the task's history, since the gate chose them on the
-validation windows. The cost is models x repeats x 4 families x `--cost`.
+validation windows. The cost is models x repeats x runs per copy (families + the free branch + the ensemble branch) x `--cost`.
 
 ## Explaining results
 
@@ -241,6 +400,8 @@ Everything is in files, so answer from them and change nothing:
   baseline and whether the champion beats it, the licence of any pretrained
   weights the champion uses, and per family the zero run's best model, the
   branch score and what the branch did (iterations, accepted, idle, within noise).
+- A free branch may use outside data known before the history ends; RESULT.md
+  lists any web address in its code for the user to check.
 - `champion/`: `recipe.yaml`, `forecast.py`, `score.json`: what the user takes away (from a free branch: that
   branch's folder, its own `forecast.py`, run from the task folder).
 - `PREP.md`, `data/task.json`: how the data was prepared, and the passport.

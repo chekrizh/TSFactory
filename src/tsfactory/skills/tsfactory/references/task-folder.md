@@ -17,7 +17,8 @@ forecast/sales/
   champion/           recipe.yaml, forecast.py, score.json (from a free branch: its folder)
   RESULT.md           the report
   settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score
-                      (`tsf train` flags write it; licenses.yaml in tasks made before it)
+                      (`tsf train` flags write it; licenses.yaml in tasks made before it); -n, --cost, --time,
+                      --parallel are not kept: repeat them with every `tsf train`
   autohelix/          run configs (prep, one per family, free-par, ensemble); .autohelix/ holds the runs
   .tsf/               prep/train .json and .log: the background run, its exit code and output (not in git)
   README.md           which files are the user's, and what kit/ is
