@@ -5,7 +5,8 @@ goal: |
   task metric, {metric} (`metric` in data/task.json); lower is better.
   zero/{family}/RESULTS.md: every {family} model already ran with library defaults on the same validation windows;
   your recipe starts as the best of them. You may take any model of the family, combine several, and switch later,
-  except the models RESULTS.md marks `not run`: the task's settings.yaml rules them out and forecast.py refuses them.
+  except the models RESULTS.md marks `not run` (the task's settings.yaml rules them out) or `failed`: forecast.py
+  refuses them.
   Tune preprocessing, features, model choice, loss, training strategy and hyperparameters.
   kit/MENU.md lists every option forecast.py understands, with when to use each; before using an option, open its
   card in kit/tricks/ (all Darts details: kit/DARTS_REFERENCE.md);

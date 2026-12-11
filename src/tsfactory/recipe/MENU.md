@@ -177,7 +177,8 @@ model:   # any statsforecast model through Darts: name it as a string, its argum
 ## Model families
 
 The families, all reachable by `model.class` (full list and arguments: DARTS_REFERENCE.md):
-- naive: NaiveSeasonal, NaiveDrift, NaiveMean, NaiveMovingAverage;
+- naive: NaiveSeasonal (without K: K = the task's season, not darts' default 1, the last value), NaiveDrift, NaiveMean,
+  NaiveMovingAverage;
 - statistical (local, per series): StatsForecastModel with any statsforecast model by name (AutoETS, AutoTheta,
   AutoARIMA, AutoCES, MSTL, ...), ExponentialSmoothing, Theta, Prophet, Croston, TBATS;
 - trees and linear (global, lags as features): LightGBMModel, XGBModel, CatBoostModel, RandomForestModel,

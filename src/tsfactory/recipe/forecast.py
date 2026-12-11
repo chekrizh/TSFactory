@@ -214,12 +214,34 @@ def device(cfg):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+def zero_models():
+    zm = HERE / "zero_models.yaml"
+    return yaml.safe_load(zm.read_text()) if zm.exists() else None
+
+
+def zero_failures():
+    """(family, {model name: status}) of the models that failed in this branch's zero run: zero/<family>/results.json,
+    the family being the recipe's name (recipes/<family>.yaml in the task folder); else (None, {})."""
+    rp = Path(os.environ.get("RECIPE") or "nonexistent")
+    res = Path("zero") / rp.stem / "results.json"
+    if rp.resolve().parent != Path("recipes").resolve() or not res.exists():
+        return None, {}
+    rows = json.loads(res.read_text()).get("models") or []
+    return rp.stem, {r["model"]: r["status"] for r in rows if str(r.get("status", "")).startswith("failed")}
+
+
 def settings_check(spec):
     """Stop on a model the task's settings rule out (settings.yaml: non-commercial weights, slow, excluded), so a
-    branch cannot bring it back. Without zero_models.yaml beside this file (a champion copied elsewhere) no check."""
-    zm = HERE / "zero_models.yaml"
-    if zm.exists() and (why := task_settings.refusal(spec, yaml.safe_load(zm.read_text()), task_settings.load())):
+    branch cannot bring it back, and on one that failed in this branch's zero run. Without zero_models.yaml beside
+    this file (a champion copied elsewhere) no check."""
+    zm = zero_models()
+    if zm and (why := task_settings.refusal(spec, zm, task_settings.load())):
         sys.exit(f"{why}: this task's settings.yaml does not allow it")
+    fam, failed = zero_failures()
+    for name, status in failed.items():
+        if zm and name in zm.get(fam, {}) and task_settings.matches(zm[fam][name], spec):
+            sys.exit(f"{spec['class']} ({name}) failed in this family's zero run ({status}; zero/{fam}/RESULTS.md): "
+                     "choose another model")
 
 
 def make_model(spec, ctx):
@@ -234,6 +256,8 @@ def make_model(spec, ctx):
     if cls.__name__ in ("RandomForestModel", "RandomForest"):  # sklearn's forest uses one core unless told; LightGBM,
         # XGBoost, CatBoost and torch take all cores by default, local models run per series in parallel (fit_predict)
         p.setdefault("n_jobs", int(ctx["cfg"].get("fit", {}).get("n_jobs") or CORES or -1))
+    if cls.__name__ == "NaiveSeasonal":  # darts' default K=1 repeats the last value, not the last season
+        p.setdefault("K", ctx["season"])
     if cls.__name__ == "CatBoostModel" and CORES:  # CatBoost takes all cores whatever OpenMP says
         p.setdefault("thread_count", CORES)
     return cls(**p)

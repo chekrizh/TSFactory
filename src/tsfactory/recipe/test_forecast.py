@@ -319,3 +319,26 @@ def test_tune_refits_only_the_member_it_changes(tmp_path, monkeypatch):
     assert fits.count("NaiveDrift") == 2 and fits.count("NaiveSeasonal") == 6, fits
     out, _, _ = forecast.combine_all(best, forecast.load(tmp_path, meta, best), meta, tmp_path)
     assert np.allclose(out["a"]["y"], fc[fc.id == "a"].y)
+
+
+def test_naive_seasonal_without_k_takes_the_season(tmp_path):
+    fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {}}})  # darts alone: K=1, all 12s
+    assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_model_failed_in_the_zero_run_is_refused(tmp_path):
+    window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}})  # the window's files
+    (tmp_path / "zero/statistical").mkdir(parents=True)
+    (tmp_path / "zero/statistical/results.json").write_text(json.dumps({"models": [
+        {"model": "AutoETS", "class": "StatsForecastModel", "status": "failed: ValueError: boom"},
+        {"model": "AutoTheta", "class": "StatsForecastModel", "status": "ok"}]}))
+    (tmp_path / "recipes").mkdir()
+
+    def run(inner):
+        (tmp_path / "recipes/statistical.yaml").write_text(yaml.safe_dump(
+            {"model": {"class": "StatsForecastModel", "params": {"model": inner, "model_kwargs": {"season_length": 12}}}}))
+        return subprocess.run([sys.executable, str(HERE / "forecast.py"), "."], cwd=tmp_path, capture_output=True,
+                              text=True, check=False, env={**os.environ, "RECIPE": "recipes/statistical.yaml"})
+    r = run("AutoETS")
+    assert r.returncode and "AutoETS) failed in this family's zero run (failed: ValueError: boom" in r.stderr, r.stderr
+    assert run("AutoTheta").returncode == 0
