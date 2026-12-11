@@ -61,6 +61,9 @@ def test_denied_reads_claude_code_logs(tmp_path):
     bash1 = {"type": "result", "permission_denials": [{"tool_name": "Bash"}]}  # one refused command: retried, not flagged
     assert not cli.denied(write_log(tmp_path / "d.log", INIT_DEFAULT, bash1))
     assert cli.denied(write_log(tmp_path / "e.log", INIT_DEFAULT, {"type": "result", "permission_denials": [{"tool_name": "Bash"}] * 3}))
+    use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}
+    busy = [use] * 20 + [{"type": "result", "permission_denials": [{"tool_name": "Bash"}] * 4}]  # 4 of 20 refused: it worked
+    assert not cli.denied(write_log(tmp_path / "f.log", INIT_DEFAULT, *busy))
 
 
 def test_report_and_status_say_the_agent_was_refused(tmp_path):

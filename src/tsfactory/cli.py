@@ -309,8 +309,9 @@ DENIED = "agent was denied permissions"
 WATCH = 10  # seconds between looks at a running AutoHelix run's agent logs
 def denied(log: Path) -> bool:
     """The agent's log (Claude Code's stream-json) shows it could not work: its result's permission_denials hold a refused
-    file edit, or 3 or more refusals. One refused command is normal in the sandbox (the agent retries it in another
-    form and goes on), so it is not flagged. Its permission mode says nothing: a sandboxed agent started from a chat
+    file edit, or 3 or more refused commands making at least half of its tool calls. A few refused commands are normal
+    in the sandbox (the agent retries them in another form and goes on: favorita 2026-12-11, 2-5 refusals among ~25
+    calls per iteration of agents that worked), so they are not flagged. Its permission mode says nothing: a sandboxed agent started from a chat
     reports `default` and works. Other CLIs' logs have none: never flagged."""
     try:
         lines = log.read_text(errors="replace").splitlines()
@@ -324,7 +325,8 @@ def denied(log: Path) -> bool:
         except ValueError:
             continue
         d = e.get("permission_denials") or []
-        if len(d) >= 3 or any(x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") for x in d if isinstance(x, dict)):
+        calls = sum(y.count('"type":"tool_use"') + y.count('"type": "tool_use"') for y in lines)
+        if (len(d) >= 3 and len(d) * 2 >= calls) or any(x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") for x in d if isinstance(x, dict)):
             return True
     return False
 
