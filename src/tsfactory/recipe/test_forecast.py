@@ -297,3 +297,25 @@ def test_an_unknown_recipe_key_is_refused(tmp_path):
     with pytest.raises(AssertionError, match="unknown key.*ensamble, series.fil"):
         window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}, "ensamble": {"models": []},
                           "series": {"fil": "zero"}})
+
+
+def test_tune_refits_only_the_member_it_changes(tmp_path, monkeypatch):
+    # a grid over member 0's K in a 2-member ensemble: member 1 (NaiveDrift) is fitted once per inner origin, not per
+    # candidate; the tuned forecast equals a run without the cache
+    ens = {"models": [{"class": "NaiveSeasonal", "params": {"K": 1}}, {"class": "NaiveDrift", "params": {}}],
+           "combine": "mean"}
+    recipe = {"ensemble": ens, "model": ens["models"][0],
+              "tune": {"method": "grid", "space": {"ensemble.models.0.params.K": [1, 5, 12]}, "windows": 2}}
+    fc, _ = window(tmp_path, recipe)  # forecast.py in its own process: no cache shared with this test
+    sys.path.insert(0, str(HERE))
+    import forecast
+    monkeypatch.chdir(tmp_path)
+    fits = []
+    real = forecast.fit_predict
+    monkeypatch.setattr(forecast, "fit_predict", lambda spec, *a: fits.append(spec["class"]) or real(spec, *a))
+    meta = json.loads((tmp_path / "task.json").read_text())
+    best = forecast.tune(recipe, meta, tmp_path)
+    assert best["ensemble"]["models"][0]["params"]["K"] == 12
+    assert fits.count("NaiveDrift") == 2 and fits.count("NaiveSeasonal") == 6, fits
+    out, _, _ = forecast.combine_all(best, forecast.load(tmp_path, meta, best), meta, tmp_path)
+    assert np.allclose(out["a"]["y"], fc[fc.id == "a"].y)

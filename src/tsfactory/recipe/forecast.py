@@ -437,6 +437,27 @@ def guard(f, y, ctx):
     return None
 
 
+MEMBER_CACHE = {}  # (member position, origin) -> (what determines it, run_grouped's result); one slot each, so
+# memory stays at members x origins
+
+
+def cached_member(n, spec, data, meta, ctx, wdir):
+    """run_grouped, reused within this process when nothing that determines member n's forecast changed: its spec,
+    the recipe sections it reads (all but tune, post and the other members) and the origin (each series' cut). A tune
+    candidate that changes one member refits only that one. Each fit starts from the recipe's seed, so a reused
+    forecast equals a refitted one."""
+    cfg = ctx["cfg"]
+    rest = {k: v for k, v in cfg.items() if k not in ("tune", "post", "model", "ensemble")}
+    rest["ensemble"] = {k: v for k, v in (cfg.get("ensemble") or {}).items() if k != "models"}
+    origin = tuple((i, None if d["y"] is None else (len(d["y"]), str(d["y"].end_time()))) for i, d in data.items())
+    key, slot = json.dumps([spec, rest], sort_keys=True, default=str), (n, origin, str(wdir))
+    if slot in MEMBER_CACHE and MEMBER_CACHE[slot][0] == key:
+        return MEMBER_CACHE[slot][1]
+    seed_all(int(cfg.get("seed", 0)))
+    MEMBER_CACHE[slot] = (key, run_grouped(spec, data, meta, ctx, wdir))
+    return MEMBER_CACHE[slot][1]
+
+
 def combine_all(cfg, data, meta, wdir):
     """The whole recipe on loaded data: every member, the ensemble, the post steps and the guard.
     Returns ({series id: {column: values}}, methods rows, member rows): with more than one member, each member's own
@@ -446,7 +467,7 @@ def combine_all(cfg, data, meta, wdir):
     ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE"}
     targets = meta["target_columns"]
     members = (cfg.get("ensemble") or {}).get("models") or [cfg["model"]]
-    results, vals, hows = zip(*[run_grouped(m, data, meta, ctx, wdir) for m in members])
+    results, vals, hows = zip(*[cached_member(n, m, data, meta, ctx, wdir) for n, m in enumerate(members)])
     methods = [{"series": k[0], "target": k[1] or "", "member": m["class"], "method": v}
                for m, how in zip(members, hows) for k, v in how.items()]
     ens = cfg.get("ensemble") or {}
