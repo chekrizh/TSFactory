@@ -583,10 +583,26 @@ def tune(cfg, meta, wdir):
     return cfg
 
 
+def unknown_keys(cfg):
+    """Recipe keys forecast.py does not read (a typo: `ensamble`, `seires.fill`): silently ignored, they would make a
+    step look like what it is not. The known keys are train_config.yaml's, and `guard`."""
+    tc = HERE / "train_config.yaml"
+    if not tc.exists():  # champion/ (no kit beside it): its recipe passed this check when it was a branch's
+        return []
+    known = yaml.safe_load(tc.read_text())
+    bad = [k for k in cfg if k not in known and k != "guard"]
+    for sec in ("series", "covariates", "fit", "predict"):
+        if isinstance(cfg.get(sec), dict):
+            bad += [f"{sec}.{k}" for k in cfg[sec] if k not in known[sec]]
+    return bad
+
+
 def main():
     wdir = Path(sys.argv[1])
     # RECIPE is a path from the current folder (the task folder: recipes/<family>.yaml, champion/recipe.yaml)
     cfg = yaml.safe_load(Path(os.environ.get("RECIPE") or HERE / "train_config.yaml").read_text()) or {}
+    if bad := unknown_keys(cfg):
+        sys.exit(f"recipe: unknown key(s) {', '.join(bad)}; every key is in kit/MENU.md")
     meta = json.loads((wdir / "task.json").read_text())
     idc, tsc, h = meta["id_column"], meta["timestamp_column"], meta["horizon"]
     t0 = time.time()

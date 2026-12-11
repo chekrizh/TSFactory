@@ -150,7 +150,9 @@ def main():
                if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
-    shutil.copy(out / "recipes" / f"{start}.yaml", ROOT / "recipes" / f"{a.family}.yaml")
+    (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
+        "# Edit this file in place with your file-editing tool. Every key: kit/MENU.md.\n"
+        + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
            "covariates_off": off, "models": rows}

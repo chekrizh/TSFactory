@@ -290,3 +290,10 @@ def test_one_sample_forecasts_get_the_quantile_columns(tmp_path):
     # (a fallback series without them gave forecast.csv NaN rows next to sampled series)
     fc, _ = window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}}, quantile_levels=[0.1, 0.9])
     assert not fc.isna().any().any() and (fc["y|0.1"] == fc.y).all() and (fc["y|0.9"] == fc.y).all()
+
+
+def test_an_unknown_recipe_key_is_refused(tmp_path):
+    import pytest
+    with pytest.raises(AssertionError, match="unknown key.*ensamble, series.fil"):
+        window(tmp_path, {"model": {"class": "NaiveSeasonal", "params": {"K": 12}}, "ensamble": {"models": []},
+                          "series": {"fil": "zero"}})
