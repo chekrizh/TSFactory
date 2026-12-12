@@ -2,6 +2,14 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## Unreleased
+
+- Zero run: when no model of a family is scored, the start recipe is the first model that ran (not one ruled out
+  by the task's settings, which has no recipe).
+- `tsf setup`: when installing the lock fails, the error names the lock's architecture and the Python's, so a lock
+  for another machine (an x86_64 uv under Rosetta on an Apple Silicon Mac) is plain. `TSF_LOCK` points at a lock of
+  your own.
+
 ## 0.2.1 (2026-12-12)
 
 - `tsf train`: a family's branch starts as soon as its own zero run is done, while the other families' zero runs go
