@@ -17,8 +17,10 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    off, with the calendar off, and the best tree with `level_scale` off. The best model becomes
    `recipes/<family>.yaml`, the start of the family branch. `tsf train --zero-only` stops here.
 3. **Family branches** (one AutoHelix run per family: foundation, trees, neural, statistical): an agent edits only
-   `recipes/<family>.yaml`. One after another, or at once with `--parallel`.
-4. **Free branch** free-par (beside the family branches; off with `--no-free` or `--family`): an agent may change
+   `recipes/<family>.yaml`. A family's branch starts as soon as its own zero run is done, while the other families'
+   zero runs go on. One after another, or at once with `--parallel`. Each run lands manually and its accepted code
+   is merged into the task's branch when it ends.
+4. **Free branch** free-par (beside the family branches, once every zero run is done; off with `--no-free` or `--family`): an agent may change
    anything in `free_par/`, which starts as the best zero-run model of any family run through the kit. It has no
    recipe menu and no stage order.
 5. **Pool** (`kit/pool.py`, no agent): every scored forecast (each zero-run model, each branch attempt, accepted or

@@ -2,6 +2,12 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## Unreleased
+
+- `tsf train`: a family's branch starts as soon as its own zero run is done, while the other families' zero runs go
+  on; free-par once every zero run is done. Every branch run lands manually and is merged when it ends. A second
+  `tsf train` in the same task is refused, `--foreground` included.
+
 ## 0.2.0 (2026-12-11)
 
 - Recipe stages: target, covariates, combine, post and tune as step lists, one card per option in `kit/tricks/`;

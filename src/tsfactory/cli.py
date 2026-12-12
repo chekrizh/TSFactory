@@ -29,15 +29,18 @@ shell tool, an ssh session) cannot kill them halfway. --foreground keeps one att
 A Claude Code agent runs inside Claude Code's sandbox (see sandbox_settings), so it works when tsf is started from a chat that
 checks permissions; a run whose agent is refused anyway stops after that iteration and says so."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -277,10 +280,12 @@ def prep_written(t: Path) -> bool:
     return STUB not in (t / "prep.py").read_text()
 
 
-def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None) -> int:
+def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None, lock=None, run=None) -> int:
     """One AutoHelix run of autohelix/CONFIG; it lands its accepted code on the checked-out branch (--land auto).
     Watched: once an iteration's agent is refused its tools, the run is asked to stop after that iteration (the rest
-    would be refused too and cost money for nothing); it then counts as failed."""
+    would be refused too and cost money for nothing); it then counts as failed. With `lock` (held by whoever commits
+    to the task while runs go on), the run starts under it: AutoHelix refuses a checkout with staged files, so the
+    lock is held until the run's folder exists (made after that check). `run` (a dict) gets the run's folder."""
     n = a.iterations
     if n is None and not (a.time or a.cost):  # no stop given: the default count; with --time or --cost only, no count
         n = 3 if config == "prep" else DEFAULT_ITERATIONS
@@ -292,17 +297,26 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
     cmd += ["--time", a.time] if a.time else []
     cmd += ["--cost", a.cost] if a.cost else []
     runs = t / ".autohelix/runs"
-    before = set(runs.glob("*"))
-    p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env), stdout=log, stderr=log)
-    stopped = False
+
+    def mine():  # this run's folder; runs started under the lock appear one at a time, so the new one is this one
+        return next(iter(set(runs.glob("[!.]*")) - before), None)
+
+    with lock or contextlib.nullcontext():
+        before = set(runs.glob("[!.]*"))
+        p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env), stdout=log, stderr=log)
+        while lock and p.poll() is None and not mine():
+            time.sleep(0.2)
+    rd, stopped = mine(), False
     while p.poll() is None:
         time.sleep(WATCH)
-        rd = next(iter(set(runs.glob("*")) - before), None)
+        rd = rd or mine()
         if not stopped and rd and any(denied(x) for x in rd.glob("iterations/*/agent.log")):
             print(f"{config}: the {DENIED}; stopping the run after this iteration", flush=True)
             subprocess.run([str(env / "bin/autohelix"), "stop", rd.name, "--why", DENIED], cwd=t, env=in_env(env),
                            check=False)
             stopped = True
+    if run is not None:
+        run["dir"] = rd or mine()
     return p.returncode or int(stopped)
 
 
@@ -454,7 +468,18 @@ def cmd_train(a):
 
 
 def train(t: Path, env: Path, a) -> list:
-    """Zero run of each family not run yet, then one AutoHelix run per family; returns the families whose run failed."""
+    """Zero run of each family not run yet and one AutoHelix run per family, each starting once its zero run is done;
+    returns the families whose run failed. One train at a time per task, in the background or not."""
+    (t / ".tsf").mkdir(exist_ok=True)
+    with open(t / ".tsf" / "train.lock", "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failed(f"`tsf train` is already running in {t}; follow it with `tsf status {t}`") from None
+        return train_locked(t, env, a)
+
+
+def train_locked(t: Path, env: Path, a) -> list:
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
@@ -472,29 +497,13 @@ def train(t: Path, env: Path, a) -> list:
     for why, names in off.items():
         print(f"Not run, {why}: {', '.join(names)}", flush=True)
     fams = a.family or FAMILIES
-    unscored = []
     for f in list(fams):
         if all(task_settings.why_not(n, e, s) for n, e in zm[f].items()):  # nothing of it may run: no zero run, no branch
             print(f"{f}: every model of this family is ruled out (above); no zero run, no branch", flush=True)
             fams = [x for x in fams if x != f]
-    for f in fams:  # the zero run: no agent, deterministic; once per family (it would overwrite a landed recipe)
-        if zero_best(t, f):
-            continue  # a zero run that scored no model is not done: it runs again
-        sh("python", f"{KIT}/zero_run.py", f, cwd=t, env=in_env(env))
-        commit(t, f"Zero run: {f}", "zero", "recipes")
-        if not zero_best(t, f):  # a branch would start from an unscored recipe and its gate has nothing to compare
-            print(f"{f}: no model of the zero run was scored (see zero/{f}/RESULTS.md); no branch for it", flush=True)
-            unscored.append(f)
     if getattr(a, "zero_only", False):
-        return unscored
-    todo = [f for f in fams if f not in unscored]
-    free = bool(todo) and not getattr(a, "no_free", False) and not a.family  # --family: only those families
-    if free and free_start(t, "free-par", metric):
-        todo.append("free-par")  # beside the family branches, in parallel or in the same sequence
-    if getattr(a, "parallel", False) and len(todo) > 1:
-        failed = unscored + parallel_runs(t, env, todo, a)
-    else:
-        failed = unscored + [f for f in todo if autohelix_run(t, env, f, a)]
+        return [f for f in fams if not zero_run(t, env, f)]
+    todo, failed = branches(t, env, a, fams, metric)
     for script, msg in (("pool.py", "Pool: every attempt blended"), ("dwabi.py", "D-wabi: median of the pretrained")):
         if (t / KIT / script).exists():  # pool/POOL.md, pool/dwabi.json; older tasks lack them
             try:
@@ -616,35 +625,84 @@ def settings_from_flags(t: Path, a) -> dict:
     return new
 
 
-def parallel_runs(t: Path, env: Path, fams: list, a) -> list:
-    """One AutoHelix run per family at once (--parallel), each logged to .tsf/<family>.log. Landing is manual, since
-    a run that lands first moves the branch and the others' fast-forward would be refused; their refs are merged
-    after all ended (each edits only its own recipe). Returns the families whose run or merge failed."""
+def zero_run(t: Path, env: Path, f: str, lock=None) -> bool:
+    """The family's zero run unless it is done (no agent, deterministic; once per family: it would overwrite a landed
+    recipe), committed under `lock`; True when it scored a model, so that a branch can start from it."""
+    if not zero_best(t, f):  # a zero run that scored no model is not done: it runs again
+        sh("python", f"{KIT}/zero_run.py", f, cwd=t, env=in_env(env))
+        with lock or contextlib.nullcontext():
+            commit(t, f"Zero run: {f}", "zero", "recipes")
+        if not zero_best(t, f):  # a branch would start from an unscored recipe and its gate has nothing to compare
+            print(f"{f}: no model of the zero run was scored (see zero/{f}/RESULTS.md); no branch for it", flush=True)
+            return False
+    return True
+
+
+def branches(t: Path, env: Path, a, fams: list, metric: str):
+    """The zero runs one after another, and each family's branch as soon as its zero run is done, so a slow zero run
+    holds back no other family's branch; free-par once every zero run is done (it starts from the best of them all).
+    The branches go one at a time, or all at once with --parallel (each logged to .tsf/<branch>.log). Every run lands
+    manually and its accepted code is merged as soon as it ends: zero runs commit meanwhile, so an automatic landing's
+    fast-forward could be refused. Commits, merges and run starts share one lock, as AutoHelix refuses to start on a
+    checkout with staged files. Returns (the branches run, the failed ones, unscored families included)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    (t / ".tsf").mkdir(exist_ok=True)
-    runs = t / ".autohelix/runs"
-    before = set(runs.glob("*"))
+    lock, ready, zero = threading.Lock(), queue.Queue(), {"unscored": [], "error": None}
+
+    def zeros():
+        try:
+            for f in fams:
+                if zero_run(t, env, f, lock):
+                    ready.put(f)
+                else:
+                    zero["unscored"].append(f)
+            if len(zero["unscored"]) < len(fams) and not getattr(a, "no_free", False) and not a.family:
+                with lock:  # --family: only those families
+                    free = free_start(t, "free-par", metric)
+                if free:
+                    ready.put("free-par")
+        except BaseException as e:  # noqa: BLE001 -- raised in the caller, once the branches started so far have ended
+            zero["error"] = e
+        finally:
+            ready.put(None)
+
+    parallel = getattr(a, "parallel", False)
 
     def one(f):
-        with open(t / ".tsf" / f"{f}.log", "w") as log:
-            return autohelix_run(t, env, f, a, land_manual=True, log=log)
+        run = {}
+        with open(t / ".tsf" / f"{f}.log", "w") if parallel else contextlib.nullcontext() as log:
+            rc = autohelix_run(t, env, f, a, land_manual=True, log=log, lock=lock, run=run)
+        with lock:  # a failed run may still have accepted steps
+            return merge_run(t, f, run.get("dir")) or rc
 
-    print(f"branches at once: {', '.join(fams)} (logs: .tsf/<family>.log)", flush=True)
-    with ThreadPoolExecutor(len(fams)) as ex:
-        rcs = dict(zip(fams, ex.map(one, fams)))
-    failed = [f for f, rc in rcs.items() if rc]
-    for d in sorted(set(runs.glob("*")) - before):
-        f = next((x for x in fams if f"-{x}-" in d.name), None)
-        ref = f"refs/autohelix/{d.name}"
-        if f is None or subprocess.run([*GIT, "-C", str(t), "rev-parse", "-q", "--verify", ref],
-                                       capture_output=True, check=False).returncode:
-            continue  # no accepted code
-        if subprocess.run([*GIT, "-C", str(t), "merge", "--no-edit", "-q", ref], capture_output=True, check=False).returncode:
-            subprocess.run([*GIT, "-C", str(t), "merge", "--abort"], check=False)
-            print(f"{f}: its accepted code ({ref}) did not merge cleanly; merge it by hand", flush=True)
-            failed.append(f)
-    return failed
+    zt = threading.Thread(target=zeros, daemon=True)
+    zt.start()
+    todo, rcs = [], {}
+    with ThreadPoolExecutor(len(fams) + 1 if parallel else 1) as ex:  # one at a time: in the order they got ready
+        while (f := ready.get()) is not None:
+            print(f"{f}: branch {'starts' if parallel else 'queued'}"
+                  + (f" (log: .tsf/{f}.log)" if parallel else ""), flush=True)
+            todo.append(f)
+            rcs[f] = ex.submit(one, f)
+    zt.join()
+    failed = zero["unscored"] + [f for f in todo if rcs[f].result()]
+    if zero["error"]:
+        raise zero["error"]
+    return todo, failed
+
+
+def merge_run(t: Path, f: str, rd) -> int:
+    """A manually landing run's accepted code (refs/autohelix/<run>) merged into the task's branch; 0, or 1 when the
+    merge failed (each branch edits only its own recipe, so it should not)."""
+    ref = f"refs/autohelix/{rd.name}" if rd else None
+    if ref is None or subprocess.run([*GIT, "-C", str(t), "rev-parse", "-q", "--verify", ref],
+                                     capture_output=True, check=False).returncode:
+        return 0  # no run, or no accepted code
+    if subprocess.run([*GIT, "-C", str(t), "merge", "--no-edit", "-q", ref], capture_output=True, check=False).returncode:
+        subprocess.run([*GIT, "-C", str(t), "merge", "--abort"], check=False)
+        print(f"{f}: its accepted code ({ref}) did not merge cleanly; merge it by hand", flush=True)
+        return 1
+    return 0
 
 
 def cmd_batch(a):
