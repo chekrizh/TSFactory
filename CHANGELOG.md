@@ -9,6 +9,11 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 - `tsf setup`: when installing the lock fails, the error names the lock's architecture and the Python's, so a lock
   for another machine (an x86_64 uv under Rosetta on an Apple Silicon Mac) is plain. `TSF_LOCK` points at a lock of
   your own.
+- Blends: each member's forecast on a window is cached on disk (`~/.cache/tsfactory/blend`, `TSF_BLEND_CACHE` sets
+  the folder, `off` turns it off), keyed by the member's recipe or script, the window's files, the task's settings and
+  the kit's code. A step of the ensemble branch that only reweights or recombines the members refits nothing: on
+  favorita a step's checks went from 2.5–3.5 h (a neural member refit on every window) to seconds, with the same
+  scores.
 
 ## 0.2.1 (2026-12-12)
 
