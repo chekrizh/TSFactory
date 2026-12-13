@@ -7,9 +7,11 @@ for probabilistic recipes, the quantiles `T|q`. Every model is fitted on this wi
 Everything in train_config.yaml is resolved generically against Darts, so any Darts model, transformer, likelihood,
 torch loss or Lightning callback can be named by class. See train_config.yaml for the recipe format.
 """
+import hashlib
 import itertools
 import json
 import os
+import pickle
 import random
 import shutil
 import subprocess
@@ -663,6 +665,73 @@ def run_recipe(cfg, meta, wdir):
     return pd.concat(rows, ignore_index=True), methods, mrows
 
 
+BLEND_OUT = {"forecast.csv", "methods.csv", "members.csv"}  # what forecast.py writes into a window: not an input
+
+
+def files_hash(h, paths, root):
+    for p in sorted(paths):
+        h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+
+
+def blend_cache_get(m, base, wdir):
+    """(cached (forecast, methods) or None, key) of one blend member on one window. A member's forecast depends only
+    on its recipe or script folder, the window's input files, the task's settings and this kit's code: the key hashes
+    all of them, so a reweighted or recombined blend reuses its members' forecasts across processes, windows and
+    AutoHelix copies, and any change to a member, its data or the kit refits it. $TSF_BLEND_CACHE: the folder
+    (default ~/.cache/tsfactory/blend); `off` turns the cache off."""
+    root = os.environ.get("TSF_BLEND_CACHE") or str(Path.home() / ".cache/tsfactory/blend")
+    if root == "off":
+        return None, None
+    src = base / (m.get("script") or m["recipe"])
+    h = hashlib.sha256(src.name.encode())  # a script's folder may hold other members' scripts: which one runs
+    files_hash(h, [src] if "recipe" in m else [p for p in src.parent.rglob("*") if p.is_file()
+                                              and "__pycache__" not in p.parts], src.parent)
+    files_hash(h, [p for p in wdir.iterdir() if p.is_file() and p.name not in BLEND_OUT], wdir)
+    files_hash(h, [p for p in [Path("settings.yaml")] if p.exists()], Path("."))
+    files_hash(h, [p for p in list(HERE.glob("*.py")) + list(HERE.glob("stages/*.py"))], HERE)
+    key = Path(root) / f"{h.hexdigest()}.pkl"
+    try:
+        return pd.read_pickle(key), key
+    except (OSError, EOFError, pickle.UnpicklingError):
+        return None, key
+
+
+def blend_cache_put(key, value):
+    """Whole or not at all (another check may read it meanwhile); a folder it may not write (the agent's sandbox):
+    no cache, no error."""
+    if key is None:
+        return
+    try:
+        key.parent.mkdir(parents=True, exist_ok=True)
+        tmp = key.with_suffix(f".{os.getpid()}.tmp")
+        pd.to_pickle(value, tmp)
+        os.replace(tmp, key)
+    except OSError:
+        pass
+
+
+def blend_member(m, meta, wdir, base):
+    """(forecast frame, methods rows) of one blend member on one window, from the cache when it holds it."""
+    hit, key = blend_cache_get(m, base, wdir)
+    if hit is not None:
+        return hit
+    if "script" in m:
+        with tempfile.TemporaryDirectory() as tmp:
+            tw = Path(tmp) / wdir.name
+            shutil.copytree(wdir, tw)
+            (tw / "forecast.csv").unlink(missing_ok=True)
+            if subprocess.run([sys.executable, str(base / m["script"]), str(tw)], check=False).returncode:
+                sys.exit(f"blend: member script {m['script']} failed")
+            out = pd.read_csv(tw / "forecast.csv", parse_dates=[meta["timestamp_column"]]), []
+    else:
+        sub = yaml.safe_load((base / m["recipe"]).read_text()) or {}
+        if "blend" in sub:
+            sys.exit(f"blend: member {m['recipe']} is a blend itself; list its members instead")
+        out = run_recipe(sub, meta, wdir)[:2]
+    blend_cache_put(key, out)
+    return out
+
+
 def blend(cfg, meta, wdir, base):
     """`blend:` the weighted mean of its members' forecasts (`combine: median`: the weighted median, metrics.wmedian).
     A member is {recipe: path, weight} (run here, in this process, as a recipe of its own: its tune, its ensemble) or
@@ -673,19 +742,8 @@ def blend(cfg, meta, wdir, base):
     idc, tsc = meta["id_column"], meta["timestamp_column"]
     fcs, ws, methods = [], [], []
     for m in cfg["blend"]:
-        if "script" in m:
-            with tempfile.TemporaryDirectory() as tmp:
-                tw = Path(tmp) / wdir.name
-                shutil.copytree(wdir, tw)
-                (tw / "forecast.csv").unlink(missing_ok=True)
-                if subprocess.run([sys.executable, str(base / m["script"]), str(tw)], check=False).returncode:
-                    sys.exit(f"blend: member script {m['script']} failed")
-                fc = pd.read_csv(tw / "forecast.csv", parse_dates=[tsc])
-        else:
-            sub = yaml.safe_load((base / m["recipe"]).read_text()) or {}
-            if "blend" in sub:
-                sys.exit(f"blend: member {m['recipe']} is a blend itself; list its members instead")
-            fc, mth, _ = run_recipe(sub, meta, wdir)
+        fc, mth = blend_member(m, meta, wdir, base)
+        if "recipe" in m:
             methods += [{**r, "member": f"{m['recipe']}:{r['member']}"} for r in mth]
         fcs.append(fc.astype({idc: str}).set_index([idc, tsc]))
         ws.append(float(m["weight"]))

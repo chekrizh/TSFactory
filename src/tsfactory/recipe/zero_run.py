@@ -225,7 +225,7 @@ def main():
         lvl = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
     (ROOT / "recipes").mkdir(exist_ok=True)
-    start = best or next(r["model"] for r in rows if not r["status"].startswith("not run: weights"))  # none scored: the family's first (cheapest) model, unscored
+    start = best or next(r["model"] for r in rows if not r["status"].startswith("not run"))  # none scored: the family's first (cheapest) model that ran, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
         "# Edit this file in place with your file-editing tool. Every key: kit/MENU.md.\n"
         + (out / "recipes" / f"{start}.yaml").read_text())

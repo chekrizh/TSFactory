@@ -99,6 +99,9 @@ def sh(*cmd, **kw):
 
 
 def lock() -> Path:
+    """TSF_LOCK overrides it (a lock of your own, e.g. for another architecture)."""
+    if os.environ.get("TSF_LOCK"):
+        return Path(os.environ["TSF_LOCK"]).expanduser().resolve()
     return RECIPE / ("requirements.lock" if sys.platform == "darwin" else "requirements-linux.lock")
 
 
@@ -148,8 +151,16 @@ def build_env(env: Path):
     shutil.rmtree(env, ignore_errors=True)
     uv = find_uv_bin()
     sh(uv, "venv", "-q", "--python", "3.12", env)
-    sh(uv, "pip", "install", "--python", env / "bin/python", "-r", lock(), autohelix_spec())  # no -q: a long silent
-    # download looks like a hang
+    try:  # no -q: a long silent download looks like a hang
+        sh(uv, "pip", "install", "--python", env / "bin/python", "-r", lock(), autohelix_spec())
+    except Failed as e:  # say which lock met which machine: a lock for another architecture fails to resolve
+        py = ""
+        with contextlib.suppress(OSError):
+            py = subprocess.run([env / "bin/python", "-c", "import platform; print(platform.machine())"],
+                                capture_output=True, text=True, check=False).stdout.strip()
+        raise Failed(f"{e}\nThe lock used, {lock().name}, says: {lock().read_text().splitlines()[0].lstrip('# ')}\n"
+                     f"The environment's Python is {sys.platform} {py or '?'}: if they differ, run tsf with a uv and "
+                     "Python of the lock's architecture, or set TSF_LOCK to a lock for this one") from None
     relink_libomp(env)
     (env / ".ready").write_text(autohelix_spec() + "\n")
 

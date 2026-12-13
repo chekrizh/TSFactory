@@ -30,3 +30,22 @@ def test_free_folder_validates_as_its_recipe(tmp_path):
     assert score(tmp_path, FORECAST="free_par/forecast.py") == want
     (tmp_path / "b.yaml").write_text("blend: [{script: free_par/forecast.py, weight: 1}]\n")
     assert score(tmp_path, RECIPE=str(tmp_path / "b.yaml")) == want  # a script member of a blend (the pool's form)
+
+
+def test_blend_reuses_member_forecasts_from_the_cache(tmp_path):
+    """A reweighted blend scores the same from the cache as refitted; a changed member gets a new cache entry."""
+    first_days(tmp_path, n_ids=2, cuts=2, recipe=RECIPE)
+    (tmp_path / "a.yaml").write_text(RECIPE)
+    (tmp_path / "b.yaml").write_text("model: {class: NaiveMean, params: {}}\n")
+    (tmp_path / "b1.yaml").write_text("blend: [{recipe: a.yaml, weight: 1}, {recipe: b.yaml, weight: 1}]\n")
+    (tmp_path / "b2.yaml").write_text("blend: [{recipe: a.yaml, weight: 3}, {recipe: b.yaml, weight: 1}]\n")
+    cache = tmp_path / "cache"
+    score(tmp_path, RECIPE=str(tmp_path / "b1.yaml"), TSF_BLEND_CACHE=str(cache))
+    n = len(list(cache.glob("*.pkl")))
+    assert n > 0
+    cached = score(tmp_path, RECIPE=str(tmp_path / "b2.yaml"), TSF_BLEND_CACHE=str(cache))
+    assert len(list(cache.glob("*.pkl"))) == n  # only reweighted: nothing new fitted
+    assert cached == score(tmp_path, RECIPE=str(tmp_path / "b2.yaml"), TSF_BLEND_CACHE="off")
+    (tmp_path / "b.yaml").write_text("model: {class: NaiveDrift, params: {}}\n")
+    score(tmp_path, RECIPE=str(tmp_path / "b2.yaml"), TSF_BLEND_CACHE=str(cache))
+    assert len(list(cache.glob("*.pkl"))) > n  # a changed member is refitted
