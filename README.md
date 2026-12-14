@@ -106,7 +106,9 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
 `--foreground` to watch one in the terminal.
 
 A Claude Code agent runs inside Claude Code's own sandbox: its commands run without asking, but they can write only
-to its working copy of the task and to the caches (shared environment, model weights); the network stays open for
+to its working copy of the task (and the temp folder), not to the shared environment, the model weights or anything
+else; it reads them as before. A model whose weights are not cached yet is downloaded by the checks and the zero run,
+not by the agent. The network stays open for
 external data. That is why tsf works from a chat that checks permissions: AutoHelix starts the agent with
 `--dangerously-skip-permissions`, which Claude Code does not grant to an agent started from such a chat. On Linux the
 sandbox needs `bubblewrap` and `socat` (`tsf setup` warns when they are missing). A run whose agent is refused anyway

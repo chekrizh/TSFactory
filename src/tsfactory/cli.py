@@ -338,7 +338,8 @@ DENIED = "agent was denied permissions"
 WATCH = 10  # seconds between looks at a running AutoHelix run's agent logs
 def denied(log: Path) -> bool:
     """The agent's log (Claude Code's stream-json) shows it could not work: its result's permission_denials hold a refused
-    file edit, or 3 or more refused commands making at least half of its tool calls. A few refused commands are normal
+    file edit in its working copy (one outside is refused by design: sandbox_settings), or 3 or more refused commands
+    making at least half of its tool calls. A few refused commands are normal
     in the sandbox (the agent retries them in another form and goes on: favorita 2026-12-11, 2-5 refusals among ~25
     calls per iteration of agents that worked), so they are not flagged. Its permission mode says nothing: a sandboxed agent started from a chat
     reports `default` and works. Other CLIs' logs have none: never flagged."""
@@ -346,7 +347,14 @@ def denied(log: Path) -> bool:
         lines = log.read_text(errors="replace").splitlines()
     except OSError:
         return False
+    cwd = ""
+    def mine(x):  # a refused edit of a file in the agent's working copy (or with no path given)
+        p = str((x.get("tool_input") or {}).get("file_path") or "")
+        return not (cwd and os.path.isabs(p)) or p.startswith(cwd.rstrip("/") + "/")
     for x in lines:
+        if '"cwd"' in x and '"init"' in x:
+            with contextlib.suppress(ValueError):
+                cwd = json.loads(x).get("cwd") or cwd
         if '"permission' not in x:
             continue
         try:
@@ -355,7 +363,9 @@ def denied(log: Path) -> bool:
             continue
         d = e.get("permission_denials") or []
         calls = sum(y.count('"type":"tool_use"') + y.count('"type": "tool_use"') for y in lines)
-        if (len(d) >= 3 and len(d) * 2 >= calls) or any(x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") for x in d if isinstance(x, dict)):
+        if (len(d) >= 3 and len(d) * 2 >= calls) or any(
+                x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") and mine(x)
+                for x in d if isinstance(x, dict)):
             return True
     return False
 
@@ -364,19 +374,18 @@ def sandbox_settings() -> dict:
     """The settings every Claude Code agent of the task starts with (AutoHelix merges its own hooks into them). Why:
     AutoHelix starts the agent with --dangerously-skip-permissions, but a `claude` started from a Claude Code chat that
     checks permissions does not get that skip, and every edit and command would be refused. In the sandbox its shell
-    commands run without asking but can write only to its working copy, the temp folder and the caches below (the
-    shared environment, model weights, uv, AutoHelix's copies); the network stays open (external data); its file
-    tools are allowed by name; worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
+    commands run without asking but can write only to its working copy (AutoHelix starts it in a copy of the task)
+    and Claude Code's own per-user temp folder ($TMPDIR): nothing else, not the shared environment, the model weights
+    or other tasks. They read as before (the shared environment, cached model weights); a model whose weights are not
+    cached yet cannot be downloaded by the agent, only by the checks and the zero run, which run outside the sandbox.
+    It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only its working copy: the permission mode that skips every check
+    (AutoHelix starts the agent with it) is switched off, so a file outside is refused, not asked for (`claude -p`).
+    The network stays open (external data, web tools allowed); worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
     agents in copies of the task (its report step), where a task-relative file would be missing."""
-    home = str(Path.home())
-    def short(p):  # ~ keeps the configs the same on every machine in the usual case
-        return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    write = {str(cache), str(env_dir().parent)}
-    write |= {os.environ[v] for v in ("HF_HOME", "UV_CACHE_DIR", "AUTOHELIX_COPIES_ROOT") if os.environ.get(v)}
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                        "network": {"allowedDomains": ["*"]}, "filesystem": {"allowWrite": sorted(map(short, write))}},
-            "permissions": {"allow": ["Edit", "Write"]},
+                        "network": {"allowedDomains": ["*"]}},
+            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "WebFetch", "WebSearch"],
+                            "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
             # outside the sandbox with the recipe's n_jobs.

@@ -194,7 +194,7 @@ runs, `--cost` = 5 / 30 = 0.16 (rounded down), total 30 x $0.16 = $4.80.
    with its log; check it every few minutes rather than in a tight loop, and
    don't start the command again while it runs (tsf refuses anyway).
    Running them from this chat is fine: tsf starts each Claude Code agent in
-   Claude Code's sandbox (writes only in its copy of the task and the caches,
+   Claude Code's sandbox (writes only in its copy of the task and the temp folder,
    network open), so your session's permission checks don't refuse it. If
    `tsf status` says an agent was denied permissions, the run has stopped:
    tell the user (on Linux, bubblewrap and socat must be installed).

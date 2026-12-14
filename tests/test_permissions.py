@@ -41,9 +41,10 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     s = cli.sandbox_settings()
     assert s["sandbox"]["enabled"] and s["sandbox"]["autoAllowBashIfSandboxed"]
     assert s["sandbox"]["allowUnsandboxedCommands"] is False and s["sandbox"]["network"]["allowedDomains"] == ["*"]
-    assert str(tmp_path / "hf") in s["sandbox"]["filesystem"]["allowWrite"]
-    assert "~/.cache/tsfactory" in s["sandbox"]["filesystem"]["allowWrite"] or str(cli.env_dir().parent) in s["sandbox"]["filesystem"]["allowWrite"]
-    assert s["permissions"]["allow"] == ["Edit", "Write"]
+    assert "filesystem" not in s["sandbox"]  # writes: only the agent's working copy (and Claude Code's temp folder)
+    # file tools: only the working copy, and no mode that skips the checks (AutoHelix's --dangerously-skip-permissions)
+    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "WebFetch", "WebSearch"],
+                                "disableBypassPermissionsMode": "disable"}
     assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0"}
 
 
@@ -58,6 +59,11 @@ def test_denied_reads_claude_code_logs(tmp_path):
     assert not cli.denied(write_log(tmp_path / "b.log", INIT_DEFAULT, RESULT_OK))  # sandboxed: default and fine
     assert not cli.denied(write_log(tmp_path / "c.log", INIT_SKIP, RESULT_OK))
     assert not cli.denied(tmp_path / "missing.log")
+    init = {**INIT_DEFAULT, "cwd": "/copies/iter-1"}  # an edit outside the working copy is refused by design: not flagged
+    outside = {"type": "result", "permission_denials": [{"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.py"}}]}
+    assert not cli.denied(write_log(tmp_path / "g.log", init, outside))
+    inside = {"type": "result", "permission_denials": [{"tool_name": "Edit", "tool_input": {"file_path": "/copies/iter-1/r.yaml"}}]}
+    assert cli.denied(write_log(tmp_path / "h.log", init, inside))
     bash1 = {"type": "result", "permission_denials": [{"tool_name": "Bash"}]}  # one refused command: retried, not flagged
     assert not cli.denied(write_log(tmp_path / "d.log", INIT_DEFAULT, bash1))
     assert cli.denied(write_log(tmp_path / "e.log", INIT_DEFAULT, {"type": "result", "permission_denials": [{"tool_name": "Bash"}] * 3}))
