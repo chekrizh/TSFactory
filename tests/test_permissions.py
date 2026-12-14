@@ -35,6 +35,17 @@ def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
         named = ['extra_args: ["--settings", "{\\"sandbox\\": {\\"enabled\\": true' in c for c in cfgs]
         assert all(named) if agent == "claude-code" else not any(named)
         assert all("--strict-mcp-config" in c for c in cfgs) if agent == "claude-code" else True
+        prep = (t / "autohelix/prep/config.yaml").read_text()
+        scoring = [c for c in cfgs if "score_server.py" in c]  # the recipe branches' `score` tool; not the prep agent
+        assert (len(scoring) == len(cfgs) - 1 and "score_server.py" not in prep) if agent == "claude-code" else not scoring
+        if agent == "claude-code":  # the server answers in the new task, as tsf train checks before starting
+            env_dir = tmp_path / "env"
+            (env_dir / "bin").mkdir(parents=True, exist_ok=True)
+            (env_dir / "bin/python").unlink(missing_ok=True)
+            (env_dir / "bin/python").symlink_to(sys.executable)
+            assert cli.score_server_ok(t, env_dir) == ""
+            (t / "kit/score_server.py").write_text("print('not a server')\n")
+            assert "does not answer" in cli.score_server_ok(t, env_dir)
         assert "{extra_args}" not in "".join(cfgs)
 
 
@@ -49,7 +60,7 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     assert draft.startswith("Edit(//")
     assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch"],
                                 "disableBypassPermissionsMode": "disable"}
-    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0"}
+    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}  # validate.py names the tool
 
 
 def write_log(path, *events):

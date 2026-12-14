@@ -20,14 +20,15 @@ goal: |
   decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
   Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
   You may score variants yourself on the inner windows (as many as the validation windows, right before them):
-  `RECIPE=recipes/{family}.yaml python kit/validate.py --inner`. In your sandbox joblib runs in one process, so it is
-  slower than the checks; watch the time limit. The checks after the iteration score the validation windows, which
-  you never see.
+  the `score` tool (mcp__tsf__score) with {"recipe": "recipes/{family}.yaml"} runs them as the checks do, with
+  worker processes and the GPU; one try at a time, each within your time limit. The checks after the iteration score
+  the validation windows, which you never see. (No such tool, outside Claude Code: `RECIPE=recipes/{family}.yaml
+  python kit/validate.py --inner`.)
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
   otherwise it is discarded.
   Do not install packages: the environment is prebuilt.
-  Your own commands run in a sandbox without worker processes (joblib runs in one process there): do not lower n_jobs
-  in the recipe for that; the checks run outside the sandbox. Put multi-statement Python in a file and run one
+  Your own commands may run in a sandbox without worker processes (joblib runs in one process there; Claude Code's
+  then refuses `python kit/validate.py`: score with the tool). Do not lower n_jobs in the recipe for the sandbox. Put multi-statement Python in a file and run one
   command per shell call (no `;` or `&&` chains): the sandbox asks approval for compound commands, and nobody answers.
 
 gates:

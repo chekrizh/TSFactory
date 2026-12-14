@@ -139,7 +139,7 @@ tune: null                 # tuning of any recipe values, by the whole recipe's 
                            # paths: model.params.num_leaves, ensemble.models.0.params.n_epochs, target.1.diff,
                            # post.0.shrink_to_last.k, covariates.steps.0.fourier.0.k. grid tries every combination
                            # (lists only); optuna tries n_trials (TPE). Cost: candidates x windows x one fit, per
-                           # validation window (a learned ensemble adds its inner fits per member per candidate): `validate.py --windows 1` prints the time of one candidate and an estimate
+                           # validation window (a learned ensemble adds its inner fits per member per candidate): the `score` tool with "windows": 1 prints the time of one candidate and an estimate
 guard: {max_ratio_to_last: 3}  # always on: every member forecast and the final forecast that is NaN, inf or explosive
                            # (|point forecast| above 3 x the last season's largest |value|) is replaced by the fallback
                            # forecast and recorded in methods.csv. Why 3: a forecast that far above anything recent is

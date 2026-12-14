@@ -46,6 +46,10 @@ targets, known = meta["target_columns"], meta["known_dynamic_columns"]
 metric = meta.get("metric") or "MASE"
 qlevels = list(meta.get("quantile_levels") or [])  # WQL scores these columns (`T|q`) of forecast.csv
 ap = argparse.ArgumentParser()
+if os.environ.get("TSF_AGENT_SHELL"):  # set in the agent's sandboxed shell (cli.sandbox_settings): no workers, no GPU
+    sys.exit("validate.py does not run in your shell (its sandbox has no worker processes and no GPU, so a try would "
+             "be several times slower): score with the `score` tool (mcp__tsf__score) instead, e.g. "
+             '{"recipe": "recipes/<family>.yaml"}, {"folder": "<free folder>"}, or add "windows": 1 for timing')
 BASELINES = ("last_value", "seasonal_naive", "drift", "mean")
 
 

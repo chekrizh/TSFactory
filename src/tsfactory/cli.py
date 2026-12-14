@@ -55,7 +55,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py")
+                "dwabi.py", "score_server.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -404,7 +404,38 @@ def sandbox_settings(task: Path) -> dict:
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
             # outside the sandbox with the recipe's n_jobs.
-            "env": {"JOBLIB_MULTIPROCESSING": "0"}}
+            # TSF_AGENT_SHELL: validate.py refuses to run in the agent's shell and names the `score` tool (score_mcp)
+            "env": {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}}
+
+
+def seconds(limit: str) -> float:
+    """A time limit as the configs write it (2h, 90m, 600s, 600) in seconds."""
+    return float(limit[:-1]) * {"s": 1, "m": 60, "h": 3600}[limit[-1]] if limit[-1] in "smh" else float(limit)
+
+
+def score_mcp(agent_timeout: str) -> str:
+    """--mcp-config for the recipe branches' Claude Code agents: kit/score_server.py, the `score` tool. Claude Code starts
+    it outside its sandbox, in the agent's working copy, with `python` from the shared environment (first on PATH),
+    so the agent's tries on the inner windows get worker processes and the GPU. Its per-server timeout is the turn
+    limit: a long try is not cut as idle (stdio default: 30 minutes); the server stops a try itself before the turn
+    ends."""
+    return json.dumps({"mcpServers": {"tsf": {"type": "stdio", "command": "python",
+                                              "args": ["kit/score_server.py", "--turn", agent_timeout],
+                                              "timeout": int(seconds(agent_timeout) * 1000)}}})
+
+
+def score_server_ok(t: Path, env: Path) -> str:
+    """The scoring tool's server answers in the task (as Claude Code starts it, from the shared environment): '' or
+    what went wrong. Without it the recipe agents could not score their variants (their shell refuses validate.py)."""
+    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    try:
+        r = subprocess.run(["python", f"{KIT}/score_server.py"], cwd=t, env=in_env(env), capture_output=True,
+                           text=True, timeout=60, input="".join(json.dumps(m) + "\n" for m in msgs))
+        tools = [x["name"] for x in json.loads(r.stdout.splitlines()[-1])["result"]["tools"]]
+    except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as e:
+        return f"the scoring tool's server (kit/score_server.py) does not answer: {type(e).__name__} {e}"
+    return "" if tools == ["score"] else f"the scoring tool's server lists {tools}, not ['score']"
 
 
 def sandbox_tools() -> str:
@@ -455,8 +486,9 @@ def make_task(t: Path, a):
     shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
     # --strict-mcp-config: none of the person's own MCP servers (mail, calendar, ...) reach the agents
-    extra = (f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings(t)), '--strict-mcp-config'])}\n"
-             if claude else "")
+    args = ["--settings", json.dumps(sandbox_settings(t)), "--strict-mcp-config"]
+    extra = f"  extra_args: {json.dumps(args)}\n" if claude else ""  # prep: no scoring tool
+    recipe_extra = f"  extra_args: {json.dumps(args + ['--mcp-config', score_mcp(a.agent_timeout)])}\n" if claude else ""
     (t / "autohelix/prep").mkdir(parents=True)
     (t / "autohelix/prep/config.yaml").write_text(render(
         PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
@@ -464,7 +496,8 @@ def make_task(t: Path, a):
     for family in FAMILIES:
         (t / "autohelix" / family).mkdir()
         (t / "autohelix" / family / "config.yaml").write_text(render(
-            RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
+            RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout,
+            extra_args=recipe_extra,
             pipeline_timeout=a.pipeline_timeout, model=a.model or ("claude-sonnet-5-5" if claude else "")))
     sh(*GIT, "-C", t, "init", "-q", "-b", "main")
     commit(t, f"Task: raw files, request, TSFactory kit (AutoHelix {autohelix_spec()})")
@@ -519,6 +552,9 @@ def train(t: Path, env: Path, a) -> list:
 def train_locked(t: Path, env: Path, a) -> list:
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
+    if (any("score_server.py" in c.read_text() for c in (t / "autohelix").glob("*/config.yaml"))
+            and (why := score_server_ok(t, env))):
+        raise Failed(f"{why}: the agents could not score their variants; not started")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
     metric = json.loads((t / "data/task.json").read_text()).get("metric") or "MASE"
     for f in FAMILIES:  # the branch goal names the task metric; tsf init wrote the goal before the passport existed
