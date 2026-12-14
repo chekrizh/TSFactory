@@ -439,7 +439,9 @@ def make_task(t: Path, a):
     task_settings.save(t, dict(task_settings.DEFAULT))
     shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
-    extra = f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings())])}\n" if claude else ""
+    # --strict-mcp-config: none of the person's own MCP servers (mail, calendar, ...) reach the agents
+    extra = (f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings()), '--strict-mcp-config'])}\n"
+             if claude else "")
     (t / "autohelix/prep").mkdir(parents=True)
     (t / "autohelix/prep/config.yaml").write_text(render(
         PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,

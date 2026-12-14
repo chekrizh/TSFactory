@@ -33,6 +33,7 @@ def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
         assert len(cfgs) > 1
         named = ['extra_args: ["--settings", "{\\"sandbox\\": {\\"enabled\\": true' in c for c in cfgs]
         assert all(named) if agent == "claude-code" else not any(named)
+        assert all("--strict-mcp-config" in c for c in cfgs) if agent == "claude-code" else True
         assert "{extra_args}" not in "".join(cfgs)
 
 
