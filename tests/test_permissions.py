@@ -58,7 +58,8 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     # file tools: only the working copy, and no mode that skips the checks (AutoHelix's --dangerously-skip-permissions)
     draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
     assert draft.startswith("Edit(//")
-    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch"],
+    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch",
+                                          "mcp__tsf__score"],
                                 "disableBypassPermissionsMode": "disable"}
     assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}  # validate.py names the tool
 

@@ -399,7 +399,7 @@ def sandbox_settings(task: Path) -> dict:
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
                         "network": {"allowedDomains": ["*"]}},
             "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft,
-                                      "WebFetch", "WebSearch"],
+                                      "WebFetch", "WebSearch", "mcp__tsf__score"],  # score_mcp's tool
                             "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
