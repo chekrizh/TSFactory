@@ -2,6 +2,7 @@
 sandbox: tsf gives every Claude Code agent the sandbox settings, and a run whose agent is refused anyway stops after
 that iteration and says so."""
 import json
+import shutil
 import sys
 import types
 
@@ -39,12 +40,14 @@ def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
 
 def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
-    s = cli.sandbox_settings()
+    s = cli.sandbox_settings(tmp_path / "t")
     assert s["sandbox"]["enabled"] and s["sandbox"]["autoAllowBashIfSandboxed"]
     assert s["sandbox"]["allowUnsandboxedCommands"] is False and s["sandbox"]["network"]["allowedDomains"] == ["*"]
     assert "filesystem" not in s["sandbox"]  # writes: only the agent's working copy (and Claude Code's temp folder)
     # file tools: only the working copy, and no mode that skips the checks (AutoHelix's --dangerously-skip-permissions)
-    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "WebFetch", "WebSearch"],
+    draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
+    assert draft.startswith("Edit(//")
+    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch"],
                                 "disableBypassPermissionsMode": "disable"}
     assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0"}
 
@@ -108,3 +111,23 @@ def test_run_is_stopped_after_the_refused_iteration(tmp_path, monkeypatch):
     a = types.SimpleNamespace(iterations="10", command="train", time=None, cost=None)
     assert cli.autohelix_run(t, e, "statistical", a) == 1  # stopped: counts as failed
     assert "agent was denied permissions" in (t / ".autohelix/runs/r1/stopped").read_text()
+
+
+def test_unsaved_run_summary_is_reported(tmp_path, capsys, monkeypatch):
+    """AutoHelix's summary agent ran (logs/report.log) but its draft was not saved (no report.md): tsf says so."""
+    env, t = tmp_path / "env", tmp_path / "t"
+    (env / "bin").mkdir(parents=True)
+    (t / ".autohelix/runs").mkdir(parents=True)
+    fake = env / "bin/autohelix"
+    fake.write_text("#!/bin/sh\nmkdir -p .autohelix/runs/r1/logs && echo summary > .autohelix/runs/r1/logs/report.log\n"
+                    "[ -n \"$SAVED\" ] && mkdir -p .autohelix/runs/r1/.internal && echo text > .autohelix/runs/r1/report.md && echo {} > .autohelix/runs/r1/.internal/report.json\nexit 0\n")
+    fake.chmod(0o755)
+    a = types.SimpleNamespace(iterations=1, time=None, cost=None, command="prep")
+    with open(tmp_path / "log", "w") as log:
+        assert cli.autohelix_run(t, env, "prep", a, log=log) == 0
+    assert "run summary was not saved" in capsys.readouterr().out
+    shutil.rmtree(t / ".autohelix/runs/r1")
+    monkeypatch.setenv("SAVED", "1")
+    with open(tmp_path / "log", "w") as log:
+        assert cli.autohelix_run(t, env, "prep", a, log=log) == 0
+    assert "run summary was not saved" not in capsys.readouterr().out

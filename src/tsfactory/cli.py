@@ -326,8 +326,16 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
             subprocess.run([str(env / "bin/autohelix"), "stop", rd.name, "--why", DENIED], cwd=t, env=in_env(env),
                            check=False)
             stopped = True
+    rd = rd or mine()
     if run is not None:
-        run["dir"] = rd or mine()
+        run["dir"] = rd
+    # AutoHelix's run summary (sandbox_settings' one exception): its agent ran (its log is there) but AutoHelix did not
+    # record a saved summary after it (.internal/report.json, written once report.md is in place): the draft was not
+    # saved, and the run page shows no summary.
+    if rd and (rl := rd / "logs/report.log").exists() and (
+            not (ri := rd / ".internal/report.json").exists() or ri.stat().st_mtime < rl.stat().st_mtime):
+        print(f"{config}: WARNING: AutoHelix's run summary was not saved (see {rl}); the run page shows no summary. "
+              "If AutoHelix was updated, the draft's path in sandbox_settings() may be out of date.", flush=True)
     return p.returncode or int(stopped)
 
 
@@ -370,7 +378,7 @@ def denied(log: Path) -> bool:
     return False
 
 
-def sandbox_settings() -> dict:
+def sandbox_settings(task: Path) -> dict:
     """The settings every Claude Code agent of the task starts with (AutoHelix merges its own hooks into them). Why:
     AutoHelix starts the agent with --dangerously-skip-permissions, but a `claude` started from a Claude Code chat that
     checks permissions does not get that skip, and every edit and command would be refused. In the sandbox its shell
@@ -381,10 +389,17 @@ def sandbox_settings() -> dict:
     It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only its working copy: the permission mode that skips every check
     (AutoHelix starts the agent with it) is switched off, so a file outside is refused, not asked for (`claude -p`).
     The network stays open (external data, web tools allowed); worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
-    agents in copies of the task (its report step), where a task-relative file would be missing."""
+    agents in copies of the task (its report step), where a task-relative file would be missing.
+    One exception, temporary, for AutoHelix 0.2.0 report.py; remove when AutoHelix writes the summary inside its copy:
+    AutoHelix's summary agent (end of each segment, in a copy of its own) writes its draft by absolute path into this
+    task's run folder, `.autohelix/runs/<run>/.internal/report.draft.md`; it may write exactly that file there (an Edit rule:
+    a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
+    The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
+    draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
                         "network": {"allowedDomains": ["*"]}},
-            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "WebFetch", "WebSearch"],
+            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft,
+                                      "WebFetch", "WebSearch"],
                             "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
@@ -440,7 +455,7 @@ def make_task(t: Path, a):
     shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
     # --strict-mcp-config: none of the person's own MCP servers (mail, calendar, ...) reach the agents
-    extra = (f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings()), '--strict-mcp-config'])}\n"
+    extra = (f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings(t)), '--strict-mcp-config'])}\n"
              if claude else "")
     (t / "autohelix/prep").mkdir(parents=True)
     (t / "autohelix/prep/config.yaml").write_text(render(
