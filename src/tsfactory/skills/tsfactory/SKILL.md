@@ -110,7 +110,9 @@ Before `tsf init`, one message, in this order:
    Ask a fourth only if the files can't answer it and it changes the task: the
    country if public holidays matter and it isn't evident, what an unclear
    column means, whether a calendar file is known for the future. It has a
-   default too ("no holidays", "promo only where the file has it").
+   default too ("no holidays", "promo only where the file has it"). If the
+   person mentions a test of their own: will they check the forecast on a
+   period of their own? (default: no).
 3. One paragraph "If you just say yes:", four or five short sentences, opening
    with: a yes starts preparing the task (an agent run, so it costs a little);
    training is asked for separately, after the passport. Then what training will run, in plain words; the
@@ -179,7 +181,8 @@ runs, `--cost` = 5 / 30 = 0.16 (rounded down), total 30 x $0.16 = $4.80.
    the kit (in `kit/`) and the AutoHelix configs, and makes the folder its own git
    repository (AutoHelix commits every iteration there, keeping the user's
    repository clean). Put the request in the user's terms plus what you learned:
-   target, horizon, what the other files are. Pass `--agent` for the CLI this
+   target, horizon, what the other files are, and the last history date when
+   the person keeps a test period of their own. Pass `--agent` for the CLI this
    session runs in, since the user is logged in to it (`--model` sets another
    agent model, as the person chose in the starting answers).
 2. `tsf prep DIR`: the preparation agent writes `prep.py` and `PREP.md`, then
@@ -211,6 +214,35 @@ fill them in with your own guesses, because a guess run through `--redo` reads
 later as something the user decided. Explain the new passport the same way, so
 the user sees what the answers changed, and end with the hand-off below: the
 task is now ready to train.
+
+**The validation windows** (they order models the way the future will; the
+factory chose them, so the person is not asked how many):
+
+- One line from `tsf status`: count, length, dates forecast. Good: "I compare
+  models on 13 periods of 4 weeks, 3 January to 31 December 2024, the last
+  year; each model is refitted before each period". Bad: "validation: 13
+  windows by default".
+- A short stretch (13 days, 3 months): the comparison shows recent conditions,
+  not holidays and seasons outside it; more windows (20, or the whole history)
+  are possible, at a higher cost.
+- History under a year or fewer than 13 windows: "7 windows instead of 13: the
+  comparison is less reliable, the yearly seasonality is not visible".
+- Own test, if not yet answered, one line: "Will you check the forecast
+  yourself on a period of your own (e.g. the last months)? Then I cut it off
+  before training, or the factory picks models on those very dates." If yes:
+  `tsf prep DIR --redo -m` with an earlier last history date.
+- Other windows only on the person's word, before training: the `validation`
+  section of `settings.yaml`, no new prep. Say the new dates and the cost
+  (5 windows 2.6 times cheaper, 20 about 1.5 times dearer); for 5, the risk
+  without arguing: "in our measurements AutoGluon's last 5/3/2 picked a
+  slightly worse model (3.5% behind the best, 13: 1.3%), but you know your
+  own check best".
+
+Read [validation windows](references/validation-windows.md) when the person
+asks for other windows or a period left out, mentions their own test, or asks
+why these windows: decisions with numbers, what is untested, eight good and bad
+replies, and cutting off an own test period (an earlier last history date in
+the request, recorded in PREP.md; not validation windows or passport cutoffs).
 
 ### Hand off
 
@@ -249,6 +281,12 @@ after a yes (see "Training"):
 5. "Runs in the background; I follow it with `tsf status`" (once started).
 6. The too-small line when a limit looks too small: "looks small; raise it, or
    as it is: you decide".
+7. The windows line: "models compared on the last year, 13 periods of 4
+   weeks (2024-01-03 .. 2024-12-31)", plus any shortfall.
+8. The own-test line if not yet answered: "testing on a period of your own?
+   say so now: it must be cut off first". Ask it before training starts; if
+   training already started without questions, a test period found now needs
+   a new task with the earlier last date, or their test there is unfair.
 
 Brevity means no prose beyond these items, never fewer of them: each is
 something the person would otherwise not know (a cap, a gap in the models, a
@@ -352,6 +390,12 @@ detail). "STOPPED" means the process was killed or the machine restarted: say
 so and run the same command again, which keeps the finished zero runs. If you
 stop following it, say so, so the user doesn't assume it finished.
 
+Other windows asked for after training started: leave `settings.yaml` and
+say the scores so far can't be compared with new ones, so `tsf report` would
+refuse to pick a champion; offer a new task (20 windows: checks about 1.5 times
+dearer, 0.9% against 1.3% behind the best) or finishing this run. The person
+picks.
+
 When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
@@ -372,7 +416,9 @@ names, since forecasting with that baseline is then the better choice.
 
 When the user asks whether a result is good or usable, answer that in the first
 sentence, from the score against the simple baselines and the licence line;
-they asked a yes/no question. A champion from the zero run alone (branches idle
+they asked a yes/no question. No promise about the future or their test:
+validation is an estimate; in our measurements the chosen model was on average
+1-10% worse than the best, more when conditions differ (holidays, a change of regime). A champion from the zero run alone (branches idle
 or not run) is still a validated result: more training is an option that may
 improve it, not a reason to hold it back. Open PREP.md questions are worth
 passing on as things that could change the forecast, not as blockers, unless
