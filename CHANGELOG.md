@@ -4,6 +4,19 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.5.0 — Known days aligned (2026-12-15)
+
+- Known columns on their own day: in a lag model (LightGBM, XGBoost, CatBoost, RandomForest, LinearRegression) the
+  recipe's `lags_future_covariates` is a window of days around the day each step forecasts; forecast.py turns it into
+  Darts' lags. Before, Darts read them up to a horizon early: a holiday counted on the wrong day.
+- `model.horizon_models`: `one` (one model for the whole horizon) or `groups` (one model per group of steps 1, 2-3,
+  4-7, ...). The trees zero run runs its first lag model both ways on the validation windows; the lower score picks
+  the way for the family's lag models (RESULTS.md says which); a branch keeps it.
+- Tree scores may change on any task: calendar features go through the same window, and the step-groups way sees
+  fresher target history; the other families are unchanged.
+- Known cost: CatBoost is much slower with the wider window (validation of its zero-run model: Nordic electricity
+  1.2 -> 30.8 min, FRED 1.1 -> 23.9 min); a later patch version thins the far days.
+
 ## 0.4.0 — Validation windows as a setting (2026-12-15)
 
 - Where the validation windows lie is one setting, `validation` in the task's settings.yaml, read by one module
