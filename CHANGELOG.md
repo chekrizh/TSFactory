@@ -4,6 +4,23 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.3.0 (2026-12-15)
+
+- The agents' tries run outside their sandbox. A Claude Code agent scores a recipe or a free folder with the `score`
+  tool (MCP server `kit/score_server.py`, started by Claude Code outside the sandbox) instead of running
+  `kit/validate.py` in its shell, where the sandbox allows no worker processes and no GPU; `validate.py` refuses to
+  run in the agent's shell and names the tool. On favorita a foundation try took 8 s per window, against 61 s in the
+  sandbox, with the same scores (the same recipe through the tool and through the shell gives identical numbers and
+  byte-identical forecasts).
+- Every try has a deadline the agent sets (`deadline_s`, required); each answer lists the run's earlier tries with
+  their times. A try stopped at its deadline is told what it used: seconds, CPU time, GPU load, whether it waited for
+  the GPU. Nothing is scored for it.
+- GPU turns: a neural or foundation model takes one of `TSF_GPU_SLOTS` (default 1) machine-wide slots while it fits
+  and forecasts on MPS or CUDA, so two tries, or a try and a zero run, no longer fight over one GPU; trees and
+  statistics never wait.
+- Claude Code agents write only to their working copy (no extra sandbox write paths; file tools limited to `./**`),
+  except AutoHelix's run summary draft; they start with `--strict-mcp-config`, so the person's own MCP servers stay
+  out.
 - Zero run: when no model of a family is scored, the start recipe is the first model that ran (not one ruled out
   by the task's settings, which has no recipe).
 - `tsf setup`: when installing the lock fails, the error names the lock's architecture and the Python's, so a lock
