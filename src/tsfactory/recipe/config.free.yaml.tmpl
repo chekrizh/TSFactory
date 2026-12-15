@@ -25,7 +25,8 @@ goal: |
   Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
   You may score variants yourself on the inner windows (as many as the validation windows, right before them):
   the `score` tool (mcp__tsf__score) with {"folder": "{folder}"} runs them as the checks do, with worker processes
-  and the GPU; one try at a time, each within your time limit. The checks after the iteration score the validation
+  and the GPU; one try at a time, each stopped at the deadline you give it (`deadline_s`,
+  required; the tool lists your earlier tries' times). The checks after the iteration score the validation
   windows, which you never see. (No such tool, outside Claude Code: `FORECAST={folder}/forecast.py python
   kit/validate.py --inner`.)
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;

@@ -8,9 +8,11 @@ The pipeline output after each iteration shows the simple baselines, a noise che
 iteration, and a short error analysis. Read it before each decision.
 The validation windows are scored only in AutoHelix's checks after the iteration (`validate.py` refuses otherwise), so
 they stay a check, not a tuning set. Within an iteration you may score variants on the inner windows, the same number
-right before the validation windows, with the `score` tool (mcp__tsf__score): `{"recipe": "recipes/<family>.yaml"}`
+right before the validation windows, with the `score` tool (mcp__tsf__score): `{"recipe": "recipes/<family>.yaml", "deadline_s": 600}`
 (it runs outside your sandbox, as the checks do; one try at a time; `python kit/validate.py` is refused in your
-shell). Keep one change per iteration and judge it by the next pipeline output. Add `"windows": 1` for timing and smoke
+shell). Set `deadline_s` from what the try runs and the earlier tries' times the tool lists: a try past it is stopped,
+and the answer says what it used (CPU time, GPU load, any wait for a GPU slot); a fine-tuning or a new heavy model
+first with `"windows": 1` and a deadline you can afford to lose. Keep one change per iteration and judge it by the next pipeline output. Add `"windows": 1` for timing and smoke
 tests (the last inner window only). Without the tool (Codex, OpenCode): `RECIPE=recipes/<family>.yaml python
 kit/validate.py --inner`, `--inner --windows 1` for timing.
 
