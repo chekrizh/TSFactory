@@ -104,10 +104,12 @@ Take everything the request states. For the rest use these defaults and say so i
   defines how the forecast is judged and no listed metric matches; say why in PREP.md;
 - when the request judges near and far steps apart (e.g. month 1, months 1-3, 4-12), list them in
   `validation.horizon_groups: [[1, 1], [1, 3], [4, 12]]`: the report scores each group;
-- validation windows: leave `validation.cutoffs` out. validate.py then takes AutoGluon's default: the last 5
-  windows (fewer than 20 series), 3 (fewer than 100) or 2, one horizon apart, the last ending at history_end, fewer
-  when the history is short. Write `cutoffs` (with `why`) only when the request itself fixes the validation windows
-  (e.g. the dates of the person's own backtest); each cutoff is the last timestamp of a window's past.
+- validation windows: leave `validation.cutoffs` out. kit/validation_windows.py then takes them from the task's
+  settings.yaml (default: the last 13 windows, one horizon apart, the last ending at history_end; fewer when the
+  history is short, and the check says so). Write `cutoffs` (with `why`) only when the request itself fixes the
+  validation windows (e.g. the dates of the person's own backtest); each cutoff is the last timestamp of a window's
+  past. In PREP.md, give the windows' dates (`python kit/validation_windows.py` prints them) and say plainly when the
+  history is shorter than a year or holds fewer windows than asked.
 
 ## PREP.md
 One line per decision: what you decided, why, and where it came from (request / default rule / seen in the data). Then

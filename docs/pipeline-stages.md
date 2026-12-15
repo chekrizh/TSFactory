@@ -48,8 +48,8 @@ Each AutoHelix iteration is one agent step, then checks. Before each step the ag
 - the pipeline output (`kit/run_pipeline.sh` → `kit/validate.py`): score, simple baselines, noise check, error
   analysis.
 
-The agent may score its own variants on inner windows that end where the validation windows start
-(`validate.py --inner`); the validation windows are scored only by the checks. A step is kept when it passes, in
+The agent may score its own variants on inner windows (`validate.py --inner`; by default the last 5/3/2, the last of
+the validation windows); the full set of validation windows is scored only by the checks. A step is kept when it passes, in
 order:
 
 1. the stage gate (`kit/stage_gate.py`, family branches only): while a recipe stage is untried, the step must change
@@ -143,16 +143,25 @@ The base of every recipe, with each key's default, is `kit/train_config.yaml`.
 
 ## Validation windows
 
-Without `validation.cutoffs` in the passport, validate.py takes AutoGluon's default
-(`TimeSeriesPredictor._recommend_num_val_windows_auto`, its best_quality preset): the last 5 windows for fewer than
-20 series, 3 for fewer than 100, else 2, one horizon apart, the last ending at history_end; fewer when the median
-series leaves less than max(2h+1, 10) points before the first window. Code: `metrics.auto_cuts`. The passport sets
-`cutoffs` only when the request itself fixes the windows.
+One place chooses them: `kit/validation_windows.py`, set by the `validation` section of the task's settings.yaml
+(each key explained there). Two sets:
+- the checks' windows (the checks after each iteration, the noise check, the zero run, the champion, the pool's
+  weights): by default the last 13, one horizon apart, the last ending at history_end;
+- the agent's windows (`validate.py --inner`, the `score` tool): by default AutoGluon's count
+  (`TimeSeriesPredictor._recommend_num_val_windows_auto`, best_quality: 5 for fewer than 20 series, 3 for fewer than
+  100, else 2), the last ones, so the last of the checks' windows.
+Fewer windows when the median series leaves less than max(2h+1, 10) points before the first one; validate.py, the
+passport check and `tsf status` say so. Other schemes: spread over the last year, all windows, your own function;
+the step between windows, decaying weights and excluded periods are settings too. The passport sets `cutoffs` only
+when the request itself fixes the windows; they replace the checks' windows. `windows: auto` for both sets gives
+TSFactory 0.3's checks windows (the agent's were then as many, right before them: scheme before_checks).
 
-Why: AutoGluon gives no reason for these numbers, and none of the sources we read (FPP3, Petropoulos et al. 2022,
-Cerqueira et al., fev-bench, Nixtla, Darts, sktime) derives the number of windows from the noise of the scores. We
-follow AutoGluon until there is a better rule. Known cost: a period with special seasons (Christmas in retail) may be
-absent from the last windows. Unlike AutoGluon, every window refits the model.
+Why 13 (validation-review 20/21, 2026-12-15): on 12 fev tasks (hourly to quarterly), with every model refit at every
+cut, the last 13 windows ordered the models as their future did more often than AutoGluon's 5/3/2: rank correlation
+0.83 against 0.79 for a model used over many horizons, and the picked model lost 10.1% against 12.1% to the best on
+the next horizon. 13 last windows and 13 spread over the last year did equally well; 20 slightly better at higher cost.
+The checks cost 13 window fits per step instead of 2-5; the agent's tries cost as before. Unlike AutoGluon, every
+window refits the model.
 
 The inner windows of tuning and of learned ensemble weights (inside each validation window) follow the same rule, so
 with the default 2-3 inner windows learned combining falls back to equal weights; a recipe can set

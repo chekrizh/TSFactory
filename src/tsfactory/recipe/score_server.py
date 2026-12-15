@@ -3,8 +3,9 @@
 Why: the agent's own shell runs in Claude Code's sandbox, where joblib gets no worker processes and torch no GPU, so
 its tries on the inner windows were several times slower than the checks. Claude Code starts this server outside the
 sandbox (a stdio MCP server, `tsf init` names it in the configs' --mcp-config), so a try here runs as the checks do.
-It runs `kit/validate.py --inner` (with `--windows 1`: the last inner window only) in the agent's working copy (the server's cwd): never the
-validation windows (no AUTOHELIX_CALL in its environment). One try at a time per copy: a second call while one runs
+It runs `kit/validate.py --inner` (with `--windows 1`: the last inner window only) in the agent's working copy (the server's cwd):
+the agent's windows (kit/validation_windows.py, settings.yaml validation.agent; by default AutoGluon's 5/3/2, the last
+of the checks' windows), never the checks' full set (no AUTOHELIX_CALL in its environment). One try at a time per copy: a second call while one runs
 gets "busy" at once, not a queue. The agent sets each try's deadline (`deadline_s`, required: it knows whether it runs one
 window of a fast model or a fine-tuning) and sees how long its earlier tries in this run took (kept in
 $TSF_HOME/tries/<run id>.jsonl, every iteration's copy writes there). A try stops at its deadline (whole process
@@ -42,10 +43,10 @@ RUN = os.environ.get("AUTOHELIX_RUN_ID")  # AutoHelix tells the agent its run an
 TRIES = (Path(os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
               / "tsfactory") / "tries" / f"{RUN}.jsonl") if RUN else TASK / "output/score/tries.jsonl"
 TAIL = 60  # lines of output returned; the log has all of it
-DESCRIPTION = """Scores a forecasting recipe on the inner windows: as many windows as the validation windows, right \
-before them, run exactly as the checks after the iteration run the validation windows (with worker processes and the \
-GPU, which your sandboxed shell lacks). Use it to compare variants within an iteration; it never scores the validation \
-windows, and `python kit/validate.py` in your shell is refused. Give exactly one of `recipe` (a YAML file under \
+DESCRIPTION = """Scores a forecasting recipe on the inner windows: your windows for comparing variants (by default the \
+last few, 5, 3 or 2 by series count; the checks after the iteration judge your step on more windows, by default the last \
+13, which include these), run exactly as the checks run (with worker processes and the GPU, which your sandboxed shell \
+lacks). Use it to compare variants within an iteration; `python kit/validate.py` in your shell is refused. Give exactly one of `recipe` (a YAML file under \
 recipes/, e.g. "recipes/trees.yaml") or `folder` (a free branch's folder holding forecast.py, e.g. "free_par"). \
 `windows: 1` scores only the last inner window, for a time estimate (forecast.py time per window). One try at a \
 time: while one runs, another call returns "busy" with how long it has run; wait for it to end instead of calling in a \

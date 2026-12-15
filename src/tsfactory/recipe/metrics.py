@@ -136,20 +136,11 @@ if __name__ == "__main__":
     print("metrics ok")
 
 
-def auto_cuts(lengths, h, end, step):
-    """Default validation windows, AutoGluon's rule (TimeSeriesPredictor._recommend_num_val_windows_auto, its
-    best_quality preset; read in autogluon master fa30f56, 2026-12): 5 windows for fewer than 20 series, 3 for fewer
-    than 100, else 2; at most as many as leave max(2h+1, 10) points before the first one in a series of median length;
-    the last windows, one horizon apart, the last one ending at `end`. Returns each window's cut (the last timestamp of
-    its past). `lengths`: observed target points per series. AutoGluon gives no reason for these numbers; we follow it
-    until we have a better rule (docs/pipeline-stages.md, "Validation windows")."""
-    return [end - k * h * step for k in range(auto_windows(lengths, h), 0, -1)]
-
-
 def auto_windows(lengths, h, n=None, step=None):
     """How many windows `step` apart (default h) AutoGluon's rule gives (n: a count asked for instead of 5/3/2), capped
-    so that max(2h+1, 10) points stay before the first one in a series of median length. Also the inner windows of
-    tune and ensemble weights inside each validation window (forecast.py)."""
+    so that max(2h+1, 10) points stay before the first one in a series of median length: the windows of tune and
+    ensemble weights inside each validation window's past (forecast.py). The validation windows themselves:
+    validation_windows.py (the same rule there as max_windows and autogluon_count)."""
     n = n or (5 if len(lengths) < 20 else 3 if len(lengths) < 100 else 2)
     if not len(lengths):
         return 1

@@ -16,7 +16,7 @@ forecast/sales/
   free_par/           the free branch's own forecasting code (forecast.py, recipe.yaml, anything they add)
   champion/           recipe.yaml, forecast.py, score.json (from a free branch: its folder)
   RESULT.md           the report
-  settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score
+  settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score, validation windows
                       (`tsf train` flags write it; licenses.yaml in tasks made before it); -n, --cost, --time,
                       --parallel are not kept: repeat them with every `tsf train`
   autohelix/          run configs (prep, one per family, free-par, ensemble); .autohelix/ holds the runs

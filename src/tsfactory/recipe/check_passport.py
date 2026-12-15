@@ -6,7 +6,7 @@ Warnings are printed and do not block.  Usage: python check_passport.py [DATA_DI
 Passport fields (CONTRACTS.md): task_name, id_column, timestamp_column, target_columns, freq, horizon, seasonality,
 metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_levels, history_end,
 validation (optional): {cutoffs: [...], why: "..."} only when the request fixes the validation windows; else
-  validate.py takes AutoGluon's (the last windows, one horizon apart), and horizon_groups,
+  kit/validation_windows.py chooses them (settings.yaml validation; default the last 13, one horizon apart), and horizon_groups,
 known_future_source: file (data/future.csv, default) | at_forecast_time (the caller supplies it with each forecast),
 known_dynamic_kind: {column: deterministic | as_of} for each known column,
 availability: {past column: {lag: k}} (optional: published k steps late),
@@ -22,7 +22,8 @@ from pandas.tseries.frequencies import to_offset
 
 REQUIRED = ("task_name", "id_column", "timestamp_column", "target_columns", "freq", "horizon", "seasonality",
             "known_dynamic_columns", "past_dynamic_columns", "static_columns", "history_end")
-from metrics import METRICS, auto_cuts, custom
+import validation_windows
+from metrics import METRICS, custom
 USUAL_SEASON = {"h": (24, 168), "D": (7, 365), "B": (5,), "W": (52,), "M": (12,), "Q": (4,), "Y": (1,), "min": (60, 1440)}
 
 
@@ -90,19 +91,30 @@ def check_season(m, hist):
     return err, warn
 
 
+TASK = Path(".")  # the task folder (its settings.yaml): the data folder's parent, set by check()
+
+
+def plan(m, hist):
+    """The checks' windows validate.py will use (validation_windows.plan), or a ValueError's text."""
+    try:
+        return validation_windows.plan(TASK, "checks", m, hist)
+    except (ValueError, OSError, AttributeError) as e:
+        return str(e)
+
+
 def windows(m, hist):
-    """The validation cuts validate.py will use: the passport's, else AutoGluon's (metrics.auto_cuts)."""
-    cuts = (m.get("validation") or {}).get("cutoffs")
-    if cuts:
-        return [pd.Timestamp(c) for c in cuts]
-    lens = hist.groupby(m["id_column"])[m["target_columns"]].count().max(axis=1).to_numpy()
-    return auto_cuts(lens, int(m["horizon"]), pd.Timestamp(m["history_end"]), to_offset(m["freq"]))
+    """The validation cuts validate.py will use: the passport's, else validation_windows.py's."""
+    p = plan(m, hist)
+    return [] if isinstance(p, str) else p["cuts"]
 
 
 def check_windows(m, hist):
     idc, tsc, h = m["id_column"], m["timestamp_column"], int(m["horizon"])
     step, end = to_offset(m["freq"]), pd.Timestamp(m["history_end"])
-    cuts = windows(m, hist)
+    p = plan(m, hist)
+    if isinstance(p, str):
+        return [f"validation windows: {p}"], []
+    cuts = p["cuts"]
     err, in_any = [], set()
     for c in map(pd.Timestamp, cuts):
         stop = c + h * step
@@ -117,6 +129,14 @@ def check_windows(m, hist):
     n = hist[idc].nunique() - len(in_any)
     warn = [f"{n} series are in no validation window (too short or gaps); they still get forecasts but are not "
             f"validated"] if n else []
+    if p["short"]:
+        warn.append(f"validation windows: {p['short']}; fewer windows judge models less surely (settings.yaml "
+                    "validation.checks)")
+    year = len(pd.date_range(end - pd.DateOffset(years=1), end, freq=step)) - 1
+    first = hist[tsc].min()
+    if pd.Timestamp(first) > end - year * step:
+        warn.append(f"the history covers less than a year ({pd.Timestamp(first).date()} .. {end.date()}): the "
+                    "validation windows cannot show how models do in every season")
     return err, warn
 
 
@@ -231,7 +251,9 @@ def check_tail(m, hist):
 
 def check(d):
     """(errors, warnings) for the data folder d."""
+    global TASK
     d = Path(d)
+    TASK = d.resolve().parent
     m, hist, err = load(d)
     if err:
         return err, []

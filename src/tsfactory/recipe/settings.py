@@ -2,7 +2,8 @@
 
 Which zero_models.yaml entries may run (non-commercial weights, slow models, excluded ones), how many CPU cores a
 model may take, and the score at which a branch stops. forecast.py refuses a ruled-out model, so a branch's agent
-cannot bring it back; zero_run.py skips it. Also AutoHelix's stop command: `python kit/settings.py stop`."""
+cannot bring it back; zero_run.py skips it. Also AutoHelix's stop command: `python kit/settings.py stop`.
+The `validation` section says where the validation windows lie (kit/validation_windows.py reads it)."""
 import json
 import os
 import sys
@@ -11,12 +12,22 @@ from pathlib import Path
 import yaml
 
 PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}
-DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None}
+VALIDATION = {  # validation_windows.py explains each key; a task's settings.yaml may set any of them
+    "checks": {"scheme": "last", "windows": 13, "step": None, "weights": "equal", "half_life": None, "exclude": [],
+               "function": None},
+    "agent": {"scheme": "last", "windows": "auto", "step": None, "weights": "equal", "half_life": None, "exclude": [],
+              "function": None}}
+DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
+           "validation": VALIDATION}
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
 # allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
 #   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
 # cores: CPU cores one model may take (null: all). target_score: a branch stops once its validation score is at or
 #   below it (null: no such stop).
+# validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
+#   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
+#   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).
+#   windows: auto = AutoGluon's 5/3/2 by series count, as TSFactory 0.3 and earlier used for both.
 """
 
 

@@ -55,7 +55,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py", "score_server.py")
+                "dwabi.py", "score_server.py", "validation_windows.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -68,7 +68,8 @@ family's current recipe), autohelix/ (run configs; every run and iteration is in
 pretrained models: dwabi.json, recipes/dwabi.yaml), free_par/ (the free branch's own forecasting code: any model, no
 recipe menu; it runs beside the family branches), recipes/ensemble.yaml (the ensemble branch: starts as the better of
 the two blends and improves the combination).
-settings.yaml: your choices for training (which models may run, CPU cores, a target score); `tsf train` flags set them.
+settings.yaml: your choices for training (which models may run, CPU cores, a target score; where the validation windows
+lie, `validation`); `tsf train` flags set the first ones.
 
 kit/ is TSFactory's own code and docs (forecast.py, validate.py, the model menu, ...), copied in by `tsf init`; it
 is not edited. `tsf status .` says where the task is.
@@ -917,6 +918,7 @@ def cmd_status(a):
         print("\n".join(jobs))
     data = "ready" if (t / "data/task.json").exists() else "not built"
     print(f"{t}\nprep.py: {'written' if prep_written(t) else 'stub'}; data/: {data}")
+    print(windows_line(t))
     for p in branch_runs(t).get("prep", []):
         print(f"  prep run {p['id']}: {p['iterations']} iterations")
     for r in families(t):
@@ -926,6 +928,26 @@ def cmd_status(a):
     for r in free_rows(t) + [x for x in [ensemble_row(t)] if x]:
         print(f"  {r['family']}: {branch_note(r)}" + (f"; now {r['score']}" if r["score"] is not None else ""))
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
+
+
+def windows_line(t: Path) -> str:
+    """Where the validation windows lie (kit/validation_windows.py in the shared environment), one line per set; a
+    shortfall of history is said there. Empty before the data or the environment exist (status builds nothing)."""
+    env = env_dir()
+    if not ((t / "data/task.json").exists() and (env / ".ready").exists() and (t / KIT / "validation_windows.py").exists()):
+        return "validation windows: shown once data/ and the environment exist"
+    r = subprocess.run([env / "bin/python", f"{KIT}/validation_windows.py"], cwd=t, capture_output=True, text=True,
+                       check=False)
+    return "\n".join(f"validation windows, {x}" for x in (r.stdout or r.stderr).strip().splitlines())
+
+
+def plan_of(results) -> tuple | None:
+    """The validation windows a score was computed on (validate.py's valid_results.json), None when not recorded."""
+    try:
+        p = json.loads(Path(results).read_text()).get("window_plan")
+    except (OSError, ValueError, TypeError):
+        return None
+    return (tuple(p["cuts"]), tuple(p["weights"] or ())) if p else None
 
 
 def cmd_report(a):
@@ -991,6 +1013,16 @@ def report(t: Path) -> str:
         raise Failed(f"{t}: nothing scored yet: run `tsf train`")
     ens = ensemble_row(t)
     rows += free_rows(t) + ([ens] if ens else [])
+    plans = {}  # windows -> the results scored on them: scores on other windows are not comparable
+    for r in rows:
+        if r["score"] is not None and r.get("results") and (p := plan_of(r["results"])):
+            plans.setdefault(p, []).append(f"{r['family']} ({r['where']})")
+    if len(plans) > 1:
+        raise Failed(f"{t}: the results were scored on different validation windows (settings.yaml validation changed "
+                     "after some of them): " + "; ".join(f"{len(p[0])} windows from {p[0][0][:10]}: {', '.join(v)}"
+                                                         for p, v in plans.items())
+                     + ". A champion needs one set of windows: set settings.yaml validation back to the one the results "
+                     "were scored on, or start a new task (`tsf init`) with the new windows")
     best = min((r for r in rows if r["score"] is not None), key=lambda r: r["score"])
     z = next((r["zero"] for r in scored if r["zero"]), {})
     metric = z.get("metric", "MASE")
