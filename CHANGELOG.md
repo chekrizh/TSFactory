@@ -4,6 +4,19 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.4.0 — Validation windows as a setting (2026-12-15)
+
+- Where the validation windows lie is one setting, `validation` in the task's settings.yaml, read by one module
+  (`kit/validation_windows.py`): the checks after each iteration, the zero run, the champion and the pool's weights
+  use `checks`; the agent's own tries (the `score` tool, `validate.py --inner`) use `agent`. Schemes: the last
+  windows, spread over the last year, every window the history allows, or a function of the task's own; optional
+  step, weights (equal or decaying) and dates to leave out. `python kit/validation_windows.py` prints both sets.
+- New default: the checks judge on the last 13 windows (before: AutoGluon's 5/3/2 by the number of series); on 12
+  fev tasks they ordered models as their future did more often. The agent keeps AutoGluon's few windows for its
+  tries, now the last ones of the same 13. A check costs more time than before (13 windows instead of 2 to 5).
+  The old behaviour: `validation: {checks: {scheme: last, windows: auto}, agent: {scheme: before_checks}}`.
+- `tsf train` writes the version into its log, so a result says what made it.
+
 ## 0.3.1 — Baselines visible (2026-12-15)
 
 - A fifth simple baseline, the moving average: the mean of the last season (with no season, of the last horizon),

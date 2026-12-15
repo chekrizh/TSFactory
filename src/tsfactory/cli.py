@@ -541,6 +541,7 @@ def cmd_train(a):
 def train(t: Path, env: Path, a) -> list:
     """Zero run of each family not run yet and one AutoHelix run per family, each starting once its zero run is done;
     returns the families whose run failed. One train at a time per task, in the background or not."""
+    print(f"tsf {skill.release()}", flush=True)  # the version in the run's log: what a result was made with
     (t / ".tsf").mkdir(exist_ok=True)
     with open(t / ".tsf" / "train.lock", "w") as lk:
         try:
