@@ -28,7 +28,7 @@ whole-history comparison on 7 of them, not all 12)
 
 | Decision | Why | Tested? |
 |---|---|---|
-| Default: the last 13 windows one after another, one horizon apart | A model is used over many horizons. Compared with AutoGluon's default rule: the last 5 windows with fewer than 20 series, 3 with fewer than 100, else 2. The fev tasks differ in kind: hourly energy and electricity prices (Europe, Germany, proenfo load), ERCOT daily and weekly, daily retail (favorita, hierarchical sales, M5, Rohlik), US consumption monthly and quarterly. Choosing on the last 13 windows, the chosen model was on average 1.3% worse than the best; choosing by AutoGluon's rule, 3.5%. Of 11 tasks, 13 windows were better on 8, equal on one (US consumption quarterly, 0 and 0), worse on two: M5 (1.4% against 0.6%) and Rohlik (4.9% against 0.3%; short history, 2.3 years, with growth, where old windows mislead). Agreement of the models' order with the future: 0.83 against 0.79, worse also on M5 and Rohlik. For the next horizon: 10.1% against 12.1% | Yes, 12 tasks. The difference is significant |
+| Default: the last 13 windows one after another, one horizon apart | A model is used over many horizons. Compared with AutoGluon's default rule: the last 5 windows with fewer than 20 series, 3 with fewer than 100, else 2. The fev tasks differ in kind: hourly energy and electricity prices (Europe, Germany, proenfo load), ERCOT daily and weekly, daily retail (favorita, hierarchical sales, M5, Rohlik), US consumption monthly and quarterly. Choosing on the last 13 windows, the chosen model was on average 1.3% worse than the best; choosing by AutoGluon's rule, 3.5%. Of 11 tasks (the per-task comparison covers 11 of the 12; the source does not say which is left out), 13 windows were better on 8, equal on one (US consumption quarterly, 0 and 0), worse on two: M5 (1.4% against 0.6%) and Rohlik (4.9% against 0.3%; short history, 2.3 years, with growth, where old windows mislead). Agreement of the models' order with the future: 0.83 against 0.79, worse also on M5 and Rohlik. For the next horizon: 10.1% against 12.1% | Yes, 12 tasks. The difference is significant |
 | The windows lie one after another, not spread over the year | At 13 windows no difference (+0.2 percentage points, the interval includes zero). "One after another" is simpler to explain and better for the next horizon. At 8 windows, spreading over the year is better | Yes |
 | Not the whole history | On average the whole history is best of all, but fragile: with the original LightGBM on favorita it is the worst (7.5% against 3.2%). And about 6 times more expensive | Yes, on 7 tasks (not the 12) |
 | 20 windows give a little more but cost more | 0.9% against 1.3%, 1.5 times more expensive. An option for a person with a budget | Yes |
@@ -79,8 +79,8 @@ person that line in plain words, and say if fewer fit than asked.
 **Cost.** Every window is one more refit of every model, so the checks cost
 about (new count / 13) of the default: 20 windows about 1.5 times more, 5
 windows about 2.6 times less, the whole history about 6 times more. Say the
-factor with the change. (The 2.6, 1.5 and 6 are measured; count / 13 for other
-counts is our extension, an estimate.)
+factor with the change. (The 1.5 and 6 are measured; 2.6 is 13 / 5, as in the source's
+example; count / 13 for other counts is our extension, an estimate.)
 
 **After training has started** the windows of that task stay. Scores on
 different windows are not comparable, and `tsf report` refuses to pick a
@@ -127,7 +127,8 @@ or letting the current run finish; the person decides.
 ## 6. Good and bad replies (8 examples)
 
 Each: the person's words or the situation, the reply needed, the typical wrong
-reply. Russian as in the source, with an English gloss.
+reply. Russian as in the source, with an English gloss; the dates of example 1 are
+corrected from 8 to 3 January (13 x 4 weeks ending 31 December 2024).
 
 1. **Daily sales, 3 years of history, horizon 4 weeks, nothing special.**
    - Good: «Модели сравниваю на 13 периодах по 4 недели: с 3 января по 31 декабря 2024, то есть на последнем годе. Каждая модель заново учится перед каждым периодом, как будет в работе» (I compare models on 13 periods of 4 weeks, 3 Jan - 31 Dec 2024, the last year; each model is refitted before each period, as in use).
@@ -136,7 +137,7 @@ reply. Russian as in the source, with an English gloss.
    - Good: «Сравниваю на последних 13 сутках, с 1 по 13 декабря. Это говорит о текущих условиях; праздники и лето туда не попадают. Если важна работа и в другие сезоны, можно взять больше окон, проверка станет дороже» (I compare on the last 13 days, 1-13 Dec; this speaks of current conditions, holidays and summer are not in it; if other seasons matter, more windows can be taken, the checks get more expensive).
    - Bad: staying silent that 13 windows are two weeks. Or switching to "the whole year" yourself "because it's more reliable".
 3. **«На работе у меня хорошо работают последние 5 окон»** (the last 5 windows work well at my job).
-   - Good: set 5 check windows and say: «так дешевле в 2,6 раза; в наших замерах 5 окон выбирали модель чуть хуже, чем 13, но ваша проверка вам виднее» (2.6 times cheaper; in our measurements 5 windows chose a slightly worse model than 13, but you know your own check best). The number behind "slightly worse", if asked: AutoGluon's rule (the last 5/3/2) 3.5% against 1.3% for 13.
+   - Good: set 5 check windows and say: «так дешевле в 2,6 раза; в наших замерах обычное правило (последние 5, 3 или 2 окна) выбирало модель чуть хуже, чем 13, но ваша проверка вам виднее» (2.6 times cheaper; in our measurements the usual rule, the last 5, 3 or 2 windows, chose a slightly worse model than 13, but you know your own check best; more precise than the source's "5 windows", since the rule was measured). The numbers, if asked: 3.5% behind the best against 1.3% for 13.
    - Bad: arguing and keeping 13. Or setting 5 silently.
 4. **History 9 months, weekly data, horizon 4 weeks.**
    - Good: «Поместилось 7 окон вместо 13; сравнение моделей менее надёжное, годовая сезонность не видна» (only 7 windows fit instead of 13; the comparison is less reliable, the yearly seasonality is not visible), with the length and dates of the 7.
@@ -151,7 +152,7 @@ reply. Russian as in the source, with an English gloss.
    - Good: «Старые результаты посчитаны на 13 окнах, их нельзя сравнить с новыми. Нужна новая задача с 20 окнами» (the results so far are on 13 windows and can't be compared with new ones; a new task with 20 windows is needed), with its cost: checks about 1.5 times more, 0.9% against 1.3%.
    - Bad: changing the setting in the same task: the report will then refuse to pick a champion.
 8. **«Просто запусти, некогда»** (just run it, no time).
-   - Good: one line in the message: «модели сравниваю на последнем годе, 13 периодов по 4 недели» (I compare models on the last year, 13 periods of 4 weeks).
+   - Good: one line in the message: «модели сравниваю на последнем годе, 13 периодов по 4 недели» (I compare models on the last year, 13 periods of 4 weeks), with the dates from `tsf status` (e.g. 2024-01-03 .. 2024-12-31), as SKILL.md asks; the source's line has none.
    - Bad: leaving the windows out altogether.
 
 ## 7. The person's own test period (holdout)

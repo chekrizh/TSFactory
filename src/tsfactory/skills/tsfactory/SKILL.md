@@ -222,9 +222,9 @@ factory chose them, so the person is not asked how many):
   models on 13 periods of 4 weeks, 3 January to 31 December 2024, the last
   year; each model is refitted before each period". Bad: "validation: 13
   windows by default".
-- A short stretch (13 days, 3 months): the comparison shows recent conditions,
-  not holidays and seasons outside it; more windows (20, or the whole history)
-  are possible, at a higher cost.
+- A short stretch (13 days, 3 months): it shows recent conditions, not
+  holidays and seasons outside it; more windows cost more
+  (at a one-day horizon 20 windows are 20 days; seasons need all history).
 - History under a year or fewer than 13 windows: "7 windows instead of 13: the
   comparison is less reliable, the yearly seasonality is not visible".
 - Own test, if not yet answered, one line: "Will you check the forecast
@@ -234,9 +234,9 @@ factory chose them, so the person is not asked how many):
 - Other windows only on the person's word, before training: the `validation`
   section of `settings.yaml`, no new prep. Say the new dates and the cost
   (5 windows 2.6 times cheaper, 20 about 1.5 times dearer); for 5, the risk
-  without arguing: "in our measurements AutoGluon's last 5/3/2 picked a
-  slightly worse model (3.5% behind the best, 13: 1.3%), but you know your
-  own check best".
+  without arguing: "in our measurements the usual rule (the last 5, 3 or 2
+  windows) picked a slightly worse model than 13, but you know your own check
+  best"; numbers if asked.
 
 Read [validation windows](references/validation-windows.md) when the person
 asks for other windows or a period left out, mentions their own test, or asks
@@ -281,12 +281,12 @@ after a yes (see "Training"):
 5. "Runs in the background; I follow it with `tsf status`" (once started).
 6. The too-small line when a limit looks too small: "looks small; raise it, or
    as it is: you decide".
-7. The windows line: "models compared on the last year, 13 periods of 4
-   weeks (2024-01-03 .. 2024-12-31)", plus any shortfall.
-8. The own-test line if not yet answered: "testing on a period of your own?
-   say so now: it must be cut off first". Ask it before training starts; if
-   training already started without questions, a test period found now needs
-   a new task with the earlier last date, or their test there is unfair.
+7. The windows line: count, length, dates from `tsf status` (e.g. "the last
+   year, 13 periods of 4 weeks, 2024-01-03 .. 2024-12-31"), plus any shortfall.
+8. The own-test line if not yet answered. Before the yes, ask: "testing on a
+   period of your own? say so now: it must be cut off first". Started under
+   "no questions": "a test period of your own now needs a new task with an
+   earlier last date, or that test is unfair".
 
 Brevity means no prose beyond these items, never fewer of them: each is
 something the person would otherwise not know (a cap, a gap in the models, a
@@ -306,9 +306,9 @@ Fewer than 7 iterations is raised to 7 for a family branch (one try per recipe
 stage, plus two).
 Propose more iterations when the user wants the most out of a task and the last
 run was still improving near its end; `tsf train` again continues from where
-the branches stopped. `settings.yaml` keeps only the model choices
-(`--allow-slow`, `--allow-noncommercial`, `--exclude`), `--cores` and
-`--target-score`. `-n`, `--cost`, `--time` and `--parallel` are not kept, so a
+the branches stopped. `settings.yaml` keeps the model choices
+(`--allow-slow`, `--allow-noncommercial`, `--exclude`), `--cores`,
+`--target-score` and the validation windows. `-n`, `--cost`, `--time` and `--parallel` are not kept, so a
 bare later `tsf train` has no money cap: write the limits into every new
 command and tell the person to repeat them when they run it themselves.
 
