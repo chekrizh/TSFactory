@@ -185,12 +185,16 @@ def load(wdir, meta, cfg):
         if cols["future"] and y is not None:
             both = pd.concat([p[[tsc] + cols["future"]], f[[tsc] + cols["future"]]]).drop_duplicates(tsc, keep="last")
             fc = to_ts(both.reset_index(drop=True), cols["future"], i)
-            # held one horizon past the forecast's end: a series that ends early forecasts h + gap steps, and a torch
+            # held past the forecast's end (below): a series that ends early forecasts h + gap steps, and a torch
             # model rolls a whole output chunk past the horizon (Darts refuses covariates that end before it)
             # ponytail: a chunk that runs past the horizon also shapes its own first, kept steps from the held values;
             # exact only when output_chunk_length covers h + gap
-            fc = fc.append_values(np.repeat(fc.all_values(copy=False)[-1:], meta["horizon"], axis=0))
         data[i] = {"y": y, "past": pc, "future": fc, "fut_ts": f[tsc].to_numpy(), "gap": gap}
+    # a global model forecasts every series as far as the one that ends earliest: hold them all h + that gap further
+    hold = meta["horizon"] + max([d["gap"] for d in data.values()] or [0])
+    for d in data.values():
+        if d["future"] is not None:
+            d["future"] = d["future"].append_values(np.repeat(d["future"].all_values(copy=False)[-1:], hold, axis=0))
     return data
 
 

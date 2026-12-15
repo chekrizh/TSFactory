@@ -183,6 +183,18 @@ def test_own_end_with_past_covariates(tmp_path):
     assert np.isfinite(y).all() and not m.method.str.startswith("fallback").any(), m.to_string()
 
 
+def test_own_end_longer_than_the_horizon_with_future_covariates(tmp_path):
+    # one target ends 10 steps before the cut (more than the horizon, 6), the other at the cut: every series is forecast
+    # h + 10 steps, so the known covariates are held that far too (rohlik 2026-12-12: n=49 for a 14-step horizon), for a
+    # global model with future lags past the step and for a local one
+    lgb = {"class": "LightGBMModel", "params": {"lags": 6, "lags_future_covariates": [-3, 3], "output_chunk_length": 6,
+                                                "random_state": 0, "verbose": -1, "multi_models": False}}
+    ets = {"class": "StatsForecastModel", "params": {"model": "AutoETS", "model_kwargs": {"season_length": 12}}}
+    for model in (lgb, ets):
+        y = cov_window(tmp_path, {"model": model}, tail_nan=10, second=True)
+        assert np.isfinite(y).all(), model
+
+
 def test_post_forms():
     sys.path.insert(0, str(HERE))
     from stages.post import cap_after_jump, shrink_to_last
