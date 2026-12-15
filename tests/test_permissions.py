@@ -1,3 +1,4 @@
+import pytest
 """A Claude Code agent started from a chat that checks permissions is refused its tools unless it runs in Claude Code's
 sandbox: tsf gives every Claude Code agent the sandbox settings, and a run whose agent is refused anyway stops after
 that iteration and says so."""
@@ -52,16 +53,31 @@ def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
 def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
     s = cli.sandbox_settings(tmp_path / "t")
-    assert s["sandbox"]["enabled"] and s["sandbox"]["autoAllowBashIfSandboxed"]
-    assert s["sandbox"]["allowUnsandboxedCommands"] is False and s["sandbox"]["network"]["allowedDomains"] == ["*"]
-    assert "filesystem" not in s["sandbox"]  # writes: only the agent's working copy (and Claude Code's temp folder)
-    # file tools: only the working copy, and no mode that skips the checks (AutoHelix's --dangerously-skip-permissions)
+    sb = s["sandbox"]
+    assert sb["enabled"] and sb["autoAllowBashIfSandboxed"] and sb["failIfUnavailable"]
+    assert sb["allowUnsandboxedCommands"] is False and sb["network"]["allowedDomains"] == ["*"]  # network: open
+    # the shell reads its copy, the shared environment and the model caches; no other home folder, no credentials
+    reads = [str(p) for p in cli.shared_reads()]
+    assert str(tmp_path / "hf") in reads and str(cli.env_dir()) in reads
+    assert sb["filesystem"] == {"denyRead": ["~/"], "allowRead": [str(cli.copies(tmp_path / "t")), *reads]}
+    assert {"path": "~/.ssh", "mode": "deny"} in sb["credentials"]["files"]
+    assert {"name": "ANTHROPIC_API_KEY", "mode": "deny"} in sb["credentials"]["envVars"]
+    # file tools: only the working copy and those folders; no mode that skips the checks
     draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
     assert draft.startswith("Edit(//")
-    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch",
-                                          "mcp__tsf__score"],
-                                "disableBypassPermissionsMode": "disable"}
+    pm = s["permissions"]
+    assert pm["allow"] == ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch",
+                           "mcp__tsf__score"]
+    assert pm["blockReadsOutsideWorkingDirectories"] is True and pm["additionalDirectories"] == reads
+    assert "Read(~/.ssh)" in pm["deny"] and pm["disableBypassPermissionsMode"] == "disable"
     assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}  # validate.py names the tool
+
+
+def test_copies_folder_is_autohelix_own(tmp_path):
+    runs = pytest.importorskip("autohelix.runs")  # in the shared environment; tsf mirrors its naming
+    t = tmp_path / "my task"
+    t.mkdir()
+    assert cli.copies(t) == runs.copies_base() / runs.project_key(t.resolve())
 
 
 def write_log(path, *events):

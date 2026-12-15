@@ -379,6 +379,38 @@ def denied(log: Path) -> bool:
     return False
 
 
+# Credentials an agent never reads (its shell, its file tools), wherever they are on this machine. Generic: tsf runs
+# on any machine. A missing path is fine.
+SECRET_FILES = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.git-credentials", "~/.pypirc", "~/.npmrc", "~/.docker",
+                "~/.kaggle", "~/.config/gh", "~/.config/anthropic", "~/.config/openrouter", "~/.config/opencode",
+                "~/.config/goose", "~/.claude", "~/.claude.json", "~/.cache/huggingface/token"]
+SECRET_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY",
+               "OPENROUTER_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "KAGGLE_KEY",
+               "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "SSH_AUTH_SOCK",
+               "CLAUDE_CODE_MESSAGING_TOKEN"]
+
+
+def shared_reads() -> list:
+    """What an agent reads outside its working copy: the shared environment (its Python is uv's, linked from it) and
+    the model caches the checks fill (Hugging Face, torch)."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    hf = Path(os.environ.get("HF_HOME") or cache / "huggingface")
+    uv_python = Path(os.environ.get("UV_PYTHON_INSTALL_DIR") or Path.home() / ".local/share/uv/python")
+    return [env_dir(), uv_python, hf, Path(os.environ.get("TORCH_HOME") or cache / "torch")]
+
+
+def copies(task: Path) -> Path:
+    """The folder AutoHelix makes this task's agent copies in (autohelix runs.copies_base and project_key): the
+    sandbox's read rules take absolute paths only, and the copy is where the agent works.
+    ponytail: mirrors AutoHelix's naming (the pinned version); test_permissions checks it against AutoHelix itself."""
+    base = os.environ.get("AUTOHELIX_COPIES_ROOT") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") if os.path.isabs(os.environ.get("XDG_CACHE_HOME", "")) else
+        os.path.join(os.path.expanduser("~"), ".cache"), "autohelix", "copies")
+    project = task.resolve()
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", project.name)[:40].lstrip(".") or "project"
+    return Path(os.path.realpath(os.path.expanduser(base))) / f"{name}-{hashlib.sha256(os.fsencode(project)).hexdigest()[:8]}"
+
+
 def sandbox_settings(task: Path) -> dict:
     """The settings every Claude Code agent of the task starts with (AutoHelix merges its own hooks into them). Why:
     AutoHelix starts the agent with --dangerously-skip-permissions, but a `claude` started from a Claude Code chat that
@@ -397,10 +429,20 @@ def sandbox_settings(task: Path) -> dict:
     a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
     The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
     draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
+    reads = [str(p) for p in shared_reads()]
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                        "network": {"allowedDomains": ["*"]}},
+                        "failIfUnavailable": True,  # no sandbox on the machine: refuse to start, never run unconfined
+                        "network": {"allowedDomains": ["*"]},
+                        # the shell reads the working copy (the current folder), the shared environment and the model
+                        # caches; nothing else in the home folder, and no credentials anywhere
+                        "filesystem": {"denyRead": ["~/"], "allowRead": [str(copies(task)), *reads]},
+                        "credentials": {"files": [{"path": f, "mode": "deny"} for f in SECRET_FILES],
+                                        "envVars": [{"name": v, "mode": "deny"} for v in SECRET_VARS]}},
             "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft,
                                       "WebFetch", "WebSearch", "mcp__tsf__score"],  # score_mcp's tool
+                            # file tools read only the working copy and these folders (Read above means "there")
+                            "blockReadsOutsideWorkingDirectories": True, "additionalDirectories": reads,
+                            "deny": [f"Read({f})" for f in SECRET_FILES],
                             "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
