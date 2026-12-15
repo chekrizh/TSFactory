@@ -13,6 +13,9 @@ series, step and target (kit/pool.py blends the forecasts of every attempt; it r
 Windows: kit/validation_windows.py chooses them (the `validation` section of settings.yaml; default the last 13, one
 horizon apart, the last ending at history_end; task.json validation.cutoffs when the request fixed them). The score is
 the mean over windows, weighted when the settings weight recent windows.
+Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides it; default 1, one after another).
+With more, each forecast.py gets cores // parallel_windows cores ($TSF_CORES), its output is shown when its window is
+scored, the windows are scored in date order as before, and one failed window stops the others.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
 $FORECAST: the forecasting script to run instead of kit/forecast.py (a free branch's FOLDER/forecast.py, same contract:
 `python SCRIPT WINDOW_DIR` writes WINDOW_DIR/forecast.csv); a path from the task folder. Without it, kit/forecast.py
@@ -25,12 +28,14 @@ the last of the checks' windows). Writes output/inner/, prints the score and the
 no output/valid_results.json.
 """
 import argparse
+import contextlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -38,7 +43,9 @@ HERE = Path(__file__).resolve().parent  # kit/; data/, output/ and the recipe ar
 
 import numpy as np
 import pandas as pd
+import settings
 import validation_windows
+import yaml
 from metrics import MOVE_MIN, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
@@ -124,12 +131,12 @@ def wmean(v):
     return float(np.average(v[ok], weights=np.asarray(wts)[ok])) if ok.any() else float("nan")
 
 
-for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the window's past
+def prepare(k, cut):
+    """Window wK's folder (past.csv, future.csv, static.csv, task.json), as a real forecast gets them."""
     stop = cut + h * step
     past = hist[hist[tsc] <= cut]
     fut = hist[(hist[tsc] > cut) & (hist[tsc] <= stop)]
     n_fut = fut.groupby(idc).size()
-    n_past = past.groupby(idc).size()
     ids = [i for i in past[idc].unique() if n_fut.get(i, 0) == h]  # a window scores only complete futures
     incomplete[f"w{k}"] = int(past[idc].nunique() - len(ids))
     past, fut = past[past[idc].isin(ids)], fut[fut[idc].isin(ids)]
@@ -149,14 +156,13 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         st = pd.read_csv(static)
         st[st[idc].astype(str).isin(ids)].to_csv(wd / "static.csv", index=False)
     (wd / "task.json").write_text(json.dumps(pub_meta, indent=2))
-    t0 = time.time()
-    child = subprocess.Popen([sys.executable, os.environ.get("FORECAST") or str(HERE / "forecast.py"), str(wd)])
-    signal.signal(signal.SIGTERM, lambda *_: (child.kill(), sys.exit(143)))  # no orphan forecast.py on a timeout
-    r = child
-    r.wait()
-    t_total += time.time() - t0
-    if r.returncode:
-        sys.exit(f"forecast.py failed on validation window w{k} (exit {r.returncode})")
+    return {"k": k, "cut": cut, "past": past, "fut": fut, "ids": ids, "wd": wd}
+
+
+def score_window(w):
+    """Score window w's forecast.csv into the run's lists (called in cuts order, whatever order the windows end in)."""
+    global n_forecasts
+    k, cut, past, fut, ids, wd = w["k"], w["cut"], w["past"], w["fut"], w["ids"], w["wd"]
     fc = pd.read_csv(wd / "forecast.csv", parse_dates=[tsc])
     fc[idc] = fc[idc].astype(str)
     if len(fc) != len(fut):
@@ -232,6 +238,82 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
         n_forecasts += len(mm)
     print(f"window w{k}: forecast from {cut + step}, {len(ids)} series, {metric} {scores[-1]:.4f} "
           f"(seasonal naive {naive_scores[-1]:.4f})", flush=True)
+
+
+def tuned_with_timeout(path):
+    """Whether the recipe (or a blend member's recipe) tunes with a time limit: `tune: {timeout: ...}`."""
+    try:
+        cfg = yaml.safe_load(Path(path).read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    subs = [Path(path).parent / m["recipe"] for m in cfg.get("blend") or [] if isinstance(m, dict) and "recipe" in m]
+    return bool((cfg.get("tune") or {}).get("timeout")) or any(tuned_with_timeout(p) for p in subs)
+
+
+# Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides); 1 = one after another. With
+# more, each forecast.py gets its share of the cores ($TSF_CORES, which forecast.py reads before its libraries).
+workers = max(1, min(n_win, int(os.environ.get("TSF_PARALLEL_WINDOWS") or settings.load()["parallel_windows"] or 1)))
+child_env = None
+if workers > 1:
+    share = max(1, (settings.load()["cores"] or os.cpu_count() or 1) // workers)
+    child_env = {**os.environ, "TSF_CORES": str(share)}
+    print(f"{workers} windows at once, {share} core(s) each", flush=True)
+    if not os.environ.get("FORECAST") and tuned_with_timeout(os.environ.get("RECIPE") or HERE / "train_config.yaml"):
+        print("WARNING: the recipe tunes with a time limit (tune.timeout): windows run side by side are slower, so "
+              "they may try fewer candidates than one by one, and the score may differ", flush=True)
+running = {}  # window index -> (process, its output file or None, start time)
+signal.signal(signal.SIGTERM, lambda *_: (stop_all(), sys.exit(143)))  # no orphan forecast.py on a timeout
+
+
+def stop_all():
+    for proc, _, _ in running.values():
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    for proc, _, _ in running.values():
+        proc.wait()
+
+
+def launch(i):
+    w = prepare(n_win - i, cuts[i])
+    # one window at a time: its output goes straight to ours, as before; side by side: kept apart, shown in order
+    log = tempfile.TemporaryFile() if workers > 1 else None  # noqa: SIM115 - closed by show()
+    proc = subprocess.Popen([sys.executable, os.environ.get("FORECAST") or str(HERE / "forecast.py"), str(w["wd"])],
+                            env=child_env, stdout=log, stderr=subprocess.STDOUT if log else None)
+    running[i] = (proc, log, time.time())
+    return w
+
+
+def show(log):
+    if log:
+        log.seek(0)
+        sys.stdout.write(log.read().decode(errors="replace"))
+        sys.stdout.flush()
+        log.close()
+
+
+windows, ended, nxt = {}, {}, 0  # prepared windows, ended ones (index -> its output file), next to launch
+try:
+    for i in range(n_win):  # scored in cuts order: per_window, the weights wts[n_win - k] and noise_check rely on it
+        while i not in ended:
+            while nxt < n_win and len(running) < workers:
+                windows[nxt] = launch(nxt)
+                nxt += 1
+            for j, (proc, log, t0) in list(running.items()):
+                if proc.poll() is None:
+                    continue
+                del running[j]
+                t_total += time.time() - t0
+                if proc.returncode:
+                    stop_all()
+                    show(log)
+                    sys.exit(f"forecast.py failed on validation window w{n_win - j} (exit {proc.returncode})")
+                ended[j] = log
+            if i not in ended:
+                time.sleep(0.05)
+        show(ended.pop(i))
+        score_window(windows.pop(i))
+finally:
+    stop_all()  # a window that failed to score leaves no forecast.py running
 
 score = wmean(scores)
 

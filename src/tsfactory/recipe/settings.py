@@ -18,12 +18,13 @@ VALIDATION = {  # validation_windows.py explains each key; a task's settings.yam
     "agent": {"scheme": "last", "windows": "auto", "step": None, "weights": "equal", "half_life": None, "exclude": [],
               "function": None}}
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
-           "validation": VALIDATION}
+           "parallel_windows": 1, "validation": VALIDATION}
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
 # allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
 #   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
 # cores: CPU cores one model may take (null: all). target_score: a branch stops once its validation score is at or
-#   below it (null: no such stop).
+#   below it (null: no such stop). parallel_windows: validation windows forecast at once (1: one after another); each
+#   gets its share of the cores (cores, or all, divided by it); $TSF_PARALLEL_WINDOWS overrides it.
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
 #   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).

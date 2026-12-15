@@ -25,7 +25,9 @@ from pathlib import Path
 import settings as task_settings
 import yaml
 
-CORES = task_settings.load()["cores"]  # settings.yaml of the task (cwd); before the libraries read these variables
+# settings.yaml of the task (cwd), or $TSF_CORES: the share validate.py gives each of the windows it runs side by side;
+# set before the libraries read these variables
+CORES = int(os.environ.get("TSF_CORES") or 0) or task_settings.load()["cores"]
 if CORES:  # numpy's BLAS, LightGBM, XGBoost and torch take their thread counts from these at import
     for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[v] = str(CORES)
