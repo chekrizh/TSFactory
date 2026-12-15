@@ -20,9 +20,9 @@ goal: |
   From iteration 2 on, the first line of your notes is your verdict on the previous attempt, from its score,
   decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
   Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
-  You may score variants yourself on the inner windows (as many as the validation windows, right before them):
+  You may score variants yourself on the inner windows (the last few windows, 5, 3 or 2 by series count):
   the `score` tool (mcp__tsf__score) with {"recipe": "recipes/ensemble.yaml"} (it runs every member: give it a deadline,
-  `deadline_s`, from your earlier tries' times, which the tool lists; one try at a time). The checks after the iteration score the validation windows, which you never see. (No
+  `deadline_s`, from your earlier tries' times, which the tool lists; one try at a time). The checks after the iteration score the validation windows (by default the last 13; your inner windows are the last of them). (No
   such tool, outside Claude Code: `RECIPE=recipes/ensemble.yaml python kit/validate.py --inner`.)
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
   otherwise it is discarded.

@@ -1,5 +1,6 @@
-"""validate.py: without passport cutoffs, AutoGluon's windows (the last 5/3/2, one horizon apart); as_of columns,
-vintages, the forecast fingerprint, horizon groups and extra metrics."""
+"""validate.py: the windows of validation_windows.py (default the last 13, one horizon apart; `windows: auto`: AutoGluon's
+5/3/2; the agent's: AutoGluon's, the last of them); as_of columns, vintages, the forecast fingerprint, horizon groups
+and extra metrics."""
 import json
 import os
 import subprocess
@@ -8,12 +9,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 HERE = Path(__file__).parent
 
 
 def first_days(d, n_ids=1, cuts=None, freq="D", horizon=28, start="2022-01-01", end="2024-12-31", as_of=False,
-               recipe="model: {class: NaiveSeasonal, params: {K: 7}}\n", previous=None, over=None, files=None):
+               recipe="model: {class: NaiveSeasonal, params: {K: 7}}\n", previous=None, over=None, files=None,
+               validation=None, out=None):
     (d / "data").mkdir(exist_ok=True)
     ts = pd.date_range(start, end, freq=freq)
     pd.concat([pd.DataFrame({"id": f"s{i}", "t": ts, "y": np.arange(len(ts)) % 7 + 1.0,
@@ -31,25 +34,42 @@ def first_days(d, n_ids=1, cuts=None, freq="D", horizon=28, start="2022-01-01", 
         (d / "data" / k).write_text(v)
     (d / "data/task.json").write_text(json.dumps(m))
     (d / "r.yaml").write_text(recipe)
+    if validation is not None:  # settings.yaml's validation section
+        (d / "settings.yaml").write_text(json.dumps({"validation": validation}))
     env = {**os.environ, "AUTOHELIX_CALL": "1", "RECIPE": str(d / "r.yaml")}
     if previous:
         env["AUTOHELIX_PREVIOUS"] = str(previous)
     r = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=d, capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
     assert "##autohelix[valid_score=" in r.stdout and "##autohelix[forecast_changed=" in r.stdout
+    if out is not None:
+        out.append(r.stdout)
     return sorted(pd.read_csv(w / "future.csv").t.min() for w in (d / "output/valid").iterdir())
 
 
+AUTO = {"checks": {"windows": "auto"}}
+
+
+def test_default_is_the_last_13_windows(tmp_path):
+    firsts = first_days(tmp_path)
+    assert len(firsts) == 13 and firsts[-1] == "2024-12-04" and firsts[0] == "2024-01-03"  # 12 x 28 days before
+    plan = json.loads((tmp_path / "output/valid_results.json").read_text())["window_plan"]
+    assert plan["asked"] == plan["got"] == 13 and plan["short"] is None and plan["weights"] is None
+
+
 def test_autogluon_windows(tmp_path):
-    # 1 series: 5 windows, the last 5 horizons; 30 series: 3; 150: 2 (AutoGluon's best_quality rule)
-    assert first_days(tmp_path) == ["2024-08-14", "2024-09-11", "2024-10-09", "2024-11-06", "2024-12-04"]
-    assert len(first_days(tmp_path, n_ids=30, start="2024-01-01")) == 3
-    assert len(first_days(tmp_path, n_ids=150, start="2024-06-01")) == 2
+    # windows: auto: 1 series: 5 windows, the last 5 horizons; 30 series: 3; 150: 2 (AutoGluon's best_quality rule)
+    assert first_days(tmp_path, validation=AUTO) == ["2024-08-14", "2024-09-11", "2024-10-09", "2024-11-06", "2024-12-04"]
+    assert len(first_days(tmp_path, n_ids=30, start="2024-01-01", validation=AUTO)) == 3
+    assert len(first_days(tmp_path, n_ids=150, start="2024-06-01", validation=AUTO)) == 2
 
 
-def test_short_history_gets_fewer_windows(tmp_path):
-    # median length 120 days, horizon 28: (120 - 57 - 28) // 28 + 1 = 2 windows
-    assert len(first_days(tmp_path, start="2024-09-03")) == 2
+def test_short_history_gets_fewer_windows_and_says_so(tmp_path):
+    # median length 120 days, horizon 28: (120 - 57 - 28) // 28 + 1 = 2 windows of the 13 asked
+    out = []
+    assert len(first_days(tmp_path, start="2024-09-03", out=out)) == 2
+    assert "VALIDATION WINDOWS: asked 13 windows, the history holds 2" in out[0]
+    assert json.loads((tmp_path / "output/valid_results.json").read_text())["window_plan"]["got"] == 2
 
 
 def test_as_of_column_is_held_at_the_cut(tmp_path):
@@ -124,9 +144,22 @@ def test_an_ensemble_worse_than_every_member_is_an_anomaly(tmp_path):
     assert json.loads((tmp_path / "output/valid_results.json").read_text())["anomalies"] == []
 
 
-def test_inner_windows_end_before_the_first_validation_window(tmp_path):
-    # the agent's own check: as many windows, one horizon apart, the last ending the day before validation starts
-    firsts = first_days(tmp_path, cuts=2)
+def test_agent_windows_are_the_last_of_the_checks_windows(tmp_path):
+    # the agent's own check by default: AutoGluon's count (1 series: 5), the last windows, so the last 5 of the 13
+    firsts = first_days(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k != "AUTOHELIX_CALL"}  # the agent's shell
+    r = subprocess.run([sys.executable, str(HERE / "validate.py"), "--inner"], cwd=tmp_path, capture_output=True,
+                       text=True, check=False, env={**env, "RECIPE": str(tmp_path / "r.yaml")})
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    assert "##autohelix" not in r.stdout and "5 inner windows, MAE" in r.stdout
+    inner = sorted(pd.read_csv(w / "future.csv").t.min() for w in (tmp_path / "output/inner").iterdir())
+    assert inner == firsts[-5:]
+
+
+def test_inner_windows_before_checks_as_in_0_3(tmp_path):
+    # agent scheme before_checks (TSFactory 0.3): as many windows, one horizon apart, the last ending the day before
+    # validation starts
+    firsts = first_days(tmp_path, cuts=2, validation={"agent": {"scheme": "before_checks"}})
     before = (tmp_path / "output/valid_results.json").read_text()
     env = {k: v for k, v in os.environ.items() if k != "AUTOHELIX_CALL"}  # the agent's shell
     run = [sys.executable, str(HERE / "validate.py"), "--inner"]
@@ -139,7 +172,7 @@ def test_inner_windows_end_before_the_first_validation_window(tmp_path):
     assert max(f.max() for f in fut) == "2024-11-05" < firsts[0] == "2024-11-06"  # validation starts the next day
     (tmp_path / "data/history.csv").write_text(pd.read_csv(tmp_path / "data/history.csv").iloc[-120:].to_csv(index=False))
     r = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, check=False, env=env)
-    assert r.returncode and "too short for inner windows" in r.stderr
+    assert r.returncode and "too short for the agent's windows" in r.stderr
 
 
 def test_rerun_noise_is_not_a_change_but_a_real_move_is(tmp_path):
@@ -157,3 +190,21 @@ def test_rerun_noise_is_not_a_change_but_a_real_move_is(tmp_path):
         p.to_csv(prev / "output/pool.csv", index=False)
         first_days(tmp_path, cuts=2, as_of=True, previous=prev)
         assert changed() == expect
+
+
+def test_decay_weights_the_score_toward_recent_windows(tmp_path):
+    # NaiveSeasonal K=1 on a weekly cycle: errors differ by window; the weighted score is the weighted mean of per_window
+    rec = "model: {class: NaiveSeasonal, params: {K: 1}}\n"
+    first_days(tmp_path, recipe=rec, validation={"checks": {"windows": 4, "weights": "decay", "half_life": 1}})
+    r = json.loads((tmp_path / "output/valid_results.json").read_text())
+    w = np.array([1, 2, 4, 8]) / 15  # oldest first: each window half the next one's weight
+    assert np.allclose(r["window_plan"]["weights"], w, atol=1e-6)
+    assert abs(r["valid_score"] - float(np.dot(w, r["per_window"]))) < 1e-5
+    assert "window_weight" in pd.read_csv(tmp_path / "output/pool.csv")
+
+
+def test_settings_it_cannot_honour_are_refused(tmp_path):
+    with pytest.raises(AssertionError, match="data_delay not supported yet"):
+        first_days(tmp_path, validation={"checks": {"data_delay": 2}})
+    with pytest.raises(AssertionError, match="scheme 'nope'"):
+        first_days(tmp_path, validation={"checks": {"scheme": "nope"}})

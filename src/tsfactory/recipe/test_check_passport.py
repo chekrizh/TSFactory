@@ -33,7 +33,15 @@ def make(d, **over):
 
 
 def test_good(tmp_path):
-    assert make(tmp_path) == ([], [])
+    err, warn = make(tmp_path)  # a history shorter than a year is said, never an error
+    assert err == [] and len(warn) == 1 and "less than a year" in warn[0]
+
+
+def test_fewer_windows_than_asked_is_said(tmp_path):
+    (tmp_path / "data").mkdir()  # settings.yaml lies in the task folder, the data folder's parent
+    (tmp_path / "settings.yaml").write_text("validation:\n  checks: {windows: 40}\n")
+    err, warn = make(tmp_path / "data", validation=None)
+    assert err == [] and any("asked 40 windows, the history holds" in w for w in warn)
 
 
 @pytest.mark.parametrize("over, words", [

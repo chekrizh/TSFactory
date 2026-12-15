@@ -13,8 +13,8 @@ The prep stage writes a task folder `data/`:
   known_dynamic_columns, past_dynamic_columns, static_columns,
   quantile_levels, history_end, known_future_source (file | at_forecast_time), known_dynamic_kind ({column:
   deterministic | as_of}, one per known column; validation gives an as_of column its value at the cut, held flat),
-  validation (optional) {cutoffs, why}: only when the request fixes the windows; without them validate.py takes
-  AutoGluon's default (the last 5/3/2 windows, one horizon apart; metrics.auto_cuts).
+  validation (optional) {cutoffs, why}: only when the request fixes the windows; without them
+  kit/validation_windows.py chooses them from settings.yaml `validation` (default the last 13, one horizon apart).
   availability (optional, {past column: {lag: k}}: published k steps late; forecast.py shifts it by k).
   extra_metrics (optional, reported only), validation.horizon_groups (optional, [[first, last] step, ...], reported
   only).

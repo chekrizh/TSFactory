@@ -6,9 +6,10 @@ goals say what they may change; the noise rule (6) holds for it too. It scores i
 
 The pipeline output after each iteration shows the simple baselines, a noise check against the last accepted
 iteration, and a short error analysis. Read it before each decision.
-The validation windows are scored only in AutoHelix's checks after the iteration (`validate.py` refuses otherwise), so
-they stay a check, not a tuning set. Within an iteration you may score variants on the inner windows, the same number
-right before the validation windows, with the `score` tool (mcp__tsf__score): `{"recipe": "recipes/<family>.yaml", "deadline_s": 600}`
+The validation windows (by default the last 13) are scored only in AutoHelix's checks after the iteration
+(`validate.py` refuses otherwise). Within an iteration you may score variants on the inner windows (by default the last
+5, 3 or 2 by series count: the last of the validation windows, so a variant that wins there may still lose on the
+others) with the `score` tool (mcp__tsf__score): `{"recipe": "recipes/<family>.yaml", "deadline_s": 600}`
 (it runs outside your sandbox, as the checks do; one try at a time; `python kit/validate.py` is refused in your
 shell). Set `deadline_s` from what the try runs and the earlier tries' times the tool lists: a try past it is stopped,
 and the answer says what it used (CPU time, GPU load, any wait for a GPU slot); a fine-tuning or a new heavy model

@@ -100,3 +100,12 @@ def test_a_second_train_in_the_same_task_is_refused(tmp_path):
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(cli.Failed, match="already running"):
             cli.train(tmp_path, tmp_path, args())
+
+
+def test_plan_of_reads_the_windows_a_score_was_computed_on(tmp_path):
+    from tsfactory.cli import plan_of
+    r = tmp_path / "valid_results.json"
+    r.write_text('{"window_plan": {"cuts": ["2024-01-01 00:00:00"], "weights": null}}')
+    assert plan_of(r) == (("2024-01-01 00:00:00",), ())
+    r.write_text('{"valid_score": 1.0}')  # a result from before the window plan: unknown, never a mismatch
+    assert plan_of(r) is None and plan_of(tmp_path / "missing.json") is None

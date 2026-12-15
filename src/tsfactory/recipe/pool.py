@@ -9,9 +9,10 @@ the candidate's tree, else its commit, else the run's base; the free-par branch'
 that tree, a script member). validate.py writes pool.csv. A member whose rows or
 actuals differ from the most common set (other windows, other data) is dropped, so is a forecast equal to an earlier
 member's. Scored with the task metric (metrics.series_error) exactly as validate.py does: per window the mean over
-series and targets (series where the metric is undefined left out), then the mean over windows.
-PICKS = 10: weights in tenths. The validation windows are few (2-5), and finer weights would fit them, not the
-future; AutoGluon's 100 picks assume many more scored points. MAX_MEMBERS = 5 distinct members: the blend refits each
+series and targets (series where the metric is undefined left out), then the mean over windows (weighted when
+validate.py weighted them: its pool.csv then has a window_weight column).
+PICKS = 10: weights in tenths. The validation windows are few (13 by default, 2-5 in older tasks), and finer weights
+would fit them, not the future; AutoGluon's 100 picks assume many more scored points. MAX_MEMBERS = 5 distinct members: the blend refits each
 member at every forecast, so its cost stays within five recipes.
 Honest score: leave one window out (pick on the other windows, score the one left out, average over windows), the
 number to compare with the branches. The in-sample score (picked and scored on all windows) is optimistic. With one
@@ -106,7 +107,7 @@ class Pool:
             P.append(f[cols].to_numpy(float))
         self.P = np.stack(P) if P else np.zeros((0, 0, len(cols)))  # members x rows x (point, quantiles)
         self.qs = [float(q) for q in qs]
-        self.windows, self.units = [], []
+        self.windows, self.units, self.wweights = [], [], None
         if ref is None:
             return
         hist = pd.read_csv(root / "data/history.csv", parse_dates=[meta["timestamp_column"]])
@@ -114,6 +115,9 @@ class Pool:
         hist[idc] = hist[idc].astype(str)
         hg = dict(tuple(hist.groupby(idc, sort=False)))  # file order kept, as validate.py's past
         self.windows = sorted(ref.window.unique(), key=lambda w: -int(w[1:]))  # oldest first (w5 ... w1)
+        if "window_weight" in ref:  # validate.py's window weights (settings.yaml validation.checks.weights)
+            ww = ref.groupby("window").window_weight.first()
+            self.wweights = np.array([float(ww[w]) for w in self.windows])
         for (w, i, t), g in ref.groupby(["window", "id", "target"], sort=False):
             y = hg[i]
             y = y[y[tsc] <= pd.Timestamp(g.cut.iloc[0])][t].to_numpy(float)
@@ -139,12 +143,22 @@ class Pool:
                 errs[k].append(e)
         return np.array([np.mean(e) if e else np.nan for e in errs])
 
+    def mean(self, per_window, only=None) -> float:
+        """The mean over windows (with `only`: over those, nan ones left out), weighted as validate.py weighted them."""
+        v = np.asarray(per_window, float)
+        if self.wweights is None and only is None:
+            return float(np.mean(v))  # as before window weights: a nan window makes the mean nan
+        k = [j for j in range(len(v)) if (only is None or j in only) and np.isfinite(v[j])]
+        if self.wweights is None:
+            return float(np.nanmean(v[k])) if k else float("nan")
+        return float(np.average(v[k], weights=self.wweights[k])) if k else float("nan")
+
     def caruana(self, only) -> np.ndarray:
         """Pick counts after PICKS greedy picks, chosen on the windows `only`."""
         n = np.zeros(len(self.names))
         for _ in range(PICKS):
             allowed = np.flatnonzero(n) if np.count_nonzero(n) >= MAX_MEMBERS else range(len(n))
-            best = min(allowed, key=lambda j: np.nanmean(self.scores(n + np.eye(len(n))[j], only)))  # ties: earlier
+            best = min(allowed, key=lambda j: self.mean(self.scores(n + np.eye(len(n))[j], only), only))  # ties: earlier
             n[best] += 1
         return n
 
@@ -163,12 +177,12 @@ def main(root=Path(".")):
         print(md[-1])
         return
     allw = set(range(len(pool.windows)))
-    single = {n: float(np.mean(pool.scores(np.eye(len(pool.names))[j]))) for j, n in enumerate(pool.names)}
+    single = {n: pool.mean(pool.scores(np.eye(len(pool.names))[j])) for j, n in enumerate(pool.names)}
     n = pool.caruana(allw)
-    in_sample = float(np.mean(pool.scores(n)))
+    in_sample = pool.mean(pool.scores(n))
     honest = None
     if len(allw) > 1:  # leave one window out: pick on the others, score the one left out
-        honest = float(np.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)]))
+        honest = pool.mean([pool.scores(pool.caruana(allw - {k}), {k})[k] for k in sorted(allw)])
     rec = {n_: text for n_, text, _, _ in cands}
     accepted = {n_ for n_, _, _, a in cands if a and not n_.startswith("zero-")}
     members, blend = [], []

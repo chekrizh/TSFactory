@@ -117,7 +117,9 @@ def write_table(out, res):
     rows = sorted(res["models"], key=lambda r: (r["score"] is None, r["score"] or 0))
     md = [f"# Zero run: {fam}", "",
           (f"Every {fam} model with library defaults (zero_models.yaml), scored by validate.py on the same "
-           f"{n_win} validation windows as your iterations; {metric}, lower is better."),
+           f"{n_win} validation windows as the checks after your iterations"
+           + (f" (the first one's past ends {plan['cuts'][0][:10]}, the last one ends at the history's end)"
+              if (plan := res.get("window_plan")) else "") + f"; {metric}, lower is better."),
           (f"Your recipe file starts as the best of them: {best}." if best else
            f"None was scored (see the status column); your recipe file starts as {res['start']}, not yet scored."),
           f"Recipes: zero/{fam}/recipes/; full validate.py output: zero/{fam}/runs/.", ""]
@@ -153,7 +155,7 @@ def main():
     models = yaml.safe_load((HERE / "zero_models.yaml").read_text())[a.family]
     meta = json.loads((ROOT / "data/task.json").read_text())
     base = yaml.safe_load((HERE / "train_config.yaml").read_text())
-    n_win = None  # validate.py's window count, from its first result
+    n_win, plan = None, None  # validate.py's window count and window plan, from its first result
     out = ROOT / "zero" / a.family
     shutil.rmtree(out, ignore_errors=True)
     for d in ("recipes", "runs", "logs"):
@@ -175,7 +177,7 @@ def main():
         row["status"], row["minutes"] = st, round(t1 / 60, 1)
         if st == "ok":
             res = json.loads((ROOT / "output/valid_results.json").read_text())
-            n_win = n_win or res["windows"]
+            n_win, plan = n_win or res["windows"], plan or res.get("window_plan")
             shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
             fb = res.get("fallback_share", 0.0)
             if fb >= 1:  # every forecast came from the fallback: the model never forecast (history too short for it)
@@ -229,7 +231,7 @@ def main():
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
         "# Edit this file in place with your file-editing tool. Every key: kit/MENU.md.\n"
         + (out / "recipes" / f"{start}.yaml").read_text())
-    res = {"family": a.family, "windows": n_win, "metric": (baselines or {}).get(
+    res = {"family": a.family, "windows": n_win, "window_plan": plan, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
            "covariates_off": off, "calendar": cal, "level": lvl, "models": rows}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")

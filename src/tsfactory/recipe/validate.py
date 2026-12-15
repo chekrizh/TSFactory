@@ -10,8 +10,9 @@ windows, the spread over windows, error by horizon third, the passport's validat
 the 20 worst series, fallback forecasts per window), and output/pool.csv: every window's forecast and actual per
 series, step and target (kit/pool.py blends the forecasts of every attempt; it rebuilds each series' history from the
 `cut` column and data/history.csv, as the metric needs it).
-Windows: task.json validation.cutoffs when the request fixed them; else AutoGluon's default (metrics.auto_cuts): the
-last 5, 3 or 2 windows (fewer than 20, fewer than 100, more series), one horizon apart, the last ending at history_end.
+Windows: kit/validation_windows.py chooses them (the `validation` section of settings.yaml; default the last 13, one
+horizon apart, the last ending at history_end; task.json validation.cutoffs when the request fixed them). The score is
+the mean over windows, weighted when the settings weight recent windows.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
 $FORECAST: the forecasting script to run instead of kit/forecast.py (a free branch's FOLDER/forecast.py, same contract:
 `python SCRIPT WINDOW_DIR` writes WINDOW_DIR/forecast.csv); a path from the task folder. Without it, kit/forecast.py
@@ -19,9 +20,9 @@ with $RECIPE.
 The full check runs only under AutoHelix ($AUTOHELIX_CALL, set for gates and observe entries, not for the agent) or
 the zero run, so the agent cannot choose between its own variants on the validation windows; `--windows 1` (timing,
 smoke test) always runs.
---inner (the agent's own scoring, always runs): the same number of windows, same horizon and spacing, shifted back so
-the last one ends right before the first validation window; they never overlap it. Writes output/inner/, prints the
-score and the summary, but no ##autohelix marker and no output/valid_results.json.
+--inner (the agent's own scoring, always runs): the agent's windows (validation_windows.py; default AutoGluon's 5/3/2,
+the last of the checks' windows). Writes output/inner/, prints the score and the summary, but no ##autohelix marker and
+no output/valid_results.json.
 """
 import argparse
 import json
@@ -37,7 +38,8 @@ HERE = Path(__file__).resolve().parent  # kit/; data/, output/ and the recipe ar
 
 import numpy as np
 import pandas as pd
-from metrics import MOVE_MIN, auto_cuts, fallback_error, series_error
+import validation_windows
+from metrics import MOVE_MIN, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
 meta = json.loads(Path("data/task.json").read_text())
@@ -64,9 +66,8 @@ def simple_forecasts(y, h, s):
             "moving_average": np.repeat(np.mean(y[-(s if s > 1 else h):]), h)}
 
 
-cutoffs = (meta.get("validation") or {}).get("cutoffs")  # the passport's windows (check_passport.py)
 ap.add_argument("--windows", type=int, help="use only the last N windows")
-ap.add_argument("--inner", action="store_true", help="the windows right before the validation windows")
+ap.add_argument("--inner", action="store_true", help="the agent's windows (validation_windows.py)")
 one_window, inner = ap.parse_args().windows == 1, ap.parse_args().inner
 if not one_window and not inner and not os.environ.get("AUTOHELIX_CALL"):  # as AutoHelix's soft hold-out (docs/concepts.md)
     sys.exit("the full validation runs only in AutoHelix's checks after each iteration (or the zero run); "
@@ -96,17 +97,33 @@ signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored se
 as_of = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and c in known]
 vint = Path("data/vintages.csv")  # optional: past issues of as_of columns (id, timestamp, issued, <columns>)
 vint = pd.read_csv(vint, parse_dates=[tsc, "issued"]).astype({idc: str}) if vint.exists() else None
-cuts = (sorted(pd.Timestamp(c) for c in cutoffs) if cutoffs  # the request fixed them; else AutoGluon's
-        else auto_cuts(hist.groupby(idc)[targets].count().max(axis=1).to_numpy(), h, end, step))
-if inner:  # shifted back by the windows' span plus one horizon: the last inner future ends at the first validation cut
-    back = len(pd.date_range(cuts[0], cuts[-1], freq=step)) - 1 + h
-    cuts = [c - back * step for c in cuts]
-    need = max(2 * h + 1, 10)  # metrics.auto_windows: points a series needs before its first window
+try:
+    wplan = validation_windows.plan(Path("."), "agent" if inner else "checks", meta, hist)
+except (ValueError, OSError, AttributeError) as e:  # settings it cannot honour, or a broken own function
+    sys.exit(f"validation windows: {e}")
+cuts, wts = wplan["cuts"], wplan["weights"]
+if wplan["short"]:  # never silent: fewer windows than the settings ask for
+    print(f"VALIDATION WINDOWS: {wplan['short']}", flush=True)
+if inner:
+    need = max(2 * h + 1, 10)  # validation_windows.max_windows: points a series needs before its first window
     if not hist[hist[tsc] <= cuts[0]].groupby(idc)[targets].count().max(axis=1).max() >= need:  # NaN: no rows
-        sys.exit(f"the history is too short for inner windows: no series has {need} points before {cuts[0]}, the "
-                 "first inner cut (they end where the validation windows start)")
-cuts = cuts[-ap.parse_args().windows:] if ap.parse_args().windows else cuts
+        sys.exit(f"the history is too short for the agent's windows: no series has {need} points before {cuts[0]}, "
+                 "the first cut (settings.yaml validation.agent)")
+if ap.parse_args().windows:
+    cuts = cuts[-ap.parse_args().windows:]
+    wts = None if wts is None or len(cuts) < 2 else list(np.asarray(wts[-len(cuts):]) / sum(wts[-len(cuts):]))
 n_win = len(cuts)
+
+
+def wmean(v):
+    """The mean over windows: plain, or weighted by the plan's window weights (windows where v is nan left out)."""
+    v = np.asarray(v, float)
+    if wts is None:
+        return float(np.mean(v))
+    ok = np.isfinite(v)
+    return float(np.average(v[ok], weights=np.asarray(wts)[ok])) if ok.any() else float("nan")
+
+
 for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the window's past
     stop = cut + h * step
     past = hist[hist[tsc] <= cut]
@@ -154,7 +171,8 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
             pool.append(pd.DataFrame({"window": f"w{k}", "cut": cut, "id": ms[idc], "timestamp": ms[tsc],
                                       "step": ms.groupby(idc).cumcount() + 1, "target": t, "actual": ms[t],
                                       "forecast": ms[f"{t}_fc"],
-                                      **{f"forecast|{q}": ms[f"{t}|{q}"] for q in qlevels if f"{t}|{q}" in ms}}))
+                                      **{f"forecast|{q}": ms[f"{t}|{q}"] for q in qlevels if f"{t}|{q}" in ms},
+                                      **({"window_weight": wts[n_win - k]} if wts else {})}))
         col = f"{t}_fc" if f"{t}_fc" in m else None
         if col is None or m[col].isna().any() or not np.isfinite(m[col].to_numpy(float)).all():
             sys.exit(f"w{k}: forecast.csv lacks values for target {t} on some rows (missing column, NaN or inf)")
@@ -215,7 +233,7 @@ for k, cut in zip(range(n_win, 0, -1), cuts):     # cut = last timestamp of the 
     print(f"window w{k}: forecast from {cut + step}, {len(ids)} series, {metric} {scores[-1]:.4f} "
           f"(seasonal naive {naive_scores[-1]:.4f})", flush=True)
 
-score = float(np.mean(scores))
+score = wmean(scores)
 
 
 def skill(ref):
@@ -223,7 +241,7 @@ def skill(ref):
     return round(1 - score / ref, 4) if np.isfinite(ref) and ref > 0 else None
 
 
-bases = {b: round(float(np.mean(v)), 6) for b, v in base_scores.items()}
+bases = {b: round(wmean(v), 6) for b, v in base_scores.items()}
 best_base = min(bases, key=bases.get)
 
 
@@ -261,12 +279,18 @@ def noise_check():
     if old.get("metric", "MASE") != metric or len(old.get("per_window", [])) != len(scores):
         return None
     d = np.asarray(scores) - np.asarray(old["per_window"])
-    se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
-    beyond = bool(np.isfinite(se) and abs(d.mean()) > 2 * se)
-    verdict = ("better than the last accepted run, beyond noise" if beyond and d.mean() < 0 else
+    if wts is None:
+        mean = float(d.mean())
+        se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
+    else:  # weighted mean change; its standard error with the effective number of windows
+        w = np.asarray(wts) / np.sum(wts)
+        mean, n_eff = float(w @ d), 1.0 / float(w @ w)
+        se = float(np.sqrt(w @ (d - mean) ** 2 * n_eff / (n_eff - 1) / n_eff)) if n_eff > 1 else float("nan")
+    beyond = bool(np.isfinite(se) and abs(mean) > 2 * se)
+    verdict = ("better than the last accepted run, beyond noise" if beyond and mean < 0 else
                "worse than the last accepted run, beyond noise" if beyond else
                "within noise of the last accepted run: not an improvement")
-    return {"previous_score": old.get("valid_score", old.get("valid_mase")), "mean_change": round(float(d.mean()), 6),
+    return {"previous_score": old.get("valid_score", old.get("valid_mase")), "mean_change": round(mean, 6),
             "noise_2se": round(2 * se, 6), "verdict": verdict}
 
 
@@ -322,8 +346,10 @@ pool_df = None if inner else pd.concat(pool, ignore_index=True)
 inner or pool_df.to_csv("output/pool.csv", index=False)
 move = None if inner else forecast_move(pool_df)
 inner or Path("output/valid_results.json").write_text(json.dumps(
-    {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(float(np.mean(naive_scores)), 6),
-     "skill_vs_seasonal_naive": skill(float(np.mean(naive_scores))), "windows": n_win,
+    {"metric": metric, "valid_score": round(score, 6), "seasonal_naive_score": round(wmean(naive_scores), 6),
+     "skill_vs_seasonal_naive": skill(wmean(naive_scores)), "windows": n_win,
+     "window_plan": {"scheme": wplan["scheme"], "asked": wplan["asked"], "got": n_win, "short": wplan["short"],
+                     "cuts": [str(c) for c in cuts], "weights": None if wts is None else [round(x, 6) for x in wts]},
      "simple_baselines": bases, "best_simple_baseline": best_base,
      "skill_vs_best_simple_baseline": skill(bases[best_base]),
      "noise_check": noise,
@@ -331,8 +357,8 @@ inner or Path("output/valid_results.json").write_text(json.dumps(
      "spread_over_windows": round(float(np.std(scores)), 6),
      "bias": round(signed[0] / signed[1], 4) if signed[1] else None,  # mean (forecast - actual) / mean |actual|
      "error_by_horizon_third": thirds,
-     "horizon_groups": {f"{a}-{b}": round(float(np.mean(v)), 6) for (a, b), v in group_scores.items()},
-     "extra_metrics": {x: round(float(np.nanmean(v)), 6) if np.isfinite(v).any() else None
+     "horizon_groups": {f"{a}-{b}": round(wmean(v), 6) for (a, b), v in group_scores.items()},
+     "extra_metrics": {x: round(float(np.nanmean(v)) if wts is None else wmean(v), 6) if np.isfinite(v).any() else None
                        for x, v in extra_scores.items()},
      "worst_series": {k_: round(v, 4) for k_, v in worst[:20]},
      "fallback_forecasts_per_window": fb_forecasts,

@@ -14,6 +14,8 @@ mean loss; more: the lowest worst leave-one-window-out mean excess loss over equ
 Not ported: D-wabi's WAPE point adjustment from member deciles (wape.py), its cross-task peer menu, and its quantile
 rule (the 3 best by quantile loss, plain median); here quantile columns take the same weighted median.
 Honest score: leave one window out as kit/pool.py (fit on the other windows, score the one left out, average).
+Window weights (settings.yaml validation.checks.weights: decay) weight the scores' means over windows, as kit/pool.py;
+the allocation is still chosen by D-wabi's rule above, which weighs windows equally.
 Writes recipes/dwabi.yaml (blend: [{recipe: ../zero/<family>/recipes/<model>.yaml, weight: shares}], combine: median)
 and pool/dwabi.json."""
 import json
@@ -106,10 +108,10 @@ def main(root=Path(".")):
 
     def score(w, k=None):
         s = pool.scores(None, None if k is None else {k}, f=wmedian(pool.P, w))
-        return float(np.mean(s)) if k is None else float(s[k])
+        return pool.mean(s) if k is None else float(s[k])
 
     w = fit(alloc, prof, cost, const, allw)
-    honest = float(np.mean([score(fit(alloc, prof, cost, const, allw - {k}), k) for k in sorted(allw)])) \
+    honest = pool.mean([score(fit(alloc, prof, cost, const, allw - {k}), k) for k in sorted(allw)]) \
         if len(allw) > 1 else None
     blend = [{"recipe": f"../zero/{found[nm][0]}/recipes/{found[nm][1]}.yaml", "weight": int(w[j])}
              for j, nm in enumerate(pool.names) if w[j] > 0]
@@ -119,7 +121,7 @@ def main(root=Path(".")):
     res.update(honest_score=None if honest is None else round(honest, 6), in_sample_score=round(score(w), 6),
                equal_shares_score=round(score(np.ones(n)), 6),
                members=[{"name": nm, "dwabi": NAMES.get(found[nm][1], found[nm][1]), "weight": int(w[j]),
-                         "score": round(float(np.mean(pool.scores(np.eye(n)[j]))), 6)}
+                         "score": round(pool.mean(pool.scores(np.eye(n)[j])), 6)}
                         for j, nm in enumerate(pool.names)])
     (out / "dwabi.json").write_text(json.dumps(res, indent=2) + "\n")
     print(json.dumps(res, indent=2))
