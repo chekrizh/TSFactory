@@ -187,6 +187,10 @@ add_encoders=None, likelihood=None, quantiles=None, random_state=None, multi_mod
   `lags_past_covariates`: same. `lags_future_covariates`: tuple (past, future) → [-past..future-1] | list of ints (≤0 and >0 allowed) | dict.
 - ocl: steps per call; n ≤ ocl one-shot, n > ocl autoregressive. `output_chunk_shift` > 0 forbids autoregression.
 - `multi_models`: True = one estimator per step; False = single estimator with shifted lags (≈30x faster at ocl 24). Forced True if ocl=1.
+- Lag l of `lags_future_covariates` is read relative to the chunk's first step (multi_models True) or to the day ocl-1
+  steps before the step (False): darts' [0] with ocl 28 and multi_models False reads the date 27 days early. The kit
+  (forecast.py known_lags) treats a recipe's list as days around each step's own day and gives darts
+  range(min, ocl + max) (MENU.md).
 - `use_static_covariates`: numeric, same width across series. `categorical_*`: integer-encoded component names (LGBM/CatBoost).
 - `likelihood`: Linear {quantile → sklearn QuantileRegressor, poisson → PoissonRegressor}; LightGBM {quantile, poisson} (sets `objective`);
   XGB {quantile → `reg:quantileerror`, poisson → `count:poisson`}; CatBoost {quantile → `Quantile:alpha=q`, poisson, gaussian → `RMSEWithUncertainty`};

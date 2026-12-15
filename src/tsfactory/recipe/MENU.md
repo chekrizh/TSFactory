@@ -96,6 +96,14 @@ covariates:
 model:
   class: NaiveSeasonal     # any darts.models class (table below)
   params: {K: $season}     # constructor arguments; $season and $horizon become the task's numbers
+  # Lag models (LightGBM, XGBoost, CatBoost, RandomForest, LinearRegression): lags_future_covariates is a window
+  # around the day each step forecasts: [-7..7] = known columns from a week before to a week after that day ([0] =
+  # that day). The kit turns it into Darts lags for the model's output_chunk_length, so every step also sees the
+  # known columns from the forecast date up to its day; Darts' own reading would land a holiday days early.
+  # horizon_models: one     # lag models: one (one model for the whole horizon) or groups (one model per group of
+  #                         # steps 1, 2-3, 4-7, ...: fresher target lags for the near steps, ~log2(horizon) times the
+  #                         # time). The trees zero run picks it on the validation windows (zero/trees/RESULTS.md);
+  #                         # a branch keeps it
 fit:
   val_length: 0            # torch models: last N points as validation series (for EarlyStopping callbacks)
   sample_weight: null      # "linear" or "exponential" (time decay), models with sample-weight support
@@ -150,9 +158,11 @@ guard: {max_ratio_to_last: 3}  # always on: every member forecast and the final 
 Zero-run defaults (zero_run.py): tree, foundation and neural recipes start with a calendar, `add_encoders` with the
 datetime attributes the frequency holds (daily: dayofweek, day, month, week, cyclic dayofweek and month; sub-daily:
 hour, dayofweek; weekly: week, month; monthly: month; quarterly: quarter), for the models that take future
-covariates; trees also get `lags_future_covariates: [-k..k]` (k = min(season, horizon, 7)) and `static: true` when
+covariates; trees also get `lags_future_covariates: [-k..k]` (k = min(season, horizon, 7): days around the forecast
+day) and `static: true` when
 static.csv exists, and `target: [{level_scale: {}}]`. RESULTS.md reports the best model with the calendar off and the
-best tree with level_scale off.
+best tree with level_scale off. The trees zero run runs its first lag model (LightGBM) both ways, `horizon_models: one`
+and `groups`; the other lag models take the way that scored lower.
 
 Nested objects inside `params` are built the same way: `{class: Name, params: {...}}` is looked up in darts.models,
 Darts transformers, Darts likelihood models, `torch.nn` (losses), and `pytorch_lightning.callbacks`. Examples:
@@ -251,7 +261,9 @@ the window's past is possible (see the reference).
 - Validation: `validate.py` runs `forecast.py` on the last windows of history exactly as a real forecast runs.
 - Forecasting further than `output_chunk_length` with past covariates fails (they would be needed in the future):
   use `output_chunk_length: $horizon` with past covariates or rolling covariate steps.
-- `multi_models: true` (default for regression models) trains one model per horizon step: much slower.
+- `multi_models: true` (default for regression models) trains one model per horizon step: much slower (10-30x at
+  horizon 24-60), and on short series it overfits; `horizon_models: groups` gets the near steps' fresh lags at
+  ~log2(horizon) models.
 - All Darts classes, parameters and their limits: DARTS_REFERENCE.md.
 - Cost classes (one fit and forecast): naive and LightGBM / XGBoost / CatBoost: seconds; statistical models: seconds
   to minutes on many series; neural models: tens of seconds to minutes, more with more epochs and longer inputs;

@@ -424,3 +424,88 @@ def test_blend_combine_median_and_by_horizon(tmp_path):
     assert (fc.y[step <= 2] == 10).all() and (fc.y[step > 2] == 2).all()
     fc, _ = window(tmp_path, {"blend": members})
     assert np.allclose(fc.y, 13 / 3)  # the default stays the weighted mean
+
+
+def test_known_lags_and_group_ends():
+    sys.path.insert(0, str(HERE))
+    from forecast import group_ends, known_lags
+    assert known_lags([-7, 0, 7], 28) == list(range(-7, 35)) and known_lags([0], 1) == [0]
+    assert known_lags({"a": [0], "b": [-1, 1]}, 3) == {"a": [0, 1, 2], "b": [-1, 0, 1, 2, 3]}
+    assert group_ends(1) == [1] and group_ends(2) == [1, 2] and group_ends(24) == [1, 3, 7, 15, 24]
+    assert group_ends(365) == [1, 3, 7, 15, 31, 63, 127, 255, 365]
+
+
+def test_groups_stitch_each_step_from_its_own_group(monkeypatch):
+    sys.path.insert(0, str(HERE))
+    import forecast
+    from darts import TimeSeries
+
+    def fake(spec, units, ys, ctx):  # every model forecasts its own output_chunk_length on every step
+        n = ctx["horizon"] + max(u["gap"] for u in units)
+        return [TimeSeries.from_values(np.full(n, float(spec["params"]["output_chunk_length"]))) for _ in units]
+    monkeypatch.setattr(forecast, "fit_predict", lambda spec, *a: (fake if spec.get("horizon_models") == "one"
+                                                                   else forecast.fit_predict_groups)(spec, *a))
+    units = [{"gap": 0}, {"gap": 2}]
+    out = forecast.fit_predict_groups({"class": "LightGBMModel", "params": {}, "horizon_models": "groups"}, units,
+                                      [None, None], {"horizon": 10})
+    assert out[0].values().ravel().tolist() == [1, 3, 3, 7, 7, 7, 7, 10, 10, 10, 10, 10]
+    assert out[1].values().ravel()[2:].tolist() == [1, 3, 3, 7, 7, 7, 7, 10, 10, 10]  # own steps start after the gap
+
+
+def day_window(d, model, n=400, h=28):
+    """One daily series y = 10 + 100 x, x a known 0/1 column (future known): the forecast must follow x on its day."""
+    rng = np.random.default_rng(0)
+    ts = pd.date_range("2020-01-01", periods=n + h, freq="D")
+    x = rng.integers(0, 2, n + h).astype(float)
+    pd.DataFrame({"id": "a", "t": ts[:n], "y": 10 + 100 * x[:n] + rng.normal(0, 1, n), "x": x[:n]}).to_csv(
+        d / "past.csv", index=False)
+    pd.DataFrame({"id": "a", "t": ts[n:], "x": x[n:]}).to_csv(d / "future.csv", index=False)
+    (d / "task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
+                                             "freq": "D", "horizon": h, "seasonality": 7, "metric": "MAE",
+                                             "known_dynamic_columns": ["x"], "past_dynamic_columns": []}))
+    (d / "r.yaml").write_text(yaml.safe_dump({"model": model}))
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(d)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(d / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+    return np.corrcoef(pd.read_csv(d / "forecast.csv").y, x[n:])[0, 1]
+
+
+def test_known_column_lands_on_its_own_day(tmp_path):
+    # the recipe's window is days around the forecast day; Darts' raw lags [-7..7] gave corr -0.23 here (one model for
+    # 28 steps reads them 27 days early)
+    lgb = {"class": "LightGBMModel", "params": {"lags": 14, "lags_future_covariates": list(range(-7, 8)),
+                                                "output_chunk_length": 28, "multi_models": False, "verbose": -1,
+                                                "random_state": 0}}
+    for spec in (lgb, {**lgb, "horizon_models": "groups"},
+                 {**lgb, "params": {**lgb["params"], "multi_models": True, "lags_future_covariates": [0]}},
+                 {**lgb, "params": {**lgb["params"], "output_chunk_length": 10}}):  # chunks of 10 over 28 steps
+        assert day_window(tmp_path, spec) > 0.95, spec
+
+
+def test_a_branch_keeps_the_zero_runs_horizon_models(tmp_path):
+    lgb = {"class": "LightGBMModel", "params": {"lags": 7, "output_chunk_length": 28, "multi_models": False,
+                                                "verbose": -1}}
+    day_window(tmp_path, lgb)  # the window's files
+    (tmp_path / "zero/trees").mkdir(parents=True)
+    (tmp_path / "zero/trees/results.json").write_text(json.dumps({"horizon_models": "groups", "models": []}))
+    (tmp_path / "recipes").mkdir()
+
+    def run(model):
+        (tmp_path / "recipes/trees.yaml").write_text(yaml.safe_dump({"model": model}))
+        return subprocess.run([sys.executable, str(HERE / "forecast.py"), "."], cwd=tmp_path, capture_output=True,
+                              text=True, check=False, env={**os.environ, "RECIPE": "recipes/trees.yaml"})
+    r = run(lgb)
+    assert r.returncode and "zero run chose groups" in r.stderr, r.stderr
+    assert run({**lgb, "horizon_models": "groups"}).returncode == 0
+    r = run({"class": "NaiveSeasonal", "params": {}, "horizon_models": "groups"})
+    assert r.returncode and "for lag models" in r.stderr, r.stderr
+
+
+def test_zero_run_picks_horizon_models():
+    sys.path.insert(0, str(HERE))
+    from zero_run import pick_way
+    one, groups = {"model": "LightGBM", "score": 1.0}, {"model": "LightGBM-groups", "score": 0.9}
+    assert pick_way(one, groups) == ("groups", {"model": "LightGBM", "one": 1.0, "groups": 0.9})
+    assert pick_way(one, {**groups, "score": 1.0})[0] == "one"  # a tie: the cheaper one
+    assert pick_way({**one, "score": None}, groups)[0] == "groups"
+    assert pick_way(one, {**groups, "score": None})[0] == "one"

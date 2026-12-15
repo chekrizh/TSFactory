@@ -111,6 +111,37 @@ def run(recipe, log):
     return "ok", time.time() - t0
 
 
+def score(out, name, recipe):
+    """recipe as zero/FAMILY/recipes/<name>.yaml on all windows: its table row (+ res: valid_results.json when ok)."""
+    rp = out / "recipes" / f"{name}.yaml"
+    rp.write_text(yaml.safe_dump(recipe, sort_keys=False))
+    row = {"model": name, "class": recipe["model"]["class"], "status": "", "score": None, "spread": None,
+           "minutes": None}
+    st, t1 = run(rp.relative_to(ROOT), out / "logs" / f"{name}.txt")
+    row["status"], row["minutes"] = st, round(t1 / 60, 1)
+    if st == "ok":
+        res = json.loads((ROOT / "output/valid_results.json").read_text())
+        shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
+        row["res"] = res
+        fb = res.get("fallback_share", 0.0)
+        if fb >= 1:  # every forecast came from the fallback: the model never forecast (history too short for it)
+            row["status"] = "no forecast of its own: every series got the fallback (history too short?)"
+        else:
+            row.update(score=res["valid_score"], spread=res["spread_over_windows"], fallback_share=fb)
+            if fb:
+                row["status"] = f"ok; {fb:.0%} of forecasts are the fallback (seasonal naive), not the model"
+    return row
+
+
+def pick_way(one, groups):
+    """horizon_models for the family's lag models from its first lag model run both ways: groups (one model per group
+    of steps, ~log2(horizon) models) when it scores lower than one model for the whole horizon, else one (cheaper;
+    also when neither scored). On 4 fev tasks (LightGBM, 12.2025) the better way differed by task. The other lag
+    models of the family take it: one setting per task, chosen on the validation windows."""
+    better = groups["score"] is not None and (one["score"] is None or groups["score"] < one["score"])
+    return ("groups" if better else "one"), {"model": one["model"], "one": one["score"], "groups": groups["score"]}
+
+
 def write_table(out, res):
     """RESULTS.md, the table the branch's agent reads, from results.json's content."""
     fam, n_win, base, best, metric = res["family"], res["windows"], res["simple_baselines"], res["best"], res["metric"]
@@ -139,6 +170,11 @@ def write_table(out, res):
         md += [f"Level off: {lvl['model']} without the target step level_scale scores "
                + (f"{lvl['score']} (with it: {next(r['score'] for r in rows if r['model'] == lvl['model'])})."
                   if lvl["score"] is not None else f"nothing ({lvl['status']}).") + " The recipe starts with it.", ""]
+    hm = res.get("horizon_models_probe")
+    if hm:
+        md += [(f"Horizon models: {hm['model']} as one model for the whole horizon scores {hm['one']}, as one model "
+                f"per group of steps (1, 2-3, 4-7, ...) {hm['groups']}; the family's lag models use "
+                f"horizon_models: {hm['way']}, and so does your recipe (kit/MENU.md)."), ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
     md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
@@ -161,6 +197,7 @@ def main():
     for d in ("recipes", "runs", "logs"):
         (out / d).mkdir(parents=True)
     rows, baselines = [], None
+    way, probe = None, None  # lag models' horizon_models, chosen on the family's first lag model (pick_way)
     chosen = settings.load(ROOT)
     for name, entry in models.items():
         if why := settings.why_not(name, entry, chosen):  # the task's settings.yaml: see the header of zero_models.yaml
@@ -168,27 +205,19 @@ def main():
                          "status": f"not run: {why}"})
             print(f"{a.family} {name}: skipped, {why}", flush=True)
             continue
-        rp = out / "recipes" / f"{name}.yaml"
-        rp.write_text(yaml.safe_dump(recipe_for(entry, base, meta, a.family), sort_keys=False))
-        log = out / "logs" / f"{name}.txt"
-        row = {"model": name, "class": entry["model"]["class"], "status": "", "score": None, "spread": None,
-               "minutes": None}
-        st, t1 = run(rp.relative_to(ROOT), log)
-        row["status"], row["minutes"] = st, round(t1 / 60, 1)
-        if st == "ok":
-            res = json.loads((ROOT / "output/valid_results.json").read_text())
-            n_win, plan = n_win or res["windows"], plan or res.get("window_plan")
-            shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
-            fb = res.get("fallback_share", 0.0)
-            if fb >= 1:  # every forecast came from the fallback: the model never forecast (history too short for it)
-                row["status"] = "no forecast of its own: every series got the fallback (history too short?)"
-            else:
-                row.update(score=res["valid_score"], spread=res["spread_over_windows"], fallback_share=fb)
-                if fb:
-                    row["status"] = f"ok; {fb:.0%} of forecasts are the fallback (seasonal naive), not the model"
-            baselines = baselines or {"metric": res["metric"], **res["simple_baselines"]}
-        rows.append(row)
-        print(f"{a.family} {name}: {st} {row['score'] or ''} ({row['minutes']} min)", flush=True)
+        r = recipe_for(entry, base, meta, a.family)
+        ways = ["one", "groups"] if way is None and "lags" in r["model"]["params"] else [way or "one"]
+        for w in ways:  # lag models: the family's first one both ways, the rest the way it chose (horizon_models)
+            nm = name if w == "one" else f"{name}-groups"
+            rows.append(score(out, nm, {**r, "model": {**r["model"], "horizon_models": w}} if w == "groups" else r))
+            res = rows[-1].pop("res", None)
+            if res:
+                n_win, plan = n_win or res["windows"], plan or res.get("window_plan")
+                baselines = baselines or {"metric": res["metric"], **res["simple_baselines"]}
+            print(f"{a.family} {nm}: {rows[-1]['status']} {rows[-1]['score'] or ''} ({rows[-1]['minutes']} min)",
+                  flush=True)
+        if len(ways) == 2:
+            way, probe = pick_way(rows[-2], rows[-1])
     done = sorted([r for r in rows if r["score"] is not None], key=lambda r: r["score"])
     best = done[0]["model"] if done else None
     off = None
@@ -233,7 +262,8 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "window_plan": plan, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "covariates_off": off, "calendar": cal, "level": lvl, "models": rows}
+           "covariates_off": off, "calendar": cal, "level": lvl, "models": rows, "horizon_models": way,
+           **({"horizon_models_probe": {**probe, "way": way}} if probe else {})}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)
     print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")

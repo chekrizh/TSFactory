@@ -263,15 +263,21 @@ def zero_models():
     return yaml.safe_load(zm.read_text()) if zm.exists() else None
 
 
-def zero_failures():
-    """(family, {model name: status}) of the models that failed in this branch's zero run: zero/<family>/results.json,
-    the family being the recipe's name (recipes/<family>.yaml in the task folder); else (None, {})."""
+def zero_results():
+    """(family, results.json) of this branch's zero run: zero/<family>/results.json, the family being the recipe's name
+    (recipes/<family>.yaml in the task folder); else (None, {})."""
     rp = Path(os.environ.get("RECIPE") or "nonexistent")
     res = Path("zero") / rp.stem / "results.json"
     if rp.resolve().parent != Path("recipes").resolve() or not res.exists():
         return None, {}
-    rows = json.loads(res.read_text()).get("models") or []
-    return rp.stem, {r["model"]: r["status"] for r in rows if str(r.get("status", "")).startswith("failed")}
+    return rp.stem, json.loads(res.read_text())
+
+
+def zero_failures():
+    """(family, {model name: status}) of the models that failed in this branch's zero run; else (None, {})."""
+    fam, res = zero_results()
+    rows = res.get("models") or []
+    return fam, {r["model"]: r["status"] for r in rows if str(r.get("status", "")).startswith("failed")}
 
 
 def settings_check(spec):
@@ -302,9 +308,64 @@ def make_model(spec, ctx):
         p.setdefault("n_jobs", int(ctx["cfg"].get("fit", {}).get("n_jobs") or CORES or -1))
     if cls.__name__ == "NaiveSeasonal":  # darts' default K=1 repeats the last value, not the last season
         p.setdefault("K", ctx["season"])
+    if issubclass(cls, dm.SKLearnModel) and p.get("lags_future_covariates") is not None:
+        p["lags_future_covariates"] = known_lags(p["lags_future_covariates"], int(p.get("output_chunk_length") or 1))
     if cls.__name__ == "CatBoostModel" and CORES:  # CatBoost takes all cores whatever OpenMP says
         p.setdefault("thread_count", CORES)
     return cls(**p)
+
+
+def known_lags(lags, ocl):
+    """A lag model's known-column window in the recipe is days around the forecast day: [-7..7] = a week before to a
+    week after the day each step forecasts. Darts reads lag l relative to the chunk's first step (multi_models true)
+    or to the day ocl - 1 steps before the step (multi_models false): the same numbers given to Darts as they are
+    would be read up to ocl - 1 days early (a holiday on the wrong day). Given to Darts: range(first, ocl + last), in
+    both modes every step sees first..last around its own day, and the days from the forecast date up to it. A dict
+    (per column) maps each list. Checked in test_forecast.py (test_known_column_lands_on_its_own_day)."""
+    if isinstance(lags, dict):
+        return {k: known_lags(v, ocl) for k, v in lags.items()}
+    lags = list(lags)
+    return list(range(min(lags), ocl + max(lags)))
+
+
+def group_ends(h):
+    """Last steps of horizon_models groups: 1, 3, 7, 15, ... (each group twice the one before), and the horizon."""
+    return [*(e for e in (2 ** i - 1 for i in range(1, h.bit_length() + 1)) if e < h), h]
+
+
+def horizon_models(spec):
+    """The member's horizon_models: one (default, one model for the whole horizon) or groups (one model per group of
+    steps, fit_predict_groups). Lag models only. A branch keeps the way its family's zero run chose for lag models
+    (zero/<family>/results.json horizon_models): the zero run picked it on the validation windows."""
+    way = spec.get("horizon_models", "one")
+    if way not in ("one", "groups"):
+        sys.exit(f"recipe: horizon_models {way!r}: one or groups")
+    if not issubclass(find_class(spec["class"]), dm.SKLearnModel):
+        if way != "one":
+            sys.exit(f"recipe: horizon_models groups is for lag models (LightGBMModel, XGBModel, ...), not {spec['class']}")
+        return way
+    fam, res = zero_results()
+    if res.get("horizon_models") and way != res["horizon_models"]:
+        sys.exit(f"recipe: horizon_models {way}: this family's zero run chose {res['horizon_models']} on the validation "
+                 f"windows (zero/{fam}/RESULTS.md); a branch keeps it")
+    return way
+
+
+def fit_predict_groups(spec, units, ys, ctx):
+    """horizon_models: groups. The group ending at step e (group_ends) is a model with output_chunk_length e: its
+    target lags end e steps before the steps it gives (one model for the whole horizon: horizon steps before every
+    step) and its known-column window reaches them. Each group gives its own steps of the forecast."""
+    ends = group_ends(ctx["horizon"])
+    full, vals = None, None
+    for first, last in reversed(list(zip([1, *(e + 1 for e in ends[:-1])], ends))):
+        sp = {**spec, "horizon_models": "one", "params": {**(spec.get("params") or {}), "output_chunk_length": last}}
+        preds = fit_predict(sp, units, ys, {**ctx, "horizon": last})
+        if full is None:  # the last group forecasts the whole horizon: the frame the others fill
+            full, vals = preds, [p.all_values(copy=True) for p in preds]
+            continue
+        for v, p, u in zip(vals, preds, units):  # a series ending g steps early: its steps start at index g
+            v[u["gap"] + first - 1:u["gap"] + last] = p.all_values(copy=False)[u["gap"] + first - 1:u["gap"] + last]
+    return [p.with_values(v) for p, v in zip(full, vals)]
 
 
 def covs(model, units, use):
@@ -318,6 +379,8 @@ def covs(model, units, use):
 
 def fit_predict(spec, units, ys, ctx):
     """Fit spec on the (transformed) target series ys and predict h steps; returns one TimeSeries per unit."""
+    if spec.get("horizon_models", "one") == "groups":
+        return fit_predict_groups(spec, units, ys, ctx)
     g = max([u["gap"] for u in units] or [0])  # a series whose target ends before the cut forecasts g steps more
     h, cfg = ctx["horizon"] + g, ctx["cfg"]  # sliced to the horizon in run_member
     use = cfg.get("covariates", {})
@@ -410,6 +473,7 @@ def holdout_score(spec, data, meta, ctx, n_windows, step=None, store=None):
 def run_member(spec, data, meta, ctx):
     cfg = ctx["cfg"]
     targets = meta["target_columns"]
+    horizon_models(spec)
     probe = make_model(spec, ctx)
     joint = cfg.get("series", {}).get("joint_targets", False) and probe.supports_multivariate
     units = split_targets(data, targets, joint or len(targets) == 1)
