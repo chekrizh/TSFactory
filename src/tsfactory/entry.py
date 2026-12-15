@@ -10,7 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from tsfactory.skill import SKILL_DIR, version
+from tsfactory.skill import SKILL_DIR, release
 
 AGENTS = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 EXECUTABLES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -123,7 +123,7 @@ def entry(parser) -> None:
         raise SystemExit(2)
     project = Path.cwd().resolve()
     tasks = find_tasks(project)
-    print(f"\n  TSFactory {version()} · {project}\n")
+    print(f"\n  TSFactory {release()} · {project}\n")
     for t in tasks:
         st, line = state(t)
         print(f"  {os.path.relpath(t, project):<30} {st:<9} {line}".rstrip())

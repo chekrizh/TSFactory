@@ -21,6 +21,14 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
+RELEASE = "Fast agent tries"  # this version's short name (CHANGELOG.md heading); changes with every release
+
+
+def release() -> str:
+    """The version and its short name, as `tsf --version` and the start screen show them."""
+    return f"{version()} ({RELEASE})"
+
+
 def version() -> str:
     try:
         return package_version("tsfactory")

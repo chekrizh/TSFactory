@@ -4,7 +4,10 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
-## 0.3.0 (2026-12-15)
+## 0.3.0 — Fast agent tries (2026-12-15)
+
+Each version on `stage` has a short name; `tsf --version` and `tsf`'s start screen show it.
+
 
 - The agents' tries run outside their sandbox. A Claude Code agent scores a recipe or a free folder with the `score`
   tool (MCP server `kit/score_server.py`, started by Claude Code outside the sandbox) instead of running

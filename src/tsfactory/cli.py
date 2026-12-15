@@ -1135,7 +1135,7 @@ def cmd_forecast(a):
 
 def main():
     ap = argparse.ArgumentParser(prog="tsf", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", action="version", version=f"tsf {skill.version()}")
+    ap.add_argument("--version", action="version", version=f"tsf {skill.release()}")
     sub = ap.add_subparsers(dest="command")
     p = sub.add_parser("init", help="make a task folder from raw files and a request")
     p.add_argument("dir")
