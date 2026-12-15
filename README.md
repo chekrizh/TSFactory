@@ -89,6 +89,8 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   the covariates off, with the calendar off and with level_scale off.
 - Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
   another. A family's branch starts as soon as its own zero run is done, without waiting for the other families'.
+  Torch models on the GPU (neural, foundation) take turns on it across everything tsf runs on the machine (zero
+  runs, checks, the agents' tries of every task): `TSF_GPU_SLOTS` (default 1) of them at once; CPU models never wait.
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
   them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
   the task's `free_par/` folder (any installed model, its own features and code, calling the kit or not; no package
@@ -106,7 +108,9 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
 `--foreground` to watch one in the terminal.
 
 A Claude Code agent runs inside Claude Code's own sandbox: its commands run without asking, but they can write only
-to its working copy of the task and to the caches (shared environment, model weights); the network stays open for
+to its working copy of the task (and the temp folder), not to the shared environment, the model weights or anything
+else; it reads them as before. A model whose weights are not cached yet is downloaded by the checks and the zero run,
+not by the agent. The network stays open for
 external data. That is why tsf works from a chat that checks permissions: AutoHelix starts the agent with
 `--dangerously-skip-permissions`, which Claude Code does not grant to an agent started from such a chat. On Linux the
 sandbox needs `bubblewrap` and `socat` (`tsf setup` warns when they are missing). A run whose agent is refused anyway

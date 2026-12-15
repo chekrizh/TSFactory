@@ -21,8 +21,9 @@ goal: |
   decision and pipeline output: "Verdict on iteration N: expected ..., got ... (accepted/rejected), because ...".
   Your one-line summary has the form "<what changed>; expect <effect on the score> because <reason>".
   You may score variants yourself on the inner windows (as many as the validation windows, right before them):
-  `RECIPE=recipes/ensemble.yaml python kit/validate.py --inner` (it runs every member: watch the time limit). The
-  checks after the iteration score the validation windows, which you never see.
+  the `score` tool (mcp__tsf__score) with {"recipe": "recipes/ensemble.yaml"} (it runs every member: give it a deadline,
+  `deadline_s`, from your earlier tries' times, which the tool lists; one try at a time). The checks after the iteration score the validation windows, which you never see. (No
+  such tool, outside Claude Code: `RECIPE=recipes/ensemble.yaml python kit/validate.py --inner`.)
   A step is kept only if its validation score is at least 0.5% better than the last kept one and its forecasts differ from it;
   otherwise it is discarded.
   Do not install packages: the environment is prebuilt. kit/ is the tool's own code and docs: read it, do not change it.

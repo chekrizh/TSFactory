@@ -55,7 +55,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py")
+                "dwabi.py", "score_server.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -326,8 +326,16 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
             subprocess.run([str(env / "bin/autohelix"), "stop", rd.name, "--why", DENIED], cwd=t, env=in_env(env),
                            check=False)
             stopped = True
+    rd = rd or mine()
     if run is not None:
-        run["dir"] = rd or mine()
+        run["dir"] = rd
+    # AutoHelix's run summary (sandbox_settings' one exception): its agent ran (its log is there) but AutoHelix did not
+    # record a saved summary after it (.internal/report.json, written once report.md is in place): the draft was not
+    # saved, and the run page shows no summary.
+    if rd and (rl := rd / "logs/report.log").exists() and (
+            not (ri := rd / ".internal/report.json").exists() or ri.stat().st_mtime < rl.stat().st_mtime):
+        print(f"{config}: WARNING: AutoHelix's run summary was not saved (see {rl}); the run page shows no summary. "
+              "If AutoHelix was updated, the draft's path in sandbox_settings() may be out of date.", flush=True)
     return p.returncode or int(stopped)
 
 
@@ -338,7 +346,8 @@ DENIED = "agent was denied permissions"
 WATCH = 10  # seconds between looks at a running AutoHelix run's agent logs
 def denied(log: Path) -> bool:
     """The agent's log (Claude Code's stream-json) shows it could not work: its result's permission_denials hold a refused
-    file edit, or 3 or more refused commands making at least half of its tool calls. A few refused commands are normal
+    file edit in its working copy (one outside is refused by design: sandbox_settings), or 3 or more refused commands
+    making at least half of its tool calls. A few refused commands are normal
     in the sandbox (the agent retries them in another form and goes on: favorita 2026-12-11, 2-5 refusals among ~25
     calls per iteration of agents that worked), so they are not flagged. Its permission mode says nothing: a sandboxed agent started from a chat
     reports `default` and works. Other CLIs' logs have none: never flagged."""
@@ -346,7 +355,14 @@ def denied(log: Path) -> bool:
         lines = log.read_text(errors="replace").splitlines()
     except OSError:
         return False
+    cwd = ""
+    def mine(x):  # a refused edit of a file in the agent's working copy (or with no path given)
+        p = str((x.get("tool_input") or {}).get("file_path") or "")
+        return not (cwd and os.path.isabs(p)) or p.startswith(cwd.rstrip("/") + "/")
     for x in lines:
+        if '"cwd"' in x and '"init"' in x:
+            with contextlib.suppress(ValueError):
+                cwd = json.loads(x).get("cwd") or cwd
         if '"permission' not in x:
             continue
         try:
@@ -355,32 +371,71 @@ def denied(log: Path) -> bool:
             continue
         d = e.get("permission_denials") or []
         calls = sum(y.count('"type":"tool_use"') + y.count('"type": "tool_use"') for y in lines)
-        if (len(d) >= 3 and len(d) * 2 >= calls) or any(x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") for x in d if isinstance(x, dict)):
+        if (len(d) >= 3 and len(d) * 2 >= calls) or any(
+                x.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") and mine(x)
+                for x in d if isinstance(x, dict)):
             return True
     return False
 
 
-def sandbox_settings() -> dict:
+def sandbox_settings(task: Path) -> dict:
     """The settings every Claude Code agent of the task starts with (AutoHelix merges its own hooks into them). Why:
     AutoHelix starts the agent with --dangerously-skip-permissions, but a `claude` started from a Claude Code chat that
     checks permissions does not get that skip, and every edit and command would be refused. In the sandbox its shell
-    commands run without asking but can write only to its working copy, the temp folder and the caches below (the
-    shared environment, model weights, uv, AutoHelix's copies); the network stays open (external data); its file
-    tools are allowed by name; worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
-    agents in copies of the task (its report step), where a task-relative file would be missing."""
-    home = str(Path.home())
-    def short(p):  # ~ keeps the configs the same on every machine in the usual case
-        return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    write = {str(cache), str(env_dir().parent)}
-    write |= {os.environ[v] for v in ("HF_HOME", "UV_CACHE_DIR", "AUTOHELIX_COPIES_ROOT") if os.environ.get(v)}
+    commands run without asking but can write only to its working copy (AutoHelix starts it in a copy of the task)
+    and Claude Code's own per-user temp folder ($TMPDIR): nothing else, not the shared environment, the model weights
+    or other tasks. They read as before (the shared environment, cached model weights); a model whose weights are not
+    cached yet cannot be downloaded by the agent, only by the checks and the zero run, which run outside the sandbox.
+    It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only its working copy: the permission mode that skips every check
+    (AutoHelix starts the agent with it) is switched off, so a file outside is refused, not asked for (`claude -p`).
+    The network stays open (external data, web tools allowed); worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
+    agents in copies of the task (its report step), where a task-relative file would be missing.
+    One exception, temporary, for AutoHelix 0.2.0 report.py; remove when AutoHelix writes the summary inside its copy:
+    AutoHelix's summary agent (end of each segment, in a copy of its own) writes its draft by absolute path into this
+    task's run folder, `.autohelix/runs/<run>/.internal/report.draft.md`; it may write exactly that file there (an Edit rule:
+    a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
+    The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
+    draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                        "network": {"allowedDomains": ["*"]}, "filesystem": {"allowWrite": sorted(map(short, write))}},
-            "permissions": {"allow": ["Edit", "Write"]},
+                        "network": {"allowedDomains": ["*"]}},
+            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft,
+                                      "WebFetch", "WebSearch", "mcp__tsf__score"],  # score_mcp's tool
+                            "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
             # outside the sandbox with the recipe's n_jobs.
-            "env": {"JOBLIB_MULTIPROCESSING": "0"}}
+            # TSF_AGENT_SHELL: validate.py refuses to run in the agent's shell and names the `score` tool (score_mcp)
+            "env": {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}}
+
+
+def seconds(limit: str) -> float:
+    """A time limit as the configs write it (2h, 90m, 600s, 600) in seconds."""
+    return float(limit[:-1]) * {"s": 1, "m": 60, "h": 3600}[limit[-1]] if limit[-1] in "smh" else float(limit)
+
+
+def score_mcp(agent_timeout: str) -> str:
+    """--mcp-config for the recipe branches' Claude Code agents: kit/score_server.py, the `score` tool. Claude Code starts
+    it outside its sandbox, in the agent's working copy, with `python` from the shared environment (first on PATH),
+    so the agent's tries on the inner windows get worker processes and the GPU. Its per-server timeout is the turn
+    limit: a long try is not cut as idle (stdio default: 30 minutes); the server stops a try itself before the turn
+    ends."""
+    return json.dumps({"mcpServers": {"tsf": {"type": "stdio", "command": "python",
+                                              "args": ["kit/score_server.py", "--turn", agent_timeout],
+                                              "timeout": int(seconds(agent_timeout) * 1000)}}})
+
+
+def score_server_ok(t: Path, env: Path) -> str:
+    """The scoring tool's server answers in the task (as Claude Code starts it, from the shared environment): '' or
+    what went wrong. Without it the recipe agents could not score their variants (their shell refuses validate.py)."""
+    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    try:
+        r = subprocess.run(["python", f"{KIT}/score_server.py"], cwd=t, env=in_env(env), capture_output=True,
+                           text=True, timeout=60, input="".join(json.dumps(m) + "\n" for m in msgs))
+        tools = [x["name"] for x in json.loads(r.stdout.splitlines()[-1])["result"]["tools"]]
+    except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as e:
+        return f"the scoring tool's server (kit/score_server.py) does not answer: {type(e).__name__} {e}"
+    return "" if tools == ["score"] else f"the scoring tool's server lists {tools}, not ['score']"
 
 
 def sandbox_tools() -> str:
@@ -430,7 +485,10 @@ def make_task(t: Path, a):
     task_settings.save(t, dict(task_settings.DEFAULT))
     shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
-    extra = f"  extra_args: {json.dumps(['--settings', json.dumps(sandbox_settings())])}\n" if claude else ""
+    # --strict-mcp-config: none of the person's own MCP servers (mail, calendar, ...) reach the agents
+    args = ["--settings", json.dumps(sandbox_settings(t)), "--strict-mcp-config"]
+    extra = f"  extra_args: {json.dumps(args)}\n" if claude else ""  # prep: no scoring tool
+    recipe_extra = f"  extra_args: {json.dumps(args + ['--mcp-config', score_mcp(a.agent_timeout)])}\n" if claude else ""
     (t / "autohelix/prep").mkdir(parents=True)
     (t / "autohelix/prep/config.yaml").write_text(render(
         PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
@@ -438,7 +496,8 @@ def make_task(t: Path, a):
     for family in FAMILIES:
         (t / "autohelix" / family).mkdir()
         (t / "autohelix" / family / "config.yaml").write_text(render(
-            RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
+            RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout,
+            extra_args=recipe_extra,
             pipeline_timeout=a.pipeline_timeout, model=a.model or ("claude-sonnet-5-5" if claude else "")))
     sh(*GIT, "-C", t, "init", "-q", "-b", "main")
     commit(t, f"Task: raw files, request, TSFactory kit (AutoHelix {autohelix_spec()})")
@@ -493,6 +552,9 @@ def train(t: Path, env: Path, a) -> list:
 def train_locked(t: Path, env: Path, a) -> list:
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first")
+    if (any("score_server.py" in c.read_text() for c in (t / "autohelix").glob("*/config.yaml"))
+            and (why := score_server_ok(t, env))):
+        raise Failed(f"{why}: the agents could not score their variants; not started")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
     metric = json.loads((t / "data/task.json").read_text()).get("metric") or "MASE"
     for f in FAMILIES:  # the branch goal names the task metric; tsf init wrote the goal before the passport existed

@@ -7,6 +7,7 @@ for probabilistic recipes, the quantiles `T|q`. Every model is fitted on this wi
 Everything in train_config.yaml is resolved generically against Darts, so any Darts model, transformer, likelihood,
 torch loss or Lightning callback can be named by class. See train_config.yaml for the recipe format.
 """
+import contextlib
 import hashlib
 import itertools
 import json
@@ -219,6 +220,44 @@ def device(cfg):
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+@contextlib.contextmanager
+def gpu_slot(model):
+    """One of TSF_GPU_SLOTS places (default 1) on this machine's GPU, held while a torch model fits and predicts on
+    cuda or mps: zero runs, checks and the agents' tries of every task take turns, so one cannot starve the others
+    unseen. A CPU model takes none. Waiting is said once in the log, with what holds the GPU."""
+    acc = ((getattr(model, "trainer_params", None) or {}).get("accelerator")
+           if isinstance(model, TorchForecastingModel) else None)
+    if acc not in ("mps", "cuda", "gpu"):
+        yield
+        return
+    import fcntl
+    root = Path(os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+                / "tsfactory") / "gpu"
+    root.mkdir(parents=True, exist_ok=True)
+    n = max(1, int(os.environ.get("TSF_GPU_SLOTS") or 1))
+    said, t0 = False, time.time()
+    with contextlib.ExitStack() as stack:  # closing a file releases its lock
+        files = [stack.enter_context(open(root / f"slot-{i}.lock", "a+")) for i in range(n)]
+        while True:
+            for f in files:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if said:
+                    print(f"GPU slot free after {time.time() - t0:.0f}s", flush=True)
+                f.truncate(0)
+                f.write(f"pid {os.getpid()} since {time.strftime('%H:%M:%S')} in {Path.cwd()}\n")
+                f.flush()
+                yield
+                return
+            if not said:
+                held = "; ".join((f.seek(0) or f.read()).strip() or "?" for f in files)
+                print(f"waiting for a GPU slot (TSF_GPU_SLOTS={len(files)}; held by: {held})", flush=True)
+                said = True
+            time.sleep(1)
+
+
 def zero_models():
     zm = HERE / "zero_models.yaml"
     return yaml.safe_load(zm.read_text()) if zm.exists() else None
@@ -314,8 +353,9 @@ def fit_predict(spec, units, ys, ctx):
         fit_kw["series"] = ys
     if cfg.get("fit", {}).get("sample_weight") and model.supports_sample_weight:
         fit_kw["sample_weight"] = cfg["fit"]["sample_weight"]
-    model.fit(**fit_kw)
-    return model.predict(h, series=ys, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
+    with gpu_slot(model):
+        model.fit(**fit_kw)
+        return model.predict(h, series=ys, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
 
 
 def hold_as_of(d, meta):

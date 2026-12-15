@@ -2,6 +2,7 @@
 sandbox: tsf gives every Claude Code agent the sandbox settings, and a run whose agent is refused anyway stops after
 that iteration and says so."""
 import json
+import shutil
 import sys
 import types
 
@@ -33,18 +34,34 @@ def test_claude_code_configs_name_the_sandbox_settings(tmp_path, env):
         assert len(cfgs) > 1
         named = ['extra_args: ["--settings", "{\\"sandbox\\": {\\"enabled\\": true' in c for c in cfgs]
         assert all(named) if agent == "claude-code" else not any(named)
+        assert all("--strict-mcp-config" in c for c in cfgs) if agent == "claude-code" else True
+        prep = (t / "autohelix/prep/config.yaml").read_text()
+        scoring = [c for c in cfgs if "score_server.py" in c]  # the recipe branches' `score` tool; not the prep agent
+        assert (len(scoring) == len(cfgs) - 1 and "score_server.py" not in prep) if agent == "claude-code" else not scoring
+        if agent == "claude-code":  # the server answers in the new task, as tsf train checks before starting
+            env_dir = tmp_path / "env"
+            (env_dir / "bin").mkdir(parents=True, exist_ok=True)
+            (env_dir / "bin/python").unlink(missing_ok=True)
+            (env_dir / "bin/python").symlink_to(sys.executable)
+            assert cli.score_server_ok(t, env_dir) == ""
+            (t / "kit/score_server.py").write_text("print('not a server')\n")
+            assert "does not answer" in cli.score_server_ok(t, env_dir)
         assert "{extra_args}" not in "".join(cfgs)
 
 
 def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
-    s = cli.sandbox_settings()
+    s = cli.sandbox_settings(tmp_path / "t")
     assert s["sandbox"]["enabled"] and s["sandbox"]["autoAllowBashIfSandboxed"]
     assert s["sandbox"]["allowUnsandboxedCommands"] is False and s["sandbox"]["network"]["allowedDomains"] == ["*"]
-    assert str(tmp_path / "hf") in s["sandbox"]["filesystem"]["allowWrite"]
-    assert "~/.cache/tsfactory" in s["sandbox"]["filesystem"]["allowWrite"] or str(cli.env_dir().parent) in s["sandbox"]["filesystem"]["allowWrite"]
-    assert s["permissions"]["allow"] == ["Edit", "Write"]
-    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0"}
+    assert "filesystem" not in s["sandbox"]  # writes: only the agent's working copy (and Claude Code's temp folder)
+    # file tools: only the working copy, and no mode that skips the checks (AutoHelix's --dangerously-skip-permissions)
+    draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
+    assert draft.startswith("Edit(//")
+    assert s["permissions"] == {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch",
+                                          "mcp__tsf__score"],
+                                "disableBypassPermissionsMode": "disable"}
+    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}  # validate.py names the tool
 
 
 def write_log(path, *events):
@@ -58,6 +75,11 @@ def test_denied_reads_claude_code_logs(tmp_path):
     assert not cli.denied(write_log(tmp_path / "b.log", INIT_DEFAULT, RESULT_OK))  # sandboxed: default and fine
     assert not cli.denied(write_log(tmp_path / "c.log", INIT_SKIP, RESULT_OK))
     assert not cli.denied(tmp_path / "missing.log")
+    init = {**INIT_DEFAULT, "cwd": "/copies/iter-1"}  # an edit outside the working copy is refused by design: not flagged
+    outside = {"type": "result", "permission_denials": [{"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.py"}}]}
+    assert not cli.denied(write_log(tmp_path / "g.log", init, outside))
+    inside = {"type": "result", "permission_denials": [{"tool_name": "Edit", "tool_input": {"file_path": "/copies/iter-1/r.yaml"}}]}
+    assert cli.denied(write_log(tmp_path / "h.log", init, inside))
     bash1 = {"type": "result", "permission_denials": [{"tool_name": "Bash"}]}  # one refused command: retried, not flagged
     assert not cli.denied(write_log(tmp_path / "d.log", INIT_DEFAULT, bash1))
     assert cli.denied(write_log(tmp_path / "e.log", INIT_DEFAULT, {"type": "result", "permission_denials": [{"tool_name": "Bash"}] * 3}))
@@ -101,3 +123,23 @@ def test_run_is_stopped_after_the_refused_iteration(tmp_path, monkeypatch):
     a = types.SimpleNamespace(iterations="10", command="train", time=None, cost=None)
     assert cli.autohelix_run(t, e, "statistical", a) == 1  # stopped: counts as failed
     assert "agent was denied permissions" in (t / ".autohelix/runs/r1/stopped").read_text()
+
+
+def test_unsaved_run_summary_is_reported(tmp_path, capsys, monkeypatch):
+    """AutoHelix's summary agent ran (logs/report.log) but its draft was not saved (no report.md): tsf says so."""
+    env, t = tmp_path / "env", tmp_path / "t"
+    (env / "bin").mkdir(parents=True)
+    (t / ".autohelix/runs").mkdir(parents=True)
+    fake = env / "bin/autohelix"
+    fake.write_text("#!/bin/sh\nmkdir -p .autohelix/runs/r1/logs && echo summary > .autohelix/runs/r1/logs/report.log\n"
+                    "[ -n \"$SAVED\" ] && mkdir -p .autohelix/runs/r1/.internal && echo text > .autohelix/runs/r1/report.md && echo {} > .autohelix/runs/r1/.internal/report.json\nexit 0\n")
+    fake.chmod(0o755)
+    a = types.SimpleNamespace(iterations=1, time=None, cost=None, command="prep")
+    with open(tmp_path / "log", "w") as log:
+        assert cli.autohelix_run(t, env, "prep", a, log=log) == 0
+    assert "run summary was not saved" in capsys.readouterr().out
+    shutil.rmtree(t / ".autohelix/runs/r1")
+    monkeypatch.setenv("SAVED", "1")
+    with open(tmp_path / "log", "w") as log:
+        assert cli.autohelix_run(t, env, "prep", a, log=log) == 0
+    assert "run summary was not saved" not in capsys.readouterr().out
