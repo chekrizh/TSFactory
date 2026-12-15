@@ -37,7 +37,8 @@ START = time.time()  # Claude Code starts the server with the agent's turn
 TASK = Path.cwd()
 KEEP_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "VIRTUAL_ENV", "HF_HOME",
             "HF_HUB_OFFLINE", "HF_HUB_CACHE", "TORCH_HOME", "XDG_CACHE_HOME", "TSF_HOME", "OMP_NUM_THREADS",
-            "MKL_NUM_THREADS", "PYTORCH_ENABLE_MPS_FALLBACK", "CUDA_VISIBLE_DEVICES", "TSF_GPU_SLOTS")
+            "MKL_NUM_THREADS", "PYTORCH_ENABLE_MPS_FALLBACK", "CUDA_VISIBLE_DEVICES", "TSF_GPU_SLOTS",
+            "TSF_PARALLEL_WINDOWS")
 MIN_TRY = 60  # seconds: less is no try
 RUN = os.environ.get("AUTOHELIX_RUN_ID")  # AutoHelix tells the agent its run and iteration (not where the run lives)
 TRIES = (Path(os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
