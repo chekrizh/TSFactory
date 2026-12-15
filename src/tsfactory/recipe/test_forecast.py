@@ -521,3 +521,14 @@ def test_zero_run_picks_horizon_models():
     assert pick_way(one, {**groups, "score": 1.0})[0] == "one"  # a tie: the cheaper one
     assert pick_way({**one, "score": None}, groups)[0] == "groups"
     assert pick_way(one, {**groups, "score": None})[0] == "one"
+
+
+def test_zero_run_reports_forecast_columns_at_their_actual_values(tmp_path):
+    sys.path.insert(0, str(HERE))
+    from zero_run import write_table
+    write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "LightGBM", "metric": "MAE",
+                           "known_actual": {"model": "LightGBM", "score": 0.5, "status": "ok", "columns": ["temp"]},
+                           "models": [{"model": "LightGBM", "class": "LightGBMModel", "score": 0.9, "spread": 0.1,
+                                       "minutes": 0.1, "status": "ok"}]})
+    md = (tmp_path / "RESULTS.md").read_text()
+    assert "Known forecast columns (temp" in md and "LightGBM scores 0.5 (above: 0.9)" in md

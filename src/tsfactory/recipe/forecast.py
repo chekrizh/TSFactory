@@ -428,16 +428,24 @@ def fit_predict(spec, units, ys, ctx):
 
 
 def hold_as_of(d, meta):
-    """A history cut for an inner check: an as_of known column (an estimate, known_dynamic_kind) keeps after the cut
-    the value it had at the cut, what was known then, not its later actual values."""
+    """A history cut for an inner check, as validate.py cuts its windows: an as_of known column (known_dynamic_kind)
+    keeps after the cut the value it had at the cut; a forecast column (a fact in history, someone's forecast at
+    forecast time) gets its seasonal-naive forecast from the cut (the last season repeated), unless TSF_KNOWN_ACTUAL."""
     f, y = d.get("future"), d.get("y")
-    cols = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and f is not None
-            and c in f.components]
-    if not cols or y is None:
+    kind = {c: k for c, k in (meta.get("known_dynamic_kind") or {}).items() if f is not None and c in f.components}
+    if os.environ.get("TSF_KNOWN_ACTUAL") == "1":
+        kind = {c: k for c, k in kind.items() if k != "forecast"}
+    if not any(k in ("as_of", "forecast") for k in kind.values()) or y is None:
         return d
-    i, j = f.get_index_at_point(y.end_time()), [list(f.components).index(c) for c in cols]
-    v = f.all_values().copy()
-    v[i + 1:, j, :] = v[i, j, :]
+    i, comps, v = f.get_index_at_point(y.end_time()), list(f.components), f.all_values().copy()
+    s = max(1, int(meta.get("seasonality") or 1))
+    for c, k in kind.items():
+        j = comps.index(c)
+        if k == "as_of":
+            v[i + 1:, j, :] = v[i, j, :]
+        elif k == "forecast":
+            last = v[max(0, i + 1 - s):i + 1, j, :]  # the last season up to the cut
+            v[i + 1:, j, :] = last[np.arange(len(v) - i - 1) % len(last)]
     return {**d, "future": f.with_values(v)}
 
 

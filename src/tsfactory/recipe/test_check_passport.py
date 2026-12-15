@@ -93,3 +93,10 @@ def test_target_derived_known_column_is_fine_as_of(tmp_path):
     assert make(tmp_path, known_dynamic_kind={"hol": "as_of"}, **closed)[0] == []
     # a holiday flag that only sometimes meets a zero target is not read off it
     assert make(tmp_path, hist=lambda h: h.assign(y=h.y % 7, hol=(h.index % 7 == 0) * 1.0))[0] == []
+
+
+def test_forecast_kind_is_accepted(tmp_path):
+    assert make(tmp_path, known_dynamic_kind={"hol": "forecast"})[0] == []
+    assert any("known_dynamic_kind must say" in e for e in make(tmp_path, known_dynamic_kind={"hol": "weather"})[0])
+    (tmp_path / "vintages.csv").write_text("id,t,issued,hol\na,2025-05-02,2025-04-30,1\n")
+    assert make(tmp_path, known_dynamic_kind={"hol": "forecast"})[0] == []  # past issues of a forecast column

@@ -62,6 +62,15 @@ if os.environ.get("TSF_AGENT_SHELL"):  # set in the agent's sandboxed shell (cli
 BASELINES = ("last_value", "seasonal_naive", "drift", "mean", "moving_average")
 
 
+def seasonal_naive(past, fut, c, idc, s):
+    """fut's values of column c, its seasonal-naive forecast: the last season (s values) before the cut repeated
+    forward, gaps in it filled from the value before; a series with less history repeats what it has."""
+    tails = {i: x.ffill().to_numpy()[-s:] for i, x in past.groupby(idc)[c]}
+    pos = fut.groupby(idc).cumcount().to_numpy()
+    return pd.Series([tails[i][p % len(tails[i])] if len(tails.get(i, [])) else np.nan
+                      for i, p in zip(fut[idc], pos)], index=fut.index)
+
+
 def simple_forecasts(y, h, s):
     """The simple baselines on one series' history (gaps carried forward). The moving average is the mean of the last
     season (s steps), which evens out the seasonal pattern; with no season (s = 1), of the last horizon (h steps)."""
@@ -102,7 +111,12 @@ signed = [0.0, 0.0]  # sum of (forecast - actual) and of |actual| over scored se
 
 
 as_of = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "as_of" and c in known]
-vint = Path("data/vintages.csv")  # optional: past issues of as_of columns (id, timestamp, issued, <columns>)
+# forecast columns: a fact in history, someone's forecast for the horizon at forecast time (weather, a plan). A window
+# gets the latest issue at its cut (vintages.csv), else the column's seasonal-naive forecast from the cut: the lower
+# bound of a real forecast of it. TSF_KNOWN_ACTUAL=1 (zero_run.py, the upper bound): their actual future instead.
+fcols = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "forecast" and c in known]
+known_actual = os.environ.get("TSF_KNOWN_ACTUAL") == "1"
+vint = Path("data/vintages.csv")  # optional: past issues of as_of / forecast columns (id, timestamp, issued, <columns>)
 vint = pd.read_csv(vint, parse_dates=[tsc, "issued"]).astype({idc: str}) if vint.exists() else None
 try:
     wplan = validation_windows.plan(Path("."), "agent" if inner else "checks", meta, hist)
@@ -151,6 +165,12 @@ def prepare(k, cut):
             v = vint[vint.issued <= cut].dropna(subset=[c]).sort_values("issued").groupby([idc, tsc])[c].last()
             held = pd.Series(pd.MultiIndex.from_frame(fut[[idc, tsc]]).map(v), index=fut.index).fillna(held)
         fut[c] = held
+    for c in ([] if known_actual else fcols):
+        sn = seasonal_naive(past, fut, c, idc, max(1, int(meta.get("seasonality") or 1)))
+        if vint is not None and c in vint:
+            v = vint[vint.issued <= cut].dropna(subset=[c]).sort_values("issued").groupby([idc, tsc])[c].last()
+            sn = pd.Series(pd.MultiIndex.from_frame(fut[[idc, tsc]]).map(v), index=fut.index).fillna(sn)
+        fut[c] = sn
     fut[[idc, tsc] + known].to_csv(wd / "future.csv", index=False)
     if static.exists():
         st = pd.read_csv(static)
@@ -448,7 +468,7 @@ inner or Path("output/valid_results.json").write_text(json.dumps(
      "series_without_complete_future_per_window": incomplete,
      "series_scored_with_fallback_error": {"count": len(unscored), "mean_error": round(float(np.mean(fb_errs)), 4)
                                            if fb_errs else None, "series": dict(list(unscored.items())[:20])},
-     "known_as_of_columns": as_of, "vintages": vint is not None, "forecast_hash": fp, "forecast_move": None if move is None else round(move, 6),
+     "known_as_of_columns": as_of, "known_forecast_columns": fcols, "known_actual": known_actual, "vintages": vint is not None, "forecast_hash": fp, "forecast_move": None if move is None else round(move, 6),
      "forecast_changed": forecast_changed(move),
      "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
      "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
@@ -469,6 +489,11 @@ if as_of:
     print(f"known columns {as_of} are estimates (as_of): each window got " + (
         "their latest issue at its cut (data/vintages.csv), else their value at the cut held flat" if vint is not None
         else "their value at its cut, held flat, not their actual future (no data/vintages.csv)"))
+if fcols:
+    print(f"known columns {fcols} are someone's forecast at forecast time (forecast): each window got " + (
+        "their actual future (TSF_KNOWN_ACTUAL, the upper bound)" if known_actual else
+        "their latest issue at its cut (data/vintages.csv), else " * (vint is not None)
+        + "their seasonal-naive forecast from its cut (the lower bound of a real forecast)"))
 if unscored:
     print(f"{len(unscored)} series scored with the fallback error ({metric} undefined for them): valid_results.json")
 if inner:  # the agent's own check: no marker, no valid_results.json

@@ -96,13 +96,13 @@ def calendar(freq):
     return None
 
 
-def run(recipe, log):
-    """validate.py on all windows with this recipe; returns (status, seconds)."""
+def run(recipe, log, env=None):
+    """validate.py on all windows with this recipe (env: extra variables); returns (status, seconds)."""
     t0 = time.time()
     with open(log, "w") as f:
         p = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
                            env={**os.environ, "RECIPE": str(recipe), "AUTOHELIX_PREVIOUS": "/nonexistent",
-                                "AUTOHELIX_CALL": "zero_run"})
+                                "AUTOHELIX_CALL": "zero_run", **(env or {})})
     if p.returncode:
         lines = [x.strip() for x in Path(log).read_text().splitlines() if x.strip()]
         why = [x for x in lines if re.match(r"[\w.]*(Error|Exception)\b", x)] or lines or ["?"]  # the error line
@@ -170,6 +170,13 @@ def write_table(out, res):
         md += [f"Level off: {lvl['model']} without the target step level_scale scores "
                + (f"{lvl['score']} (with it: {next(r['score'] for r in rows if r['model'] == lvl['model'])})."
                   if lvl["score"] is not None else f"nothing ({lvl['status']}).") + " The recipe starts with it.", ""]
+    ka = res.get("known_actual")
+    if ka:
+        md += [(f"Known forecast columns ({', '.join(ka['columns'])}: someone's forecast at forecast time): every score "
+                f"above gave them their seasonal-naive forecast from each window's cut, the lower bound of a real "
+                f"forecast of them. With their actual future (a perfect forecast) {ka['model']} scores "
+                + (f"{ka['score']} (above: {next(r['score'] for r in rows if r['model'] == ka['model'])})."
+                   if ka["score"] is not None else f"nothing ({ka['status']}).")), ""]
     hm = res.get("horizon_models_probe")
     if hm:
         md += [(f"Horizon models: {hm['model']} as one model for the whole horizon scores {hm['one']}, as one model "
@@ -255,6 +262,15 @@ def main():
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-level-off.txt")
         lvl = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
+    actual = None
+    if best and any(k == "forecast" for k in (meta.get("known_dynamic_kind") or {}).values()):
+        # forecast columns: scored above with their seasonal-naive forecast (the lower bound); the best model again
+        # with their actual future (the upper bound): what a perfect forecast of them would be worth (reported)
+        st, _ = run((out / "recipes" / f"{best}.yaml").relative_to(ROOT), out / "logs" / f"{best}-known-actual.txt",
+                    {"TSF_KNOWN_ACTUAL": "1"})
+        actual = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
+                  if st == "ok" else None, "status": st,
+                  "columns": [c for c, k in meta["known_dynamic_kind"].items() if k == "forecast"]}
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run"))  # none scored: the family's first (cheapest) model that ran, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
@@ -262,7 +278,7 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "window_plan": plan, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "covariates_off": off, "calendar": cal, "level": lvl, "models": rows, "horizon_models": way,
+           "covariates_off": off, "calendar": cal, "level": lvl, "known_actual": actual, "models": rows, "horizon_models": way,
            **({"horizon_models_probe": {**probe, "way": way}} if probe else {})}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)

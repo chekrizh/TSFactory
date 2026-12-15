@@ -208,3 +208,35 @@ def test_settings_it_cannot_honour_are_refused(tmp_path):
         first_days(tmp_path, validation={"checks": {"data_delay": 2}})
     with pytest.raises(AssertionError, match="scheme 'nope'"):
         first_days(tmp_path, validation={"checks": {"scheme": "nope"}})
+
+
+def test_forecast_column_gets_its_seasonal_naive_forecast(tmp_path):
+    # q is a fact in history and someone's forecast at forecast time (forecast): a window gets its last season
+    # (seasonality 7) repeated from the cut, the lower bound; TSF_KNOWN_ACTUAL=1 (the zero run's upper bound): the actual
+    first_days(tmp_path, cuts=2, as_of=True, over={"known_dynamic_kind": {"q": "forecast"}})
+    for w in (tmp_path / "output/valid").iterdir():
+        past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
+        assert fut.q.tolist() == [past.q.iloc[-7 + p % 7] for p in range(len(fut))]
+    res = json.loads((tmp_path / "output/valid_results.json").read_text())
+    assert res["known_forecast_columns"] == ["q"] and not res["known_actual"]
+    os.environ["TSF_KNOWN_ACTUAL"] = "1"
+    try:
+        first_days(tmp_path, cuts=2, as_of=True, over={"known_dynamic_kind": {"q": "forecast"}})
+    finally:
+        del os.environ["TSF_KNOWN_ACTUAL"]
+    for w in (tmp_path / "output/valid").iterdir():
+        past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
+        assert fut.q.tolist() == list(range(len(past), len(past) + len(fut)))  # q = the day's index: its actual
+
+
+def test_inner_checks_give_forecast_columns_their_seasonal_naive(monkeypatch):
+    sys.path.insert(0, str(HERE))
+    from darts import TimeSeries
+    from forecast import hold_as_of
+    ts = pd.date_range("2024-01-01", periods=10, freq="D")
+    f = TimeSeries.from_times_and_values(ts, np.arange(10.0)[:, None], columns=["q"])
+    y = TimeSeries.from_times_and_values(ts[:6], np.ones((6, 1)), columns=["y"])
+    meta = {"known_dynamic_kind": {"q": "forecast"}, "seasonality": 3}
+    assert hold_as_of({"y": y, "future": f}, meta)["future"].values()[:, 0].tolist() == [0, 1, 2, 3, 4, 5, 3, 4, 5, 3]
+    monkeypatch.setenv("TSF_KNOWN_ACTUAL", "1")
+    assert hold_as_of({"y": y, "future": f}, meta)["future"].values()[:, 0].tolist() == list(range(10))

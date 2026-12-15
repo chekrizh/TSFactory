@@ -52,13 +52,19 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   end. If the data really ends there (late publication, a store closed), set `target_tail_gaps: allowed` and say
   why in PREP.md; never fill such a tail forward or interpolate it, and add no rows after the series' last raw row
   (nothing tells what happened there, so no column can be filled on them). If prep lost the rows, fix prep.py.
-- For each known covariate say in `known_dynamic_kind` whether it is `deterministic` (its future value is fixed in
-  advance and never revised: calendar, holidays, a price set before the forecast) or `as_of` (an estimate available
-  at forecast time that later changes: weather forecast, futures price, a revised plan). Validation gives
-  deterministic columns their actual future; an `as_of` column gets its value at each window's cut, held flat, so a
-  real forecast of it may do better than validation shows. If the data keeps past issues of the estimate (each with
-  the date it was made), write them to vintages.csv (id, timestamp, issued, the as_of columns): a window then
-  gets the latest issue made by its cut.
+- For each known covariate say in `known_dynamic_kind` what will exist for the horizon's dates at forecast time:
+  - `deterministic`: the value itself, fixed in advance and never revised (calendar, holidays, a price or closure set
+    before the forecast), or a forecast that the history also keeps as it was issued (a published day-ahead load or
+    wind forecast): history and future are the same kind of value. Validation gives these their actual future.
+  - `forecast`: the history holds what happened, but for the horizon there will only be someone's forecast of it
+    (weather: temperature, rain, wind, sun; a sales or promo plan that may change; a forward price; another party's
+    forecast of a quantity whose history is the actual one). Validation gives each window the column's seasonal-naive
+    forecast from its cut (its last season repeated), the lower bound of a real forecast of it; the zero run also
+    reports the best model with the actual values (the upper bound).
+  - `as_of`: known only as of the forecast date (a column computed from the target, below; an estimate with no
+    seasonal shape): each window gets its value at the cut, held flat.
+  If the data keeps past issues of a `forecast` or `as_of` column (each with the date it was made), write them to
+  vintages.csv (id, timestamp, issued, those columns): a window then gets the latest issue made by its cut.
 - A known column computed from the target or from what actually happened (closed = zero sales on the day) is kept,
   since its history explains the target, and marked `as_of`: marked deterministic, validation would hand the model
   the real outcome (check_passport rejects that).
@@ -89,7 +95,7 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
 task_name, id_column, timestamp_column, target_columns (list), freq (pandas alias: h, D, W-SUN, MS, ...), horizon
 (steps ahead), seasonality, metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_levels
 (list, [] if not asked), history_end (last timestamp in history.csv), known_future_source (file |
-at_forecast_time), known_dynamic_kind ({column: deterministic | as_of}, one per known column), validation
+at_forecast_time), known_dynamic_kind ({column: deterministic | forecast | as_of}, one per known column), validation
 (optional: horizon_groups; cutoffs and why only when the request fixes the windows).
 Take everything the request states. For the rest use these defaults and say so in PREP.md:
 - seasonality by frequency: hourly 24, daily 7, weekly 52, monthly 12, quarterly 4; another value only if the data

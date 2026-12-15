@@ -8,7 +8,7 @@ metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_le
 validation (optional): {cutoffs: [...], why: "..."} only when the request fixes the validation windows; else
   kit/validation_windows.py chooses them (settings.yaml validation; default the last 13, one horizon apart), and horizon_groups,
 known_future_source: file (data/future.csv, default) | at_forecast_time (the caller supplies it with each forecast),
-known_dynamic_kind: {column: deterministic | as_of} for each known column,
+known_dynamic_kind: {column: deterministic | forecast | as_of} for each known column,
 availability: {past column: {lag: k}} (optional: published k steps late),
 data/vintages.csv (optional): past issues of as_of columns (check_vintages),
 target_tail_gaps: allowed (optional: some series' target ends before a cut, on purpose).
@@ -145,12 +145,14 @@ def check_known_kind(m):
     of deterministic columns (calendar, holidays, a price fixed in advance) and, for as_of columns (an estimate known
     only as of the forecast date: weather forecast, futures price, a revised plan), their value at the cut held flat."""
     kind = m.get("known_dynamic_kind") or {}
-    miss = [c for c in m["known_dynamic_columns"] if kind.get(c) not in ("deterministic", "as_of")]
-    return [f"known_dynamic_kind must say for each known column whether it is deterministic (its future value is fixed "
-            f"in advance and never revised: calendar, holidays) or as_of (an estimate known at forecast time that "
-            f"changes later: weather forecast, futures price); missing or wrong for: {', '.join(miss)}. Validation "
-            f"gives deterministic columns their actual future and as_of columns their value at the cut held flat"] \
-        if miss else []
+    miss = [c for c in m["known_dynamic_columns"] if kind.get(c) not in ("deterministic", "forecast", "as_of")]
+    return [f"known_dynamic_kind must say for each known column how its future is known at forecast time: "
+            f"deterministic (fixed in advance and never revised: calendar, holidays; or a forecast kept in the history "
+            f"as it was issued), forecast (the history holds what happened, the future only someone's forecast of it: "
+            f"weather, a plan, a forward price) or as_of (known only as of the forecast date, held there); missing or "
+            f"wrong for: {', '.join(miss)}. Validation gives deterministic columns their actual future, forecast "
+            f"columns their seasonal-naive forecast from the cut (or vintages.csv), as_of columns their value at the "
+            f"cut held flat"] if miss else []
 
 
 def check_known_from_target(m, hist):
@@ -189,9 +191,9 @@ data/vintages.csv (optional): past issues of as_of columns, so a validation wind
         v = pd.read_csv(p, parse_dates=[tsc, "issued"])
     except (OSError, ValueError) as e:
         return [f"vintages.csv cannot be read with columns {idc}, {tsc}, issued ({e})"]
-    as_of = {c for c, k in (m.get("known_dynamic_kind") or {}).items() if k == "as_of"}
+    as_of = {c for c, k in (m.get("known_dynamic_kind") or {}).items() if k in ("as_of", "forecast")}
     other = [c for c in v.columns if c not in (idc, tsc, "issued") and c not in as_of]
-    err = [f"vintages.csv: columns {other} are not as_of known columns; only estimates revised over time have issues"] \
+    err = [f"vintages.csv: columns {other} are not as_of or forecast known columns; only estimates revised over time have issues"] \
         if other else []
     if (v["issued"] > v[tsc]).any():
         err.append("vintages.csv: some issues are dated after the time they forecast; an issue is made before its time")
