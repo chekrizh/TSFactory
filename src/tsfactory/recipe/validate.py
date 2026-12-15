@@ -50,16 +50,18 @@ if os.environ.get("TSF_AGENT_SHELL"):  # set in the agent's sandboxed shell (cli
     sys.exit("validate.py does not run in your shell (its sandbox has no worker processes and no GPU, so a try would "
              "be several times slower): score with the `score` tool (mcp__tsf__score) instead, e.g. "
              '{"recipe": "recipes/<family>.yaml"}, {"folder": "<free folder>"}, or add "windows": 1 for timing')
-BASELINES = ("last_value", "seasonal_naive", "drift", "mean")
+BASELINES = ("last_value", "seasonal_naive", "drift", "mean", "moving_average")
 
 
 def simple_forecasts(y, h, s):
-    """The four simple baselines on one series' history (gaps carried forward)."""
+    """The simple baselines on one series' history (gaps carried forward). The moving average is the mean of the last
+    season (s steps), which evens out the seasonal pattern; with no season (s = 1), of the last horizon (h steps)."""
     y = pd.Series(y).ffill().bfill().to_numpy(float)
     k = min(s, len(y))
     slope = (y[-1] - y[0]) / (len(y) - 1) if len(y) > 1 else 0.0
     return {"last_value": np.repeat(y[-1], h), "seasonal_naive": y[len(y) - k + np.arange(h) % k],
-            "drift": y[-1] + slope * np.arange(1, h + 1), "mean": np.repeat(np.nanmean(y), h)}
+            "drift": y[-1] + slope * np.arange(1, h + 1), "mean": np.repeat(np.nanmean(y), h),
+            "moving_average": np.repeat(np.mean(y[-(s if s > 1 else h):]), h)}
 
 
 cutoffs = (meta.get("validation") or {}).get("cutoffs")  # the passport's windows (check_passport.py)

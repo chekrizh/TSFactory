@@ -891,6 +891,19 @@ def free_rows(t: Path) -> list:
     return rows
 
 
+def baselines(rows: list) -> dict:
+    """The simple baselines (validate.py) the zero run scored on the validation windows: name -> score."""
+    z = next((r["zero"] for r in rows if r.get("zero")), {})
+    return {k: v for k, v in (z.get("simple_baselines") or {}).items() if k != "metric" and v is not None}
+
+
+def vs_base(score, base) -> str:
+    """How far a score is below the best simple baseline (lower is better), as the tables show it."""
+    if score is None or not base:
+        return ""
+    return f"{1 - score / base:.1%} better" if score < base else f"{score / base - 1:.1%} WORSE"
+
+
 def branch_note(r: dict) -> str:
     """One line on what the family's branch did, so an idle branch is never mistaken for a working one."""
     if not r["runs"]:
@@ -925,6 +938,9 @@ def cmd_status(a):
                                                                      if r["score"] is not None else ""))
     for r in free_rows(t) + [x for x in [ensemble_row(t)] if x]:
         print(f"  {r['family']}: {branch_note(r)}" + (f"; now {r['score']}" if r["score"] is not None else ""))
+    if bases := baselines(families(t)):
+        name = min(bases, key=bases.get)
+        print(f"  best simple baseline (the bar, never the champion): {name} {bases[name]}")
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
 
 
@@ -994,7 +1010,7 @@ def report(t: Path) -> str:
     best = min((r for r in rows if r["score"] is not None), key=lambda r: r["score"])
     z = next((r["zero"] for r in scored if r["zero"]), {})
     metric = z.get("metric", "MASE")
-    bases = {k: v for k, v in (z.get("simple_baselines") or {}).items() if k != "metric" and v is not None}
+    bases = baselines(scored)
     base_name = min(bases, key=bases.get) if bases else None
     beats = base_name is None or best["score"] < bases[base_name]
     ch = t / "champion"
@@ -1062,11 +1078,16 @@ def report(t: Path) -> str:
         md += ["Pretrained weights in the champion: " + ", ".join(f"{c} ({lic[c]})" for c in used)
                + ("; NOT a permissive licence: check before commercial use" if any(lic[c] not in PERMISSIVE
                                                                                   for c in used) else ""), ""]
-    md += [f"| family | zero run best | {metric} | branch {metric} | result from | branch |", "|---|---|---|---|---|---|"]
+    bb = bases.get(base_name)
+    md += [f"| family | zero run best | {metric} | branch {metric} | result from | vs best simple baseline | branch |",
+           "|---|---|---|---|---|---|---|"]
     for r in rows:
         md.append(f"| {r['family']} | {r['zero_model'] or ''} | {r['zero_best'] or ''} | "
                   f"{r['branch_score'] if r['branch_score'] is not None else ''} | {r['source'] or ''} | "
-                  f"{branch_note(r)} |")
+                  f"{vs_base(r['score'], bb)} | {branch_note(r)} |")
+    if base_name:  # the bar, not a candidate: a baseline is never the champion
+        md.append(f"| simple baseline | {base_name} | {bb} |  | baseline |  | the bar every result must beat; "
+                  "never the champion |")
     if (t / "pool/pool.json").exists():
         p = json.loads((t / "pool/pool.json").read_text())
         md += ["", f"Pool (every attempt blended, pool/POOL.md): {metric} "

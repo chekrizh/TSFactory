@@ -60,6 +60,16 @@ def test_branch_better_than_zero_run_is_champion(tmp_path):
     assert s["beats_best_simple_baseline"] is True
 
 
+def test_table_shows_the_baseline_row_and_each_result_against_it(tmp_path):
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.6), "trees": ("RF", 1.71)},
+                  {"trees": [1.39, 1.2]}, {"seasonal_naive": 1.68, "moving_average": 1.5})
+    cli.report(t)
+    md = (t / "RESULT.md").read_text()
+    assert "| simple baseline | moving_average | 1.5 |" in md and "never the champion" in md
+    assert "| trees |" in md and "20.0% better" in md  # 1.2 against 1.5
+    assert "6.7% WORSE" in md  # statistical 1.6 against 1.5
+
+
 def test_no_model_beats_the_best_baseline_fails(tmp_path):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.9)}, {}, {"seasonal_naive": 1.68, "mean": 5.4})
     with pytest.raises(cli.Failed, match="seasonal_naive"):

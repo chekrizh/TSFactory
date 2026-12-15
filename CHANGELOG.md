@@ -4,6 +4,14 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.3.1 — Baselines visible (2026-12-15)
+
+- A fifth simple baseline, the moving average: the mean of the last season (with no season, of the last horizon),
+  which evens out the weekly or yearly pattern. Like the other four (last value, seasonal naive, drift, mean) it is
+  scored on the same validation windows as every model and costs no training.
+- RESULT.md's table shows how far each result is below the best simple baseline, and the baseline as its own row:
+  the bar every result must beat, never the champion. `tsf status` names it too. Scores and forecasts are unchanged.
+
 ## 0.3.0 — Fast agent tries (2026-12-15)
 
 Each version on `stage` has a short name; `tsf --version` and `tsf`'s start screen show it.
