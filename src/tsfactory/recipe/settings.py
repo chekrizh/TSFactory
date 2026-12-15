@@ -24,7 +24,9 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
 # cores: CPU cores one model may take (null: all). target_score: a branch stops once its validation score is at or
 #   below it (null: no such stop). parallel_windows: validation windows forecast at once (1: one after another); each
-#   gets its share of the cores (cores, or all, divided by it); $TSF_PARALLEL_WINDOWS overrides it.
+#   gets its share of the cores (cores, or all, divided by it); $TSF_PARALLEL_WINDOWS overrides it. On a powerful
+#   machine (10 or more cores, memory to spare) try 4: a 13-window check ran about 2.5x faster, same scores (a torch
+#   model on the CPU moves slightly with fewer cores).
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
 #   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).

@@ -372,6 +372,12 @@ fewer cores or for all agents at once. tsf runs on any machine and its defaults
 already take every core; a deadline is a reason to say the time looks short and
 offer "all at once", not to choose it.
 
+On a powerful machine (10 or more cores, memory to spare) say once that
+validation windows can run side by side: `parallel_windows: 4` in the task's
+settings.yaml (or `TSF_PARALLEL_WINDOWS=4`) made a 13-window check about 2.5x
+faster, the same scores for statistical and tree models. Set it only when the
+person says yes, before the zero run.
+
 ## Training
 
 When the person agrees ("Start training only on a yes"): `tsf train DIR` with

@@ -91,6 +91,9 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   another. A family's branch starts as soon as its own zero run is done, without waiting for the other families'.
   Torch models on the GPU (neural, foundation) take turns on it across everything tsf runs on the machine (zero
   runs, checks, the agents' tries of every task): `TSF_GPU_SLOTS` (default 1) of them at once; CPU models never wait.
+  `parallel_windows` in settings.yaml (or `TSF_PARALLEL_WINDOWS`, default 1) forecasts that many validation windows
+  at once, each with its share of the cores: on a powerful machine (10 or more cores) try 4, a 13-window check ran
+  about 2.5x faster, the same scores for statistical and tree models (a neural model on the CPU moves slightly).
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
   them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
   the task's `free_par/` folder (any installed model, its own features and code, calling the kit or not; no package
