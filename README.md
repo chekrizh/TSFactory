@@ -49,7 +49,7 @@ agent skill for every coding agent CLI it finds):
 Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
 libraries). By hand, the same steps:
 
-    uv tool install git+https://github.com/chekrizh/TSFactory@v0.6.0   # a release tag; without @tag: main
+    uv tool install git+https://github.com/chekrizh/TSFactory@v0.6.1   # a release tag; without @tag: main
     tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 
@@ -127,6 +127,11 @@ environment) shows the runs live.
 
 Failures are not hidden: a model that fails on part of the series counts as failed, with the reason and the share of
 series.
+
+Known limits:
+- A task's own metric (`data/custom_metrics.py`) scores one series in one window, and tsf averages the series with
+  equal weight. A metric over the whole forecast (pooled over series, weighted by volume or value) cannot be written
+  yet; a per-series metric of any shape, an asymmetric cost included, can.
 
 ## Layout
 

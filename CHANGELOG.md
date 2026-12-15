@@ -4,6 +4,14 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.6.1 (2026-12-15)
+
+- Known future covariates are held the horizon plus the longest own-end gap of the window past it, not one horizon:
+  a global model forecasts every series as far as the one that ends earliest, and a series ending more than a horizon
+  before the cut made every model with known covariates fail on the window. Tasks whose series all end at the cut are
+  unchanged (favorita: every forecast file identical).
+- README names a known limit: a task's own metric is per series; one over the whole forecast is not possible yet.
+
 ## 0.6.0 — Parallel validation windows (2026-12-15)
 
 - Validation windows side by side: `parallel_windows` in settings.yaml (or `$TSF_PARALLEL_WINDOWS`; default 1, one
