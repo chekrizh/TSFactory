@@ -4,6 +4,18 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.6.0 — Parallel validation windows (2026-12-15)
+
+- Validation windows side by side: `parallel_windows` in settings.yaml (or `$TSF_PARALLEL_WINDOWS`; default 1, one
+  after another as before). validate.py runs up to that many forecast.py at once, each with its share of the cores
+  (`cores`, or all, divided by it; `$TSF_CORES`), shows and scores them in date order; a failed window stops the
+  others. The checks, the zero run, the champion and the agent's tries (the `score` tool) all use it.
+- On favorita (13 windows, a free 10-core Mac): statistical 265 s -> 148 s (2 at once) -> 107 s (4); LightGBM 167 ->
+  102 -> 94 s; LightGBM by step groups 607 -> 358 -> 244 s; scores and every forecast file identical.
+- A torch model on the CPU depends on its thread count: with a smaller core share its numbers move slightly (TiDE,
+  3 windows: 0.6700 on 10 cores, 0.6523 on 5, the same with one window at a time on 5 cores). The windows side by
+  side change nothing else.
+
 ## 0.5.0 — Known days aligned (2026-12-15)
 
 - Known columns on their own day: in a lag model (LightGBM, XGBoost, CatBoost, RandomForest, LinearRegression) the
