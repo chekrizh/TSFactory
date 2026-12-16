@@ -12,8 +12,7 @@ solution (yours, a client's, an earlier run's) can be a custom baseline: a bar e
 of its own that improves it; when nothing beats the bars, the champion is the best of them and the report says so.
 [docs/pipeline-stages.md](docs/pipeline-stages.md) describes the stages of a recipe and the order of a run.
 [docs/map.html](docs/map.html) is an interactive map of how it works: parts, flows, a guided tour and the code
-behind each step (one self-contained page: download it and open it in a browser; works offline). It was drawn at
-version 0.2: later additions (custom baseline, forecast columns, validation window settings) are not on it yet.
+behind each step (one self-contained page: download it and open it in a browser; works offline).
 Built on [AutoHelix](https://github.com/awslabs/AutoHelix) 0.2.0 (pinned in `src/tsfactory/AUTOHELIX_VERSION`)
 and [Darts](https://github.com/unit8co/darts). It finds the recipe; it does not deploy it.
 
