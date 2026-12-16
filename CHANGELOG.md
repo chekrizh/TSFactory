@@ -4,6 +4,19 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.8.0 — Forecast columns (2026-12-16)
+
+- Known columns of a third kind, `forecast` (`known_dynamic_kind`): the history holds what happened, the horizon only
+  someone's forecast of it (weather, a plan, a forward price). `deterministic` and `as_of` are unchanged.
+- Where a forecast column's future comes from in validation is the passport's `known_forecast_source` per column:
+  `naive` (default: its seasonal repeat from the cut, the lower bound), `archive` (its past forecasts from
+  vintages.csv, the latest issue at each cut) or `actual` (the real future: the person's explicit choice, e.g. a
+  benchmark that gives it; the reports say such scores are optimistic). The inner checks do the same.
+- The zero run chooses on the task's source and also reports its best model with the other bound
+  (`TSF_KNOWN_FUTURE`); RESULTS.md and the report show both. PREP_TASK asks the person which source applies.
+- check_passport accepts `forecast` and `known_forecast_source`; CONTRACTS explains the three kinds (weather is
+  `forecast`). Tasks without `forecast` columns are unchanged (favorita: statistical and LightGBM byte-identical).
+
 ## 0.7.0 — Agent reads its own folder (2026-12-16)
 
 - An agent reads only its own copy of the task, the shared environment (and uv's Python), the model caches, this
