@@ -87,3 +87,14 @@ def test_flags_are_kept_in_settings_and_a_ruled_out_family_is_skipped(tmp_path, 
     s = cli.yaml.safe_load((t / "settings.yaml").read_text())
     assert s["exclude"] == ["CatBoost", "XGBoost"] and s["cores"] == 2 and s["target_score"] == 0.5
     assert not s["allow_slow"]
+
+
+
+def test_zero_only_fails_when_a_family_scored_nothing(tmp_path, monkeypatch, capsys):
+    import argparse, pytest
+    monkeypatch.setattr(cli, "task", lambda d: tmp_path)
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    monkeypatch.setattr(cli, "train", lambda t, env, a: ["statistical"])
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_train(argparse.Namespace(dir="t", zero_only=True))
+    assert e.value.code == 1 and "failed: statistical" in capsys.readouterr().out
