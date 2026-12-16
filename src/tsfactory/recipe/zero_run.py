@@ -161,6 +161,22 @@ def pick_way(one, groups):
     return ("groups" if better else "one"), {"model": one["model"], "one": one["score"], "groups": groups["score"]}
 
 
+NEAR = 0.05  # ponytail: a fixed relative gap; a per-window noise rule (backlog 67) would replace it
+PLACES = 3
+
+
+def near_tie(rows):
+    """The leaders within NEAR of the best score (at most PLACES, best first), or [] when the best stands alone. On fev
+    tasks two models less than 5% apart get the same winner from the last 5 and the last 13 windows only 60-70% of the
+    time: their order is within noise, and a runner-up may be the easier one to improve."""
+    done = sorted([r for r in rows if r["score"] is not None], key=lambda r: r["score"])
+    if len(done) < 2 or not done[0]["score"]:
+        return []
+    b = done[0]["score"]
+    close = [r["model"] for r in done[:PLACES] if (r["score"] - b) / abs(b) <= NEAR]
+    return close if len(close) > 1 else []
+
+
 def write_table(out, res):
     """RESULTS.md, the table the branch's agent reads, from results.json's content."""
     fam, n_win, base, best, metric = res["family"], res["windows"], res["simple_baselines"], res["best"], res["metric"]
@@ -173,6 +189,10 @@ def write_table(out, res):
           (f"Your recipe file starts as the best of them: {best}." if best else
            f"None was scored (see the status column); your recipe file starts as {res['start']}, not yet scored."),
           f"Recipes: zero/{fam}/recipes/; full validate.py output: zero/{fam}/runs/.", ""]
+    if tie := res.get("near_tie"):
+        md += [(f"Near tie: " + ", ".join(f"{i}. {m}" for i, m in enumerate(tie, 1)) + f" are within {NEAR:.0%} of "
+                f"the best score. At this distance the order is within noise: these places are not a ranking, and "
+                f"starting from any of them is as justified as from {best} (one may be easier to improve)."), ""]
     off = res.get("covariates_off")
     if off:
         md += [f"Covariates off: {off['model']} without the task's past and future covariates (calendar kept) scores "
@@ -345,6 +365,7 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "window_plan": plan, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
+           "near_tie": near_tie(rows),
            "covariates_off": off, "calendar": cal, "level": lvl, "known_bounds": bounds, "models": rows, "horizon_models": way,
            **({"horizon_models_probe": {**probe, "way": way}} if probe else {})}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")

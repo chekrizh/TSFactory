@@ -595,3 +595,15 @@ def test_zero_run_asks_foundation_models_for_quantiles_when_the_task_scores_them
         p = recipe_for(entry, base, {**meta, "quantile_levels": [0.1, 0.5, 0.9]}, "foundation")["model"]["params"]
         assert p["likelihood"] == {"class": "QuantileRegression", "params": {"quantiles": entry["quantiles"]}}, name
         assert "likelihood" not in recipe_for(entry, base, meta, "foundation")["model"]["params"], name
+
+
+def test_zero_run_near_tie_places(tmp_path):
+    sys.path.insert(0, str(HERE))
+    from zero_run import near_tie, write_table
+    row = lambda m, s: {"model": m, "class": "X", "score": s, "spread": None, "minutes": 0.1, "status": "ok"}
+    rows = [row("A", 1.00), row("B", 1.04), row("C", 1.049), row("D", 1.01), row("E", None)]
+    assert near_tie(rows) == ["A", "D", "B"]  # at most 3, best first
+    assert near_tie([row("A", 1.0), row("B", 1.2)]) == []  # the best stands alone
+    write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "A", "metric": "MAE",
+                           "near_tie": near_tie(rows), "models": rows})
+    assert "Near tie: 1. A, 2. D, 3. B are within 5% of the best score" in (tmp_path / "RESULTS.md").read_text()
