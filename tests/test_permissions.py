@@ -57,7 +57,7 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     assert sb["enabled"] and sb["autoAllowBashIfSandboxed"] and sb["failIfUnavailable"]
     assert sb["allowUnsandboxedCommands"] is False and sb["network"]["allowedDomains"] == ["*"]  # network: open
     # the shell reads its copy, the shared environment and the model caches; no other home folder, no credentials
-    reads = [str(p) for p in cli.shared_reads()]
+    reads = [str(p) for p in cli.shared_reads()] + [str((tmp_path / "t").resolve() / ".autohelix/runs")]
     assert str(tmp_path / "hf") in reads and str(cli.env_dir()) in reads
     assert sb["filesystem"] == {"denyRead": ["~/"], "allowRead": [str(cli.copies(tmp_path / "t")), *reads]}
     assert {"path": "~/.ssh", "mode": "deny"} in sb["credentials"]["files"]
@@ -70,7 +70,7 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
                            "mcp__tsf__score"]
     assert pm["blockReadsOutsideWorkingDirectories"] is True and pm["additionalDirectories"] == reads
     assert "Read(~/.ssh)" in pm["deny"] and pm["disableBypassPermissionsMode"] == "disable"
-    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}  # validate.py names the tool
+    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
 
 def test_copies_folder_is_autohelix_own(tmp_path):

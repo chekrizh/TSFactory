@@ -429,7 +429,8 @@ def sandbox_settings(task: Path) -> dict:
     a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
     The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
     draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
-    reads = [str(p) for p in shared_reads()]
+    # + this task's AutoHelix run folders: the summary agent (end of a segment) reads the run's history, notes and logs
+    reads = [str(p) for p in shared_reads()] + [str(task.resolve() / ".autohelix/runs")]
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
                         "failIfUnavailable": True,  # no sandbox on the machine: refuse to start, never run unconfined
                         "network": {"allowedDomains": ["*"]},
@@ -448,7 +449,8 @@ def sandbox_settings(task: Path) -> dict:
             # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
             # outside the sandbox with the recipe's n_jobs.
             # TSF_AGENT_SHELL: validate.py refuses to run in the agent's shell and names the `score` tool (score_mcp)
-            "env": {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1"}}
+            # GIT_CONFIG_GLOBAL: git in the sandbox would fail reading the person's ~/.gitconfig (home is closed)
+            "env": {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}}
 
 
 def seconds(limit: str) -> float:
