@@ -4,7 +4,7 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
-## 0.9.0 — Custom baseline
+## 0.9.0 — Custom baseline (2026-12-16)
 
 - `tsf custom-baseline DIR SRC [--note ...] [--replace]`: an existing solution as the task's custom baseline,
   `custom_baseline/`: a folder whose `forecast.py` follows the free branch's contract, or an earlier task folder (its
