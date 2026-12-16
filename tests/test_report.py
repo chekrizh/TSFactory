@@ -65,17 +65,23 @@ def test_table_shows_the_baseline_row_and_each_result_against_it(tmp_path):
                   {"trees": [1.39, 1.2]}, {"seasonal_naive": 1.68, "moving_average": 1.5})
     cli.report(t)
     md = (t / "RESULT.md").read_text()
-    assert "| simple baseline | moving_average | 1.5 |" in md and "never the champion" in md
+    assert "| simple baseline | moving_average | 1.5 |" in md and "the champion only when none does" in md
     assert "| trees |" in md and "20.0% better" in md  # 1.2 against 1.5
     assert "6.7% WORSE" in md  # statistical 1.6 against 1.5
 
 
-def test_no_model_beats_the_best_baseline_fails(tmp_path):
+def test_no_model_beats_the_best_baseline_fails_and_the_baseline_is_the_champion(tmp_path):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.9)}, {}, {"seasonal_naive": 1.68, "mean": 5.4})
     with pytest.raises(cli.Failed, match="seasonal_naive"):
         cli.report(t)
-    assert "NOT ACCEPTED" in (t / "RESULT.md").read_text()
-    assert champion(t)[0]["beats_best_simple_baseline"] is False
+    md = (t / "RESULT.md").read_text()
+    assert "NOT ACCEPTED: nothing better was found" in md and "Champion: seasonal_naive simple baseline" in md
+    s = json.loads((t / "champion/score.json").read_text())
+    assert (s["beats_best_simple_baseline"], s["accepted"], s["source"], s["valid_score"]) == (
+        False, False, "simple baseline", 1.68)
+    assert s["script"] == "champion/forecast.py" and s["best_result"]["score"] == 1.9
+    assert 'NAME = "seasonal_naive"' in (t / "champion/forecast.py").read_text()
+    assert (t / "champion/baselines.py").exists()
 
 
 def add_pool(t, honest, in_sample=0.9):

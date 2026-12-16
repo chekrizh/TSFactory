@@ -74,6 +74,8 @@ Flags appear there only in a command, never in a question or an explanation.
 | ensemble branch | one more agent, after the others, that improves the best blend of their forecasts (no new models) |
 | champion | the best recipe |
 | baselines | simple forecasts, such as repeating the last value |
+| custom baseline, `tsf custom-baseline` | your existing forecast (yours, a client's, an earlier run's): the bar to beat |
+| custom-baseline-branch | one more agent that improves your existing forecast |
 | passport | what the task now is |
 | slow models (`slow` in `kit/zero_models.yaml`) | neural nets and RandomForest: they take far longer than the rest |
 | non-commercial weights | a pretrained model (TimesFM-3) whose licence does not allow commercial use |
@@ -112,7 +114,11 @@ Before `tsf init`, one message, in this order:
    column means, whether a calendar file is known for the future. It has a
    default too ("no holidays", "promo only where the file has it"). If the
    person mentions a test of their own: will they check the forecast on a
-   period of their own? (default: no).
+   period of their own? (default: no). If the person mentions a forecast they
+   already have (their own code, a client's, an earlier tsf task): use it as
+   the bar to beat? (default: yes, when it is a folder whose forecast.py follows
+   `tsf custom-baseline --help`, or an earlier task folder; it is put in with
+   `tsf custom-baseline DIR SRC` after prep and before training).
 3. One paragraph "If you just say yes:", four or five short sentences, opening
    with: a yes starts preparing the task (an agent run, so it costs a little);
    training is asked for separately, after the passport. Then what training will run, in plain words; the
@@ -417,8 +423,11 @@ to what it gave: far slower than the rest of its family and not among the
 leaders. If one is, name it with its minutes and score and suggest
 `--exclude MODEL` for the next runs; the person decides, never leave a model out
 yourself. Say nothing when no model stands out. If RESULT.md says NOT ACCEPTED, no
-model beat the best simple baseline: lead with that and with the baseline it
-names, since forecasting with that baseline is then the better choice.
+result beat the best simple baseline or the custom baseline: lead with that and
+with what it names, since champion/ is then that baseline and `tsf forecast`
+delivers it. With a custom baseline, also give its ladder line: how much it is
+better than the simple forecasts, and how much the factory's best result is
+better than it (and, for an earlier task, whether its score reproduced).
 
 When the user asks whether a result is good or usable, answer that in the first
 sentence, from the score against the simple baselines and the licence line;

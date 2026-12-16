@@ -6,7 +6,8 @@ Usage (from the task folder, after the branches): python kit/pool.py
 Members: zero/<family>/runs/<model>.pool.csv (recipe zero/<family>/recipes/<model>.yaml) and every iteration's
 .autohelix/runs/<run>/iterations/NNN/observe/pipeline/output/pool.csv (recipe: `git show <tree>:recipes/<family>.yaml`,
 the candidate's tree, else its commit, else the run's base; the free-par branch's attempts: its folder free_par/ at
-that tree, a script member). validate.py writes pool.csv. A member whose rows or
+that tree, a script member; so are custom-baseline-branch's, and the custom baseline itself,
+zero/custom_baseline/runs/custom_baseline.pool.csv, its folder custom_baseline/ as committed). validate.py writes pool.csv. A member whose rows or
 actuals differ from the most common set (other windows, other data) is dropped, so is a forecast equal to an earlier
 member's. Scored with the task metric (metrics.series_error) exactly as validate.py does: per window the mean over
 series and targets (series where the metric is undefined left out), then the mean over windows (weighted when
@@ -35,7 +36,9 @@ from metrics import MOVE_MIN, mase_move, series_error
 
 PICKS, MAX_MEMBERS = 10, 5
 KEYS = ["window", "id", "timestamp", "target"]
-SCRIPT_RUNS = {"free-par": "free_par"}  # free branches whose attempts are a folder with its own forecast.py
+SCRIPT_RUNS = {"free-par": "free_par",  # free branches whose attempts are a folder with its own forecast.py
+               "custom-baseline-branch": "custom_baseline_branch"}
+CUSTOM = "custom_baseline"  # the custom baseline (tsf custom-baseline): a folder, scored in zero/custom_baseline/
 
 
 def git(root: Path, *args, **kw):
@@ -48,6 +51,11 @@ def candidates(root: Path) -> list:
     out = []
     for res in sorted(root.glob("zero/*/results.json")):
         fam = res.parent.name
+        if fam == CUSTOM:  # one forecast, from the folder as committed
+            p = res.parent / "runs" / f"{CUSTOM}.pool.csv"
+            if p.exists() and git(root, "cat-file", "-e", f"HEAD:{CUSTOM}/forecast.py").returncode == 0:
+                out.append((f"zero-{CUSTOM}", (CUSTOM, "HEAD"), p, True))
+            continue
         for p in sorted((res.parent / "runs").glob("*.pool.csv")):
             model = p.name[:-len(".pool.csv")]
             rp = res.parent / "recipes" / f"{model}.yaml"

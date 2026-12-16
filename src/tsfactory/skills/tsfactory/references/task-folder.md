@@ -10,11 +10,14 @@ forecast/sales/
   REQUEST.md          the request the preparation agent reads (answers from `tsf prep --redo -m` are added)
   prep.py, PREP.md    data preparation and one line per decision with its source
   data/               history.csv, future.csv, static.csv, task.json (the passport)
-  zero/<family>/      zero run: every model of the family with defaults
+  zero/<family>/      zero run: every model of the family with defaults (zero/custom_baseline/: the custom baseline)
   recipes/<family>.yaml   each family's current recipe (recipes/pool.yaml: the pool's blend, pool/; recipes/dwabi.yaml:
                       D-wabi's median, pool/dwabi.json; recipes/ensemble.yaml: the ensemble branch, from the better)
   free_par/           the free branch's own forecasting code (forecast.py, recipe.yaml, anything they add)
-  champion/           recipe.yaml, forecast.py, score.json (from a free branch: its folder)
+  custom_baseline/    the custom baseline (`tsf custom-baseline`): an existing solution, the bar to beat; never edited
+  custom_baseline_branch/   its branch's copy, which that branch improves
+  champion/           recipe.yaml, forecast.py, score.json (from a free branch or the custom baseline: its folder;
+                      NOT ACCEPTED: the best simple baseline's forecast.py or the custom baseline)
   RESULT.md           the report
   settings.yaml       the user's training choices: non-commercial and slow models, excluded ones, cores, target score, validation windows
                       (`tsf train` flags write it; licenses.yaml in tasks made before it); -n, --cost, --time,

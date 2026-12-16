@@ -85,7 +85,7 @@ def main():
     idc = m["id_column"]
     series_check(pd.read_csv(out / "past.csv", usecols=[idc])[idc].astype(str).unique(),
                  pd.read_csv("data/history.csv", usecols=[idc])[idc].astype(str).unique())
-    os.environ["RECIPE"] = recipe
+    os.environ["RECIPE"] = recipe if Path(recipe).exists() else ""  # a script champion may have none (a baseline's)
     os.environ.setdefault("HF_HUB_OFFLINE", "1")  # foundation-model weights from the cache training filled
     run(sys.executable, os.environ.get("FORECAST") or HERE / "forecast.py", out)
     fc = pd.read_csv(out / "forecast.csv")

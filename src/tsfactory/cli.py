@@ -3,12 +3,15 @@
   tsf init DIR RAW... -m "what to forecast"   the task folder: raw files, the request, the kit
   tsf prep DIR        an agent writes prep.py (AutoHelix run `prep`), then prep.py builds data/ and the passport is checked
   tsf prep DIR --redo -m "answers"   the prep agent again, after the person answered PREP.md's questions
-  tsf train DIR       zero run (every model of each family with defaults), then one AutoHelix run per family branch
-                      and the free branch free-par, then the pool (every attempt blended) and D-wabi, then the
-                      ensemble branch (improves the better of the two blends)
+  tsf custom-baseline DIR SRC   an existing solution (a folder with forecast.py, or an earlier task's champion) as
+                      a bar every result must beat, with its own branch, custom-baseline-branch, to improve it
+  tsf train DIR       zero run (every model of each family with defaults; the custom baseline, if any), then one
+                      AutoHelix run per family branch and the free branches (free-par; custom-baseline-branch), then
+                      the pool (every attempt blended) and D-wabi, then the ensemble branch (improves the better blend)
   tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
   tsf status DIR      where the task is: prep, zero run, branches and their scores
-  tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score)
+  tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score; when nothing beats the
+                      best simple baseline and the custom baseline, the better of those two, and the report fails)
 
 A task folder: what the user reads and owns at its top level (REQUEST.md, PREP.md, RESULT.md, raw/, prep.py, data/,
 recipes/, champion/), the tool's own files in kit/ (see the task's README.md).
@@ -55,7 +58,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py", "score_server.py", "validation_windows.py")
+                "dwabi.py", "score_server.py", "validation_windows.py", "baselines.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -67,7 +70,9 @@ family's current recipe), autohelix/ (run configs; every run and iteration is in
 (every attempt's forecasts blended after the branches: POOL.md, recipes/pool.yaml; D-wabi's median of the
 pretrained models: dwabi.json, recipes/dwabi.yaml), free_par/ (the free branch's own forecasting code: any model, no
 recipe menu; it runs beside the family branches), recipes/ensemble.yaml (the ensemble branch: starts as the better of
-the two blends and improves the combination).
+the two blends and improves the combination). With a custom baseline (`tsf custom-baseline`): custom_baseline/ (an
+existing solution, the bar every result must beat; never edited) and custom_baseline_branch/ (its branch's copy, which
+it improves).
 settings.yaml: your choices for training (which models may run, CPU cores, a target score; where the validation windows
 lie, `validation`); `tsf train` flags set the first ones.
 
@@ -78,7 +83,9 @@ STUB = entry.STUB  # in the prep.py stub
 PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}  # as recipe/forecast.py
 MIN_ITERATIONS = 7  # kit/stage_gate.py: 5 stages, one try each, + 2
 DEFAULT_ITERATIONS = 10  # per family when no stop is given: earlier branches' last real gain came at iterations 7-12
-FREE = {"free-par": "free_par"}  # free branches (no family, no menu, no stage gate): their folders
+CUSTOM, CUSTOM_BRANCH = "custom_baseline", "custom-baseline-branch"  # an existing solution (folder) and its branch
+FREE = {"free-par": "free_par", CUSTOM_BRANCH: "custom_baseline_branch"}  # free branches (no family, no menu, no
+# stage gate): their folders
 ENSEMBLE = "ensemble"  # the branch after the pool: recipes/ensemble.yaml, a blend of what exists
 GIT = ["git", "-c", "user.name=tsf", "-c", "user.email=tsf@localhost"]
 
@@ -573,6 +580,61 @@ def cmd_prep(a):
     print(f"data/ ready ({t / 'data'})\nnext: tsf train {a.dir}")
 
 
+def cmd_custom_baseline(a):
+    """custom_baseline/ from SRC: a folder whose forecast.py follows the free branch's contract (copied as it is), or an
+    earlier task folder (its champion/ and kit/, run by kit's custom_forecast.py; source.json for the reproduction
+    check in the zero run). Kept only if it forecasts one validation window; committed. The next `tsf train` scores it
+    in the zero run, blends it in the pool and starts its branch, custom-baseline-branch, from a copy of it."""
+    t, src = task(a.dir), Path(a.src).resolve()
+    if not (t / "data/task.json").exists():
+        raise Failed(f"{t}: no data/ yet: run `tsf prep` first (the custom baseline is checked on a validation window)")
+    if "--custom" not in (t / KIT / "zero_run.py").read_text():
+        raise Failed(f"{t}: its kit/ is older than custom baselines (tsf 0.9.0): make a new task with `tsf init`")
+    if (t / CUSTOM).exists() and not a.replace:
+        raise Failed(f"{t} already has a custom baseline ({CUSTOM}/SOURCE.md); give --replace to change it")
+    earlier = (src / "champion/score.json").exists()
+    if not earlier and not (src / "forecast.py").is_file():
+        raise Failed(f"{src}: neither a folder with forecast.py (python forecast.py WINDOW_DIR, see `tsf custom-baseline "
+                     "--help`) nor a task folder with a champion (champion/score.json, from `tsf report`)")
+    new = t / ".tsf" / f"{CUSTOM}.new"  # checked before it replaces anything
+    shutil.rmtree(new, ignore_errors=True)
+    note = ["# Custom baseline", "", f"From: {src}", f"Added: {time.strftime('%Y-%m-%d')}"]
+    if earlier:  # the earlier task's champion as it was delivered, with that task's own kit (the code it ran with)
+        copy(src / "champion", new / "champion")
+        copy(src / KIT, new / KIT)
+        shutil.copy(RECIPE / "custom_forecast.py", new / "forecast.py")
+        sc = json.loads((src / "champion/score.json").read_text())
+        plan = next((json.loads(p.read_text()).get("window_plan") for p in sorted(src.glob("zero/*/results.json"))),
+                    None)
+        (new / "source.json").write_text(json.dumps({"score": sc.get("valid_score"), "metric": sc.get("metric"),
+                                                     "cuts": (plan or {}).get("cuts"), "champion": sc.get("from")},
+                                                    indent=2) + "\n")
+        note += [f"An earlier TSFactory task's champion ({sc.get('family')}, {sc.get('from')}): {sc.get('metric')} "
+                 f"{sc.get('valid_score')} there; whether it reproduces here: zero/{CUSTOM}/RESULTS.md."]
+    else:
+        copy(src, new)
+    note += [f"Note: {a.note}"] if a.note else []
+    (new / "SOURCE.md").write_text("\n".join(note) + "\n")
+    env = ensure_env()
+    try:
+        sh("python", f"{KIT}/validate.py", "--windows", "1", cwd=t,
+           env={**in_env(env), "FORECAST": str(new.relative_to(t) / "forecast.py"), "RECIPE": "",
+                "AUTOHELIX_PREVIOUS": "/nonexistent"})
+    except Failed:
+        shutil.rmtree(new, ignore_errors=True)
+        raise Failed(f"{src}: its forecast failed on the last validation window (output above); nothing kept") from None
+    gone = [p for p in (t / CUSTOM, t / "zero" / CUSTOM, t / FREE[CUSTOM_BRANCH]) if p.exists()]
+    for p in gone:  # --replace: the old one, its score and its branch's copy (all in the task's git history)
+        shutil.rmtree(p)
+    new.rename(t / CUSTOM)
+    tracked = [p.relative_to(t) for p in gone if p != t / CUSTOM and not subprocess.run(
+        [*GIT, "-C", str(t), "ls-files", "--error-unmatch", p], capture_output=True, check=False).returncode]
+    commit(t, f"Custom baseline from {src.name}", CUSTOM, *tracked)
+    print(f"{t / CUSTOM}: the custom baseline; `tsf train {a.dir}` scores it (zero/{CUSTOM}/) and starts "
+          f"{CUSTOM_BRANCH} from a copy of it" + (f"; replaced the old one ({', '.join(p.name for p in gone)} are in "
+                                                  "the task's git history)" if gone else ""))
+
+
 def cmd_train(a):
     t = task(a.dir)
     failed = train(t, ensure_env(), a)
@@ -626,6 +688,7 @@ def train_locked(t: Path, env: Path, a) -> list:
             print(f"{f}: every model of this family is ruled out (above); no zero run, no branch", flush=True)
             fams = [x for x in fams if x != f]
     if getattr(a, "zero_only", False):
+        custom_zero_run(t, env)
         return [f for f in fams if not zero_run(t, env, f)]
     todo, failed = branches(t, env, a, fams, metric)
     for script, msg in (("pool.py", "Pool: every attempt blended"), ("dwabi.py", "D-wabi: median of the pretrained")):
@@ -652,10 +715,14 @@ def train_locked(t: Path, env: Path, a) -> list:
 def free_start(t: Path, branch: str, metric: str) -> bool:
     """A free branch's folder and config, committed; False when it has nothing to start from. The folder is made once
     (a later `tsf train` goes on from its last accepted code, as the family branches): free_par/ from the best
-    zero-run model of any family; forecast.py runs the kit with recipe.yaml beside it. The config is written each
-    time, its agent settings and time limits from a family's config (as `tsf init` wrote them from its flags)."""
+    zero-run model of any family; forecast.py runs the kit with recipe.yaml beside it; custom_baseline_branch/ a copy
+    of custom_baseline/ (which stays as it is: the bar). The config is written each time, its agent settings and time
+    limits from a family's config (as `tsf init` wrote them from its flags)."""
     folder = t / FREE[branch]
-    if not folder.exists():
+    if branch == CUSTOM_BRANCH:
+        if not folder.exists():
+            copy(t / CUSTOM, folder)
+    elif not folder.exists():
         zs = [r for r in families(t) if r["zero_best"] is not None]
         if not zs:
             return False
@@ -666,6 +733,11 @@ def free_start(t: Path, branch: str, metric: str) -> bool:
     start = ("Your folder starts as the best model of the zero run over all families, run through the kit "
              f"({FREE[branch]}/recipe.yaml). The family branches run beside or before you; their attempts and yours "
              "are blended after all of them (kit/pool.py).")
+    if branch == CUSTOM_BRANCH:
+        start = (f"Your folder starts as a copy of the custom baseline ({CUSTOM}/, scored in zero/{CUSTOM}/RESULTS.md; "
+                 f"where it came from: {CUSTOM}/SOURCE.md): an existing solution the person wants improved, and the bar "
+                 "every result of this task must beat. Improve it: keep what works, change or replace any part. The "
+                 "family branches run beside you; their attempts and yours are blended after all of them (kit/pool.py).")
     (t / "autohelix" / branch).mkdir(exist_ok=True)
     (t / "autohelix" / branch / "config.yaml").write_text(render(
         RECIPE / "config.free.yaml.tmpl", start=start, branch=branch, folder=FREE[branch], metric=metric,
@@ -762,9 +834,26 @@ def zero_run(t: Path, env: Path, f: str, lock=None) -> bool:
     return True
 
 
+def custom_zero_run(t: Path, env: Path, lock=None) -> bool:
+    """The custom baseline's zero run (kit/zero_run.py --custom: custom_baseline/forecast.py on the validation windows,
+    zero/custom_baseline/) unless it is done, committed under `lock`; True when it scored, so that its branch can start.
+    A custom baseline that fails is reported and left out: the task trains without it."""
+    if not (t / CUSTOM / "forecast.py").exists():
+        return False
+    if not zero_best(t, CUSTOM):
+        sh("python", f"{KIT}/zero_run.py", "--custom", cwd=t, env=in_env(env))
+        with lock or contextlib.nullcontext():
+            commit(t, "Zero run: custom baseline", "zero")
+        if not zero_best(t, CUSTOM):
+            print(f"custom baseline: not scored (see zero/{CUSTOM}/RESULTS.md); no {CUSTOM_BRANCH}", flush=True)
+            return False
+    return True
+
+
 def branches(t: Path, env: Path, a, fams: list, metric: str):
     """The zero runs one after another, and each family's branch as soon as its zero run is done, so a slow zero run
-    holds back no other family's branch; free-par once every zero run is done (it starts from the best of them all).
+    holds back no other family's branch; free-par once every zero run is done (it starts from the best of them all);
+    with a custom baseline, its zero run first and its branch (custom-baseline-branch) right after it.
     The branches go one at a time, or all at once with --parallel (each logged to .tsf/<branch>.log). Every run lands
     manually and its accepted code is merged as soon as it ends: zero runs commit meanwhile, so an automatic landing's
     fast-forward could be refused. Commits, merges and run starts share one lock, as AutoHelix refuses to start on a
@@ -775,6 +864,11 @@ def branches(t: Path, env: Path, a, fams: list, metric: str):
 
     def zeros():
         try:
+            if custom_zero_run(t, env, lock) and not getattr(a, "no_custom", False) and not a.family:
+                with lock:  # --family: only those families
+                    custom = free_start(t, CUSTOM_BRANCH, metric)
+                if custom:
+                    ready.put(CUSTOM_BRANCH)  # first: its zero run is one forecast, not a family's every model
             for f in fams:
                 if zero_run(t, env, f, lock):
                     ready.put(f)
@@ -802,7 +896,7 @@ def branches(t: Path, env: Path, a, fams: list, metric: str):
     zt = threading.Thread(target=zeros, daemon=True)
     zt.start()
     todo, rcs = [], {}
-    with ThreadPoolExecutor(len(fams) + 1 if parallel else 1) as ex:  # one at a time: in the order they got ready
+    with ThreadPoolExecutor(len(fams) + len(FREE) if parallel else 1) as ex:  # else one at a time, in the order ready
         while (f := ready.get()) is not None:
             print(f"{f}: branch {'starts' if parallel else 'queued'}"
                   + (f" (log: .tsf/{f}.log)" if parallel else ""), flush=True)
@@ -990,9 +1084,14 @@ def cmd_status(a):
                                                                      if r["score"] is not None else ""))
     for r in free_rows(t) + [x for x in [ensemble_row(t)] if x]:
         print(f"  {r['family']}: {branch_note(r)}" + (f"; now {r['score']}" if r["score"] is not None else ""))
+    if (t / CUSTOM / "forecast.py").exists():
+        cb = custom_row(t)
+        print(f"  custom baseline ({CUSTOM}/, a bar): " + (
+            f"{cb['score']}" + (f"; {cb['reproduction']}" if cb["reproduction"] else "") if cb
+            else f"not scored (zero/{CUSTOM}/RESULTS.md, once `tsf train` ran)"))
     if bases := baselines(families(t)):
         name = min(bases, key=bases.get)
-        print(f"  best simple baseline (the bar, never the champion): {name} {bases[name]}")
+        print(f"  best simple baseline (a bar; the champion only when nothing beats it): {name} {bases[name]}")
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
 
 
@@ -1061,26 +1160,52 @@ def recipe_yaml(p: Path):
 
 
 def free_urls(t: Path) -> list:
-    """Every http(s) address in the free branches' folders: outside data a person checks for leakage."""
+    """Every http(s) address in the free branches' folders and the custom baseline's: outside data a person checks for
+    leakage (not in a kit/ copied in with an earlier task's champion: the tool's own docs)."""
     found = set()
-    for folder in FREE.values():
+    for folder in (*FREE.values(), CUSTOM):
         for p in (t / folder).rglob("*"):
-            if p.is_file() and p.stat().st_size < 2_000_000:
+            if p.is_file() and p.stat().st_size < 2_000_000 and "kit" not in p.relative_to(t / folder).parts:
                 found |= set(re.findall(r"https?://[^\s'\"<>)\]}`]+", p.read_text(errors="ignore")))
     return sorted(found)
 
 
+def custom_row(t: Path):
+    """The custom baseline (custom_baseline/, scored in zero/custom_baseline/) as a row, None when there is none or
+    it was not scored: a bar every result must beat, and the champion when none does (with the simple baselines)."""
+    zp = t / "zero" / CUSTOM / "results.json"
+    z = json.loads(zp.read_text()) if zp.exists() else {}
+    score = next((m["score"] for m in z.get("models", []) if m["model"] == z.get("best")), None)
+    if score is None or not (t / CUSTOM / "forecast.py").exists():
+        return None
+    return {"family": "custom baseline", "zero": None, "zero_model": None, "zero_best": None, "runs": [],
+            "branch_score": None, "iterations": 0, "accepted": 0, "failed": 0, "denied": 0, "score": score,
+            "source": "custom", "folder": t / CUSTOM, "noise": None, "reproduction": z.get("reproduction"),
+            "results": t / "zero" / CUSTOM / "runs" / f"{CUSTOM}.json", "where": f"custom baseline ({CUSTOM}/)"}
+
+
+def baseline_champion(ch: Path, t: Path, name: str):
+    """champion/ as the simple baseline `name`'s forecast (kit/baseline_forecast.py with kit/baselines.py beside it):
+    what `tsf forecast` delivers when no result beats it."""
+    ch.mkdir()
+    (ch / "forecast.py").write_text((RECIPE / "baseline_forecast.py").read_text().replace(
+        'NAME = "seasonal_naive"', f"NAME = {json.dumps(name)}"))
+    shutil.copy(t / KIT / "baselines.py" if (t / KIT / "baselines.py").exists() else RECIPE / "baselines.py",
+                ch / "baselines.py")
+
+
 def report(t: Path) -> str:
-    """RESULT.md and champion/. The champion is the family result with the lowest score; it is accepted only if it
-    beats the best simple baseline (otherwise a plain baseline forecasts better, and the report says so and fails)."""
+    """RESULT.md and champion/. The champion is the result with the lowest score; it is accepted only if it beats the
+    best simple baseline and the custom baseline (when there is one). Otherwise nothing better was found: champion/ is
+    the better of those two (so `tsf forecast` delivers it), and the report says so and fails."""
     rows = families(t)
     scored = [r for r in rows if r["score"] is not None]
     if not scored:
         raise Failed(f"{t}: nothing scored yet: run `tsf train`")
-    ens = ensemble_row(t)
+    ens, cb = ensemble_row(t), custom_row(t)
     rows += free_rows(t) + ([ens] if ens else [])
     plans = {}  # windows -> the results scored on them: scores on other windows are not comparable
-    for r in rows:
+    for r in rows + ([cb] if cb else []):
         if r["score"] is not None and r.get("results") and (p := plan_of(r["results"])):
             plans.setdefault(p, []).append(f"{r['family']} ({r['where']})")
     if len(plans) > 1:
@@ -1089,16 +1214,22 @@ def report(t: Path) -> str:
                                                          for p, v in plans.items())
                      + ". A champion needs one set of windows: set settings.yaml validation back to the one the results "
                      "were scored on, or start a new task (`tsf init`) with the new windows")
-    best = min((r for r in rows if r["score"] is not None), key=lambda r: r["score"])
+    top = min((r for r in rows if r["score"] is not None), key=lambda r: r["score"])  # the best result
     z = next((r["zero"] for r in scored if r["zero"]), {})
     metric = z.get("metric", "MASE")
     bases = baselines(scored)
     base_name = min(bases, key=bases.get) if bases else None
-    beats = base_name is None or best["score"] < bases[base_name]
+    simple = {"family": base_name, "source": "simple baseline", "score": bases[base_name], "results": None,
+              "where": f"simple baseline {base_name}", "runs": [], "denied": 0} if base_name else None
+    bar = min([x for x in (simple, cb) if x], key=lambda x: x["score"], default=None)  # what a result must beat
+    beats = bar is None or top["score"] < bar["score"]
+    best = top if beats else bar  # the champion: nothing better than the bar found, the bar itself
     ch = t / "champion"
     shutil.rmtree(ch, ignore_errors=True)
-    if best["source"] == "free":  # the free branch's folder: its own forecast.py (finds the task's kit/), recipe, code
+    if best["source"] in ("free", "custom"):  # a folder: its own forecast.py (finds the task's kit/), recipe, code
         copy(best["folder"], ch)
+    elif best["source"] == "simple baseline":
+        baseline_champion(ch, t, base_name)
     else:
         ch.mkdir()
         rec = yaml.safe_load(Path(best["recipe"]).read_text())
@@ -1123,23 +1254,36 @@ def report(t: Path) -> str:
         "family": best["family"], "metric": metric, "valid_score": best.get("in_sample", best["score"]),
         "honest_score": best["score"] if best["source"] == "pool" else None, "source": best["source"],
         "from": best["where"], "best_simple_baseline": {base_name: bases[base_name]} if base_name else None,
-        "beats_best_simple_baseline": beats, "script": "champion/forecast.py" if best["source"] == "free" else None},
+        "beats_best_simple_baseline": base_name is None or top["score"] < bases[base_name],
+        "custom_baseline": cb["score"] if cb else None, "accepted": beats, "best_result": None if beats else {
+            "family": top["family"], "score": top["score"], "from": top["where"]},
+        "script": "champion/forecast.py" if best["source"] in ("free", "custom", "simple baseline") else None},
         indent=2) + "\n")
     md = [f"# Result: {json.loads((t / 'data/task.json').read_text()).get('task_name', t.name)}", ""]
     if any(r["denied"] for r in rows):
         md += [f"WARNING: in some branch runs the {DENIED}, so they could not try anything (see the table and "
                ".tsf/train.log); on Linux check that bubblewrap and socat are installed, then train again.", ""]
     if not beats:
-        md += [f"NOT ACCEPTED: no model beats the best simple baseline, {base_name} {bases[base_name]} {metric}; the "
-               f"best model scores {best['score']}. Forecast with {base_name} or rework the task (data, covariates, "
-               "passport) before training again.", ""]
-    md += [(f"Champion: {best['family']} {'branch' if best['family'] in (*FREE, ENSEMBLE) else 'family'}, {metric} {best['score']} on the validation windows (lower is "
-            f"better), from the {best['where']}. "
+        what = "the custom baseline" if bar is cb else f"the best simple baseline, {base_name}"
+        md += [f"NOT ACCEPTED: nothing better was found. No result beats {what} ({metric} {bar['score']}); the best "
+               f"result, the {top['where']}, scores {top['score']}. champion/ is {what}"
+               + (f" ({CUSTOM}/)" if bar is cb else "'s forecast") + ", so `tsf forecast` delivers it. Rework the task "
+               "(data, covariates, passport) before training again.", ""]
+    label = "the custom baseline" if best is cb else f"{best['family']} " + (
+        "simple baseline" if best is simple else "branch" if best["family"] in (*FREE, ENSEMBLE) else "family")
+    md += [(f"Champion: {label}, {metric} {best['score']} on the validation windows (lower is better), from the "
+            f"{best['where']}. "
             + ("Code: champion/ (its forecast.py, as `python champion/forecast.py WINDOW_DIR` from the task folder)"
-               if best["source"] == "free" else "Recipe: champion/recipe.yaml") + "; `tsf reproduce` reruns it."), ""]
+               if best["source"] in ("free", "custom", "simple baseline") else "Recipe: champion/recipe.yaml")
+            + "; `tsf reproduce` reruns it."), ""]
+    if cb:  # the ladder: what the custom baseline adds to the simple baselines, and the factory to the custom baseline
+        md += [(f"Ladder ({metric}): best simple baseline {base_name} {bases.get(base_name)} -> custom baseline "
+                f"{cb['score']} ({vs_base(cb['score'], bases.get(base_name)) or 'no simple baseline'}) -> best result "
+                f"{top['score']} ({vs_base(top['score'], cb['score'])} than the custom baseline)."
+                + (f" Custom baseline: {cb['reproduction']}." if cb["reproduction"] else "")), ""]
     if urls := free_urls(t):
-        md += [("Web addresses in the free branches' code (outside data is allowed only if it was known before the "
-                "history ends; check each): " + ", ".join(urls)), ""]
+        md += [("Web addresses in the free branches' and the custom baseline's code (outside data is allowed only if it "
+                "was known before the history ends; check each): " + ", ".join(urls)), ""]
     try:  # shown, never gated: a score can improve while the forecast drifts low (MAPE rewards that) or high
         bias = json.loads(Path(best["results"]).read_text()).get("bias")
     except (OSError, TypeError, ValueError):
@@ -1167,9 +1311,12 @@ def report(t: Path) -> str:
         md.append(f"| {r['family']} | {r['zero_model'] or ''} | {r['zero_best'] or ''} | "
                   f"{r['branch_score'] if r['branch_score'] is not None else ''} | {r['source'] or ''} | "
                   f"{vs_base(r['score'], bb)} | {branch_note(r)} |")
-    if base_name:  # the bar, not a candidate: a baseline is never the champion
-        md.append(f"| simple baseline | {base_name} | {bb} |  | baseline |  | the bar every result must beat; "
-                  "never the champion |")
+    if cb:
+        md.append(f"| custom baseline | {CUSTOM}/ | {cb['score']} |  | custom | {vs_base(cb['score'], bb)} | a bar "
+                  "every result must beat; the champion when none does |")
+    if base_name:  # a bar, not a candidate: the champion only when no result beats it
+        md.append(f"| simple baseline | {base_name} | {bb} |  | baseline |  | a bar every result must beat; "
+                  "the champion only when none does |")
     if (t / "pool/pool.json").exists():
         p = json.loads((t / "pool/pool.json").read_text())
         md += ["", f"Pool (every attempt blended, pool/POOL.md): {metric} "
@@ -1186,7 +1333,8 @@ def report(t: Path) -> str:
     out = (t / "RESULT.md").read_text()
     if not beats:
         print(out)
-        raise Failed(f"no model beats the best simple baseline ({base_name}); see {t / 'RESULT.md'}")
+        what = "the custom baseline" if bar is cb else f"the best simple baseline ({base_name})"
+        raise Failed(f"no result beats {what}; champion/ is it; see {t / 'RESULT.md'}")
     return out
 
 
@@ -1204,7 +1352,8 @@ def cmd_reproduce(a):
     t = task(a.dir)
     want = champion(t, a.dir)
     env = ensure_env()
-    sh("python", f"{KIT}/validate.py", cwd=t, env={**in_env(env), "RECIPE": "champion/recipe.yaml",
+    rec = "champion/recipe.yaml" if (t / "champion/recipe.yaml").exists() else ""  # a baseline champion has none
+    sh("python", f"{KIT}/validate.py", cwd=t, env={**in_env(env), "RECIPE": rec,
                                                    **({"FORECAST": want["script"]} if want.get("script") else {}),
                                                    "AUTOHELIX_CALL": "tsf-reproduce", "AUTOHELIX_PREVIOUS": "/nonexistent"})
     got = json.loads((t / "output/valid_results.json").read_text())["valid_score"]
@@ -1271,6 +1420,8 @@ def main():
                            help="only this family (repeatable); no free branches")
             p.add_argument("--no-free", action="store_true",
                            help="no free branch (free-par, beside the families)")
+            p.add_argument("--no-custom", action="store_true",
+                           help=f"no {CUSTOM_BRANCH} (the custom baseline is still scored and still a bar)")
             p.add_argument("--no-ensemble", action="store_true",
                            help="no ensemble branch (after the pool: improves the better of the pool and D-wabi)")
             p.add_argument("--zero-only", action="store_true",
@@ -1290,6 +1441,13 @@ def main():
                            help="the family branches at once instead of one after another (each may take --cores)")
     for name in ("status", "report", "reproduce"):
         sub.add_parser(name).add_argument("dir")
+    p = sub.add_parser("custom-baseline", help="an existing solution as the bar to beat, and a branch that improves it")
+    p.add_argument("dir")
+    p.add_argument("src", help="a folder whose forecast.py follows the free branch's contract (`python forecast.py "
+                               "WINDOW_DIR` reads past.csv, future.csv, task.json there and writes forecast.csv), or "
+                               "an earlier task folder: its champion/ becomes the custom baseline")
+    p.add_argument("--note", help="what it is, in your words (custom_baseline/SOURCE.md)")
+    p.add_argument("--replace", action="store_true", help="replace the task's custom baseline (and its branch's copy)")
     p = sub.add_parser("forecast", help="the champion's forecast on fresh raw files")
     p.add_argument("dir")
     p.add_argument("raw", help="folder with the fresh raw files: same names and columns as in the task's raw/")
@@ -1316,7 +1474,7 @@ def main():
         if a.command in LONG and not a.foreground:
             start_background(a, Path(a.dir).resolve())
         else:
-            globals()[f"cmd_{a.command}"](a)
+            globals()[f"cmd_{a.command.replace('-', '_')}"](a)
     except SystemExit as e:  # how commands end: sys.exit(code or message)
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         raise

@@ -2,6 +2,7 @@
 
 Runs before the agent's branch for that family, with no agent: deterministic code, fixed seeds.
 Usage: python kit/zero_run.py FAMILY   (from the task folder)
+       python kit/zero_run.py --custom   (the custom baseline, custom_baseline/forecast.py: custom())
   Models go in zero_models.yaml order, each on all windows and to the end: no time limit, because this table is run
   once per task, costs no agent, and a model cut for time would silently drop out of it (the time of a model's first
   window includes downloading and loading its weights, so it says little about the rest). A model whose every forecast
@@ -111,8 +112,9 @@ def known_bounds(out, best, meta):
         (ROOT / "output/valid_results.json").read_text())["valid_score"] if st == "ok" else None}
 
 
-def run(recipe, log, env=None):
-    """validate.py on all windows with this recipe (env: extra variables); returns (status, seconds)."""
+def run(recipe, log, env=None, pool=None):
+    """validate.py on all windows with this recipe (env: extra variables); returns (status, seconds). Its forecasts go
+    to `pool` (default: runs/<recipe name>.pool.csv beside the recipe's folder)."""
     t0 = time.time()
     with open(log, "w") as f:
         p = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
@@ -122,7 +124,7 @@ def run(recipe, log, env=None):
         lines = [x.strip() for x in Path(log).read_text().splitlines() if x.strip()]
         why = [x for x in lines if re.match(r"[\w.]*(Error|Exception)\b", x)] or lines or ["?"]  # the error line
         return f"failed: {why[-1][:200]}", time.time() - t0
-    shutil.copy(ROOT / "output/pool.csv", (ROOT / recipe).parent.parent / "runs" / f"{Path(recipe).stem}.pool.csv")
+    shutil.copy(ROOT / "output/pool.csv", pool or (ROOT / recipe).parent.parent / "runs" / f"{Path(recipe).stem}.pool.csv")
     return "ok", time.time() - t0
 
 
@@ -211,10 +213,61 @@ def write_table(out, res):
     (out / "RESULTS.md").write_text("\n".join(md) + "\n")
 
 
+def custom():
+    """The custom baseline (custom_baseline/forecast.py, put there by `tsf custom-baseline`) on all windows, as a
+    family's zero run of one model, custom_baseline: zero/custom_baseline/ (results.json, RESULTS.md,
+    runs/custom_baseline.json and .pool.csv for kit/pool.py, logs/). With custom_baseline/source.json (an earlier task's
+    champion) also whether it reproduces that task's score: comparable only on the same windows and metric."""
+    out, name = ROOT / "zero" / "custom_baseline", "custom_baseline"
+    shutil.rmtree(out, ignore_errors=True)
+    for d in ("runs", "logs"):
+        (out / d).mkdir(parents=True)
+    row = {"model": name, "class": "custom_baseline/forecast.py", "score": None, "spread": None}
+    st, t1 = run("custom_baseline/forecast.py", out / "logs" / f"{name}.txt",
+                 {"FORECAST": "custom_baseline/forecast.py", "RECIPE": ""}, out / "runs" / f"{name}.pool.csv")
+    row.update(status=st, minutes=round(t1 / 60, 1))
+    res = json.loads((ROOT / "output/valid_results.json").read_text()) if st == "ok" else {}
+    if res:
+        shutil.copy(ROOT / "output/valid_results.json", out / "runs" / f"{name}.json")
+        row.update(score=res["valid_score"], spread=res["spread_over_windows"])
+    meta = json.loads((ROOT / "data/task.json").read_text())
+    src = ROOT / "custom_baseline/source.json"
+    src = json.loads(src.read_text()) if src.exists() else None
+    repro = None
+    if src and row["score"] is not None:
+        old, plan = src.get("score"), res.get("window_plan")
+        if old is None or src.get("metric") != res["metric"] or not plan or src.get("cuts") != plan["cuts"]:
+            repro = (f"not comparable: the earlier task's score ({src.get('metric')} {old}) was computed on other "
+                     "windows or with another metric")
+        elif abs(row["score"] - old) <= 1e-4 * max(1.0, abs(old)):  # as `tsf reproduce`
+            repro = f"same score as in the earlier task ({old})"
+        else:
+            repro = (f"DIFFERENT: {row['score']} here, {old} in the earlier task on the same windows (other data, "
+                     "columns or library versions)")
+    result = {"family": name, "windows": res.get("windows"), "window_plan": res.get("window_plan"),
+              "metric": res.get("metric", meta.get("metric") or "MASE"),
+              "simple_baselines": {"metric": res["metric"], **res["simple_baselines"]} if res else None,
+              "best": name if row["score"] is not None else None, "reproduction": repro, "models": [row]}
+    (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+    base = {k: v for k, v in (result["simple_baselines"] or {}).items() if k != "metric"}
+    md = ["# Zero run: custom baseline", "",
+          (f"custom_baseline/forecast.py (where it came from: custom_baseline/SOURCE.md) on the {result['windows']} "
+           f"validation windows: {result['metric']} {row['score']} (lower is better), spread over windows "
+           f"{row['spread']}." if row["score"] is not None else f"Not scored: {st} (log: logs/{name}.txt)."),
+          "Every result of the task must beat it and the best simple baseline; it may itself be the champion."]
+    md += [f"Reproduction of the earlier task's champion: {repro}."] if repro else []
+    md += ["", "Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items())] if base else []
+    (out / "RESULTS.md").write_text("\n".join(md) + "\n")
+    print(f"custom baseline: {st} {row['score'] or ''}" + (f"; {repro}" if repro else ""), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("family")
+    ap.add_argument("family", nargs="?")
+    ap.add_argument("--custom", action="store_true", help="the custom baseline (custom_baseline/forecast.py)")
     a = ap.parse_args()
+    if a.custom:
+        return custom()
     models = yaml.safe_load((HERE / "zero_models.yaml").read_text())[a.family]
     meta = json.loads((ROOT / "data/task.json").read_text())
     base = yaml.safe_load((HERE / "train_config.yaml").read_text())

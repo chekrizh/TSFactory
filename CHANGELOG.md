@@ -4,6 +4,25 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.0 — Custom baseline
+
+- `tsf custom-baseline DIR SRC [--note ...] [--replace]`: an existing solution as the task's custom baseline,
+  `custom_baseline/`: a folder whose `forecast.py` follows the free branch's contract, or an earlier task folder (its
+  `champion/` with that task's own `kit/`, run as it was delivered; e.g. a run of an older tsf version). Kept only if
+  it forecasts the last validation window; `SOURCE.md` says where it came from.
+- The zero run scores it first, on the same validation windows (`zero/custom_baseline/`), and for an earlier task's
+  champion says whether it reproduces that task's score (only comparable on the same windows and metric). The pool
+  takes it as a member.
+- Its branch, `custom-baseline-branch`, a free branch, starts from a copy (`custom_baseline_branch/`) right after its
+  zero run; `custom_baseline/` is never edited. `--no-custom` turns the branch off; `--family` runs none.
+- A result is accepted only if it beats the best simple baseline and the custom baseline. The report has a custom
+  baseline row and the ladder simple baseline -> custom baseline -> best result.
+- NOT ACCEPTED now delivers the honest answer: champion/ is the better of the best simple baseline (its forecast,
+  `kit/baseline_forecast.py`) and the custom baseline, so `tsf forecast` and `tsf reproduce` use it; RESULT.md says
+  nothing better was found and names the best result; `tsf report` still fails. score.json: `accepted`,
+  `custom_baseline`, `best_result`.
+- The simple baselines moved to `kit/baselines.py` (validate.py imports them); tasks made before keep their kit.
+
 ## 0.8.1 — Validation windows checked (2026-12-16)
 
 - The passport check reads the task's settings.yaml: a fresh prep output lies outside the task, so `tsf prep`, the

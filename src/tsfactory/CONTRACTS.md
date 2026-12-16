@@ -37,7 +37,9 @@ nothing themselves.
 each quantile level q in the passport when the model gives samples. One row per series and forecast step.
 `methods.csv` next to it: per series and model, `model` or `fallback: <reason>`.
 A free branch's own `forecast.py` (`python free_par/forecast.py WINDOW_DIR`) follows the same contract; validate.py
-runs it instead of kit/forecast.py when `$FORECAST` names it.
+runs it instead of kit/forecast.py when `$FORECAST` names it. So does the custom baseline's
+(`custom_baseline/forecast.py`, `tsf custom-baseline`), scored by `kit/zero_run.py --custom` into
+`zero/custom_baseline/` (results.json with `best` and `reproduction`, runs/custom_baseline.json and .pool.csv).
 
 ## Validation output (validate.py → AutoHelix gates, pool)
 `output/valid_results.json`: the score (`valid_score`), `forecast_changed` (0 when the forecasts moved less than
@@ -49,6 +51,8 @@ window's forecast and actual per series, step and target; kit/pool.py and kit/dw
 - Family branch: only `recipes/<family>.yaml`, with models of its family (`--family` and the settings may rule some
   out).
 - Free branch free-par: anything inside `free_par/` (its forecast.py, recipe, own code); no package installs.
+- Free branch custom-baseline-branch: anything inside `custom_baseline_branch/` (a copy of `custom_baseline/`, which
+  no agent changes); no package installs.
 - Ensemble branch: only `recipes/ensemble.yaml`, a `blend:` of forecasts that already exist (members, weights, mean or
   median, per step range); no new models.
 

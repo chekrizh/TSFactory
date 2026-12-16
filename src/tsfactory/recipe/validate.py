@@ -46,6 +46,7 @@ import pandas as pd
 import settings
 import validation_windows
 import yaml
+from baselines import BASELINES, seasonal_naive, simple_forecasts
 from metrics import MOVE_MIN, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
@@ -59,29 +60,6 @@ if os.environ.get("TSF_AGENT_SHELL"):  # set in the agent's sandboxed shell (cli
     sys.exit("validate.py does not run in your shell (its sandbox has no worker processes and no GPU, so a try would "
              "be several times slower): score with the `score` tool (mcp__tsf__score) instead, e.g. "
              '{"recipe": "recipes/<family>.yaml"}, {"folder": "<free folder>"}, or add "windows": 1 for timing')
-BASELINES = ("last_value", "seasonal_naive", "drift", "mean", "moving_average")
-
-
-def seasonal_naive(past, fut, c, idc, s):
-    """fut's values of column c, its seasonal-naive forecast: the last season (s values) before the cut repeated
-    forward, gaps in it filled from the value before; a series with less history repeats what it has."""
-    tails = {i: x.ffill().to_numpy()[-s:] for i, x in past.groupby(idc)[c]}
-    pos = fut.groupby(idc).cumcount().to_numpy()
-    return pd.Series([tails[i][p % len(tails[i])] if len(tails.get(i, [])) else np.nan
-                      for i, p in zip(fut[idc], pos)], index=fut.index)
-
-
-def simple_forecasts(y, h, s):
-    """The simple baselines on one series' history (gaps carried forward). The moving average is the mean of the last
-    season (s steps), which evens out the seasonal pattern; with no season (s = 1), of the last horizon (h steps)."""
-    y = pd.Series(y).ffill().bfill().to_numpy(float)
-    k = min(s, len(y))
-    slope = (y[-1] - y[0]) / (len(y) - 1) if len(y) > 1 else 0.0
-    return {"last_value": np.repeat(y[-1], h), "seasonal_naive": y[len(y) - k + np.arange(h) % k],
-            "drift": y[-1] + slope * np.arange(1, h + 1), "mean": np.repeat(np.nanmean(y), h),
-            "moving_average": np.repeat(np.mean(y[-(s if s > 1 else h):]), h)}
-
-
 ap.add_argument("--windows", type=int, help="use only the last N windows")
 ap.add_argument("--inner", action="store_true", help="the agent's windows (validation_windows.py)")
 one_window, inner = ap.parse_args().windows == 1, ap.parse_args().inner

@@ -7,7 +7,9 @@ windows; a step is kept only if it changes the forecasts and improves the valida
 branch, with any model and its own code, runs beside the family branches; then every attempt is blended (the pool, and
 D-wabi's weighted median of the pretrained models), and an ensemble branch improves the better of the two blends. The
 result is the champion (the best recipe or code, from the zero run, a branch, the ensemble branch or the free branch)
-with a report that says whether it beats the simple baselines, and one command that reproduces its score.
+with a report that says whether it beats the simple baselines, and one command that reproduces its score. An existing
+solution (yours, a client's, an earlier run's) can be a custom baseline: a bar every result must beat, with a branch
+of its own that improves it; when nothing beats the bars, the champion is the best of them and the report says so.
 [docs/pipeline-stages.md](docs/pipeline-stages.md) describes the stages of a recipe and the order of a run.
 [docs/map.html](docs/map.html) is an interactive map of how it works: parts, flows, a guided tour and the code
 behind each step (one self-contained page: download it and open it in a browser; works offline).
@@ -64,6 +66,7 @@ One task = one folder (its own git repository, so AutoHelix's iteration commits 
     tsf init forecast/sales data/*.csv -m "Daily sales per store, forecast 28 days ahead"
     tsf prep forecast/sales      # an agent writes prep.py and PREP.md; data/ and the passport are built from it
     tsf prep forecast/sales --redo -m "the stores are in Germany"   # answers to PREP.md's questions, prep again
+    tsf custom-baseline forecast/sales our_model/   # optional: an existing solution as the bar to beat (below)
     tsf train forecast/sales     # zero run, family and free branches, pool, ensemble branch (-n, --time, --cost)
     tsf train forecast/sales --zero-only   # only the zero run: every model with defaults, no agent
     tsf status forecast/sales    # running / finished / stopped, the log, and the scores so far
@@ -105,6 +108,17 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   weighted median (`kit/dwabi.py`, after [D-wabi](https://github.com/AbishekSriramulu/dwabi), MIT); it only changes
   the combination (members, weights, mean or median, per step range), no new models. `--no-ensemble` turns it off;
   `--family` runs none.
+- Custom baseline (`tsf custom-baseline DIR SRC [--note "what it is"]`, before `tsf train`): an existing solution in
+  `custom_baseline/`. SRC is a folder whose `forecast.py` follows the free branch's contract (`python forecast.py
+  WINDOW_DIR` reads past.csv, future.csv, task.json there and writes forecast.csv), or an earlier task folder: its
+  `champion/` with that task's own `kit/`, run as it was delivered (e.g. an earlier tsf version's result). It must
+  forecast the last validation window to be kept. The zero run scores it first (`zero/custom_baseline/`; for an
+  earlier champion, whether it reproduces that task's score), the pool takes it, and its branch,
+  `custom-baseline-branch`, improves a copy (`custom_baseline_branch/`): anything in it may change, the original
+  stays as the bar. A result is accepted only if it beats it and the best simple baseline; RESULT.md shows the ladder
+  simple baseline -> custom baseline -> best result. `--no-custom` turns its branch off; `--replace` changes it.
+- When no result beats the best simple baseline and the custom baseline, champion/ is the better of those two (so
+  `tsf forecast` delivers it), RESULT.md says NOT ACCEPTED: nothing better was found, and `tsf report` fails.
 
 `prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add
