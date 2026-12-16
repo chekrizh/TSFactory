@@ -156,7 +156,7 @@ the step between windows, decaying weights and excluded periods are settings too
 when the request itself fixes the windows; they replace the checks' windows. `windows: auto` for both sets gives
 TSFactory 0.3's checks windows (the agent's were then as many, right before them: scheme before_checks).
 
-Why 13 (validation-review 20/21, 2026-12-15): on 12 fev tasks (hourly to quarterly), with every model refit at every
+Why 13 (our internal study, 2026-12-15, not published): on 12 fev tasks (hourly to quarterly), with every model refit at every
 cut, the last 13 windows ordered the models as their future did more often than AutoGluon's 5/3/2: rank correlation
 0.83 against 0.79 for a model used over many horizons, and the picked model lost 10.1% against 12.1% to the best on
 the next horizon. 13 last windows and 13 spread over the last year did equally well; 20 slightly better at higher cost.

@@ -23,7 +23,7 @@ validation:
     windows: auto
     ...
 
-Why these defaults (validation-review 20/21, 2026-12-15, 12 fev tasks, hourly to quarterly): the last 13 windows
+Why these defaults (our internal study, 2026-12-15, 12 fev tasks, hourly to quarterly): the last 13 windows
 ordered models as their future did more often than AutoGluon's 5/3/2 (rank correlation 0.83 against 0.79 for a
 model used for many horizons; next horizon: the picked model lost 10.1% against 12.1% to the best). The agent keeps
 AutoGluon's few windows for its tries: they cost the same as before, and the checks on 13 windows judge its step.

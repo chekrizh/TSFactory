@@ -18,4 +18,4 @@ plain ES got worse with it (0.791 -> 0.904), so it is an option, off by default.
 
 **How to tell it helped:** methods.csv: fewer fallbacks and no overshoot on the series that start late.
 
-**Source:** our night run 2026-12-08/09 (REPORT.md, log1p section).
+**Source:** our internal runs on favorita, 2026-12-08/09 (not published).

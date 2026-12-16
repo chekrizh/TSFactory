@@ -16,7 +16,7 @@ window's cut; inner checks too.
 
 **Default:** `covariates: {steps: [{hold_last: {columns: [price]}}]}`.
 
-**Our evidence:** none yet (new 09.12; watch: if agents do not use it or it does not help, it moves to epoch 2).
+**Our evidence:** none yet (added 2026-12-09).
 
 **How to tell it helped:** the first steps of the horizon improve most (the held value is freshest there).
 

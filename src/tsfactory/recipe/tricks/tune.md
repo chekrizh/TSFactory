@@ -19,7 +19,7 @@ the validation windows). `step: 1` (origins
 one step apart instead of one horizon) gives more windows on a short history, at the cost of more fits; the windows
 then overlap, so they are less independent than their count suggests.
 
-**Our evidence.** favorita: tune mean vs median 0.4% (night, within noise); shrink_to_last k tuned 7% worse (09.12); statistical tune
+**Our evidence.** favorita: tune mean vs median 0.4% (2026-12-08, within noise); shrink_to_last k tuned 7% worse (2026-12-09); statistical tune
 once accepted, flat.
 
 **How to tell it helped:** the noise check against the untuned recipe.

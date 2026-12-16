@@ -17,7 +17,7 @@ ensemble with the naive forecast. `form: geometric` shrinks the relative distanc
 **Default:** `post: [{clip_nonneg: {}}, {shrink_to_last: {k: 0.3}}]`; tune k in 0..1. `form: geometric` for
 levels that move by percent (prices across regimes): the same k then pulls a far forecast proportionally.
 
-**Our evidence.** favorita (daily, weekly pattern): 2 tries rejected in the night run; tuned k 7% worse (09.12).
+**Our evidence.** favorita (daily, weekly pattern): 2 tries rejected (2026-12-08); tuned k 7% worse (2026-12-09).
 
 **How to tell it helped:** the first horizon third improves, the later ones do not get worse.
 

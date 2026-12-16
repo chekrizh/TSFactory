@@ -21,8 +21,8 @@ Validation has one job: to order the models the way the future will order
 them. The order matters, not the error level. All numbers below come from
 refitting every model in every window and comparing the choice made on the
 windows with the future, on 12 fev tasks from hourly to quarterly (the
-whole-history comparison on 7 of them, not all 12)
-(validation-review 18, 19, 21).
+whole-history comparison on 7 of them, not all 12;
+our internal study, 2026-12-15, not published).
 
 ## 2. Decisions and why (with numbers)
 

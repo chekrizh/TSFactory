@@ -28,7 +28,7 @@ stacking, subset regressions, online weights, hedge between combiners) and bias 
 - members are near copies (the same model with small parameter changes): their errors coincide, the mean adds
   nothing (`screen` prints near-duplicates);
 - a member is much worse than the others: it drags the mean (drop it, `screen`, or median);
-- you are reshuffling members and weights for small changes: the night run spent 6 of 7 iterations on that, all
+- you are reshuffling members and weights for small changes: one of our runs (2026-12-08) spent 6 of 7 iterations on that, all
   within noise.
 
 **Default:** `ensemble: {models: [<member spec>, <member spec>, <member spec>], combine: mean}`.
@@ -39,8 +39,7 @@ window is scored only with 3 earlier windows to learn from, so learned methods n
 `step` makes them overlap); with fewer they fall back to equal weights. Learned weights are global: estimated on all series (and
 all `group_by` groups) pooled, then applied to each series.
 
-**Our evidence** (night run 2026-12-08/09, analysis-foundation-trees.md, analysis-foundation-statistical.md,
-behaviour.md). favorita trees: mean of LightGBM + LightGBM-l1 + CatBoost valid 4% better, a 4th short-lag LightGBM 3%
+**Our evidence** (our internal runs on favorita, 2026-12-08/09, not published). favorita trees: mean of LightGBM + LightGBM-l1 + CatBoost valid 4% better, a 4th short-lag LightGBM 3%
 more, test 1.527 -> 1.213 (21% better; diverse members). favorita foundation: 6 of 7 iterations on ensemble variants
 within noise of the first ensemble. favorita statistical: mean of ES + AutoETS + MSTL accepted; two earlier mean
 variants 2.1% and 1.6% worse.

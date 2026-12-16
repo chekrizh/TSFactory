@@ -18,7 +18,7 @@ the mean does not (expm1 of a mean log is below the mean).
 **Default:** `target: [{log1p: {}}]`; with trees on trending series `[{log1p: {}}, {diff: 1}]` (log first).
 
 **Our evidence.** favorita (daily store transactions, late-opened stores): log1p made validation worse in every family
-we tried: foundation 24% worse (night) and 58% worse (09.12); ES 0.791 -> 1.203, LightGBM 1.2032 (equal to ES by
+we tried: foundation 24% worse (2026-12-08) and 58% worse (2026-12-09); ES 0.791 -> 1.203, LightGBM 1.2032 (equal to ES by
 coincidence: their per-window errors differ). Cause: late-opened stores (store 42:
 actual mean 984, plain ES 985, log1p ES 1376). With own_start, log1p ES 1.203 -> 0.917, still worse than plain 0.791.
 

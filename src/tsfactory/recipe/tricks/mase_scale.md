@@ -17,7 +17,7 @@ Scaler}}` scales each series to 0..1; `{darts: {class: BoxCox, params: {lmbda: 0
 
 **Default:** `target: [{mase_scale: {}}]` for global trees with MASE.
 
-**Our evidence:** trees branch A on favorita tried mase_scale without a gain; not analyzed further.
+**Our evidence:** a trees branch on favorita tried mase_scale without a gain; not analyzed further.
 
 **How to tell it helped:** the worst-series list should shift from small series to a mix.
 

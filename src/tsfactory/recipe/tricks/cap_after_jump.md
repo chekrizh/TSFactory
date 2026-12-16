@@ -18,7 +18,7 @@ jump.
 **Default:** `post: [{clip_nonneg: {}}, {cap_after_jump: {k: 3}}]`; `rule: sigma` for prices (moves by percent,
 and a capped forecast can still move within the band).
 
-**Our evidence.** favorita (daily, weekly pattern): 5.7% worse (night) and 5% worse (09.12), both rejected.
+**Our evidence.** favorita (daily, weekly pattern): 5.7% worse (2026-12-08) and 5% worse (2026-12-09), both rejected.
 
 **How to tell it helped:** the windows right after a jump improve; the others do not change.
 
