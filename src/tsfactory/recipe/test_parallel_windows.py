@@ -49,7 +49,7 @@ def validate(d, workers):
 
 def results(d):
     r = json.loads((d / "output/valid_results.json").read_text())
-    r.pop("forecast_seconds")
+    r.pop("forecast_seconds"), r.pop("forecast_seconds_clock")
     return r
 
 
@@ -65,6 +65,8 @@ def test_side_by_side_equals_one_by_one_in_order(tmp_path):
     assert [x.split(":")[0] for x in lines] == [f"window w{k}" for k in range(5, 0, -1)]
     assert lines == [x for x in ra.stdout.splitlines() if x.startswith("window w")]
     assert "3 windows at once" in rb.stdout and "windows at once" not in ra.stdout
+    clock = json.loads((b / "output/valid_results.json").read_text())["forecast_seconds_clock"]
+    assert "summed over windows" in rb.stdout and "summed over windows" not in ra.stdout and clock > 0
 
 
 def test_one_failed_window_stops_the_others(tmp_path):

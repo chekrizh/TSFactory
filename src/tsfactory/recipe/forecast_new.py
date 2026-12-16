@@ -80,7 +80,7 @@ def main():
         shutil.copy("prep.py", work / "prep.py")
         shutil.copytree(raw, work / "raw")
         run(sys.executable, "prep.py", Path(tmp) / "task", cwd=work)
-        run(sys.executable, HERE / "check_passport.py", Path(tmp) / "task")
+        run(sys.executable, HERE / "check_passport.py", Path(tmp) / "task", ".")
         m = inputs(Path(tmp) / "task", out, trained)
     idc = m["id_column"]
     series_check(pd.read_csv(out / "past.csv", usecols=[idc])[idc].astype(str).unique(),

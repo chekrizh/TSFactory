@@ -315,6 +315,7 @@ def show(log):
         log.close()
 
 
+t_clock = time.time()  # forecast_seconds sums the windows' own times: with windows side by side, more than this
 windows, ended, nxt = {}, {}, 0  # prepared windows, ended ones (index -> its output file), next to launch
 try:
     for i in range(n_win):  # scored in cuts order: per_window, the weights wts[n_win - k] and noise_check rely on it
@@ -338,6 +339,7 @@ try:
         score_window(windows.pop(i))
 finally:
     stop_all()  # a window that failed to score leaves no forecast.py running
+t_clock = time.time() - t_clock
 
 score = wmean(scores)
 
@@ -475,8 +477,10 @@ inner or Path("output/valid_results.json").write_text(json.dumps(
      "known_as_of_columns": as_of, "known_forecast_source": fsrc, "vintages": vint is not None, "forecast_hash": fp, "forecast_move": None if move is None else round(move, 6),
      "forecast_changed": forecast_changed(move),
      "member_scores": {k_: round(float(np.mean(v)), 6) for k_, v in member_scores.items()},
-     "anomalies": anomaly, "forecast_seconds": round(t_total, 1)}, indent=2) + "\n")
+     "anomalies": anomaly, "forecast_seconds": round(t_total, 1),
+     "forecast_seconds_clock": round(t_clock, 1)}, indent=2) + "\n")
 print(f"{n_win} {'inner' if inner else 'validation'} windows, {metric} {score:.4f} (spread {np.std(scores):.4f}), forecast.py time {t_total:.0f}s"
+      + (f" summed over windows ({t_clock:.0f}s by the clock, {workers} at once)" if workers > 1 else "")
       + (f"; bias {signed[0] / signed[1]:+.1%} (forecast minus actual, of the actual level)" if signed[1] else ""))
 print(f"simple baselines: " + ", ".join(f"{b} {v:.4f}" for b, v in bases.items())
       + f"; best {best_base}, skill against it " + (f"{skill(bases[best_base]):+.1%}" if skill(bases[best_base]) is not None else "n/a"))

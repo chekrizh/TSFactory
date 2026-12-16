@@ -565,7 +565,7 @@ def cmd_prep(a):
             sys.exit("prep.py is still the stub: the prep run did not land it (see `tsf status`, `autohelix view`)")
     with tempfile.TemporaryDirectory() as tmp:  # prep.py into a fresh folder, checked, then it becomes data/
         sh("python", "prep.py", Path(tmp) / "task", cwd=t, env=in_env(env))
-        sh("python", f"{KIT}/check_passport.py", Path(tmp) / "task", cwd=t, env=in_env(env))
+        sh("python", f"{KIT}/check_passport.py", Path(tmp) / "task", ".", cwd=t, env=in_env(env))
         shutil.rmtree(t / "data", ignore_errors=True)
         shutil.copytree(Path(tmp) / "task", t / "data")
     commit(t, "Prepared data: prep.py -> data/ (passport OK)", "data", "prep.py", "PREP.md")  # a prep.py written by
@@ -603,6 +603,10 @@ def train_locked(t: Path, env: Path, a) -> list:
             and (why := score_server_ok(t, env))):
         raise Failed(f"{why}: the agents could not score their variants; not started")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
+    # settings.yaml validation may have changed after prep: the windows every result is scored on, checked once (by the
+    # task's own kit: a task made before 0.8.2 has no --windows and skips it)
+    if "--windows" in ((t / KIT / "check_passport.py").read_text() if (t / KIT / "check_passport.py").exists() else ""):
+        sh("python", f"{KIT}/check_passport.py", "--windows", cwd=t, env=in_env(env))
     metric = json.loads((t / "data/task.json").read_text()).get("metric") or "MASE"
     for f in FAMILIES:  # the branch goal names the task metric; tsf init wrote the goal before the passport existed
         c = t / "autohelix" / f / "config.yaml"

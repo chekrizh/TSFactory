@@ -204,7 +204,7 @@ def write_table(out, res):
                 f"horizon_models: {hm['way']}, and so does your recipe (kit/MENU.md)."), ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
-    md += [f"| model | class | {metric} | spread over windows | minutes | status |", "|---|---|---|---|---|---|"]
+    md += [f"| model | class | {metric} | spread over windows | minutes (clock) | status |", "|---|---|---|---|---|---|"]
     for r in rows:
         md.append(f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
                   f"{'' if r['spread'] is None else r['spread']} | {r['minutes']} | {r['status']} |")

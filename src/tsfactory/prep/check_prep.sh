@@ -7,4 +7,4 @@ set -euo pipefail
 o=${AUTOHELIX_SCRATCH:-.check_prep}/task
 rm -rf "$o" && mkdir -p "$(dirname "$o")"
 python prep.py "$o"
-python "$(dirname "$0")/check_passport.py" "$o"
+python "$(dirname "$0")/check_passport.py" "$o" .

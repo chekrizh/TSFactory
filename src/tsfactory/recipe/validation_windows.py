@@ -101,6 +101,28 @@ def touches(cut, h, step, exclude) -> bool:
     return any(first <= pd.Timestamp(b) and pd.Timestamp(a) <= last for a, b in exclude or [])
 
 
+def bad_own(got, lengths, h, end, step, cfg):
+    """Why an own function's windows [(cut, weight), ...] cannot be used (the limits the built-in schemes keep), or
+    None: no windows, a repeated cut, a negative or all-zero weight, a window past history_end or touching an excluded
+    period, a series of median length with fewer than max(2h+1, 10) points before the first cut."""
+    if not got:
+        return "none"
+    c = [x for x, _ in got]
+    if len(set(c)) < len(c):
+        return f"a cut repeated ({sorted({str(x.date()) for x in c if c.count(x) > 1})})"
+    if any(w < 0 for _, w in got) or not sum(w for _, w in got) > 0:
+        return "weights must be 0 or more, not all 0"
+    if late := [x for x in c if x + h * step > end]:
+        return f"the window after {late[0].date()} ends after history_end {end.date()}"
+    if hit := [x for x in c if touches(x, h, step, cfg.get("exclude"))]:
+        return f"the window after {hit[0].date()} touches an excluded period"
+    need, after = max(2 * h + 1, 10), len(pd.date_range(c[0], end, freq=step)) - 1
+    if len(lengths) and np.median(lengths) - after < need:
+        return (f"a series of median length ({int(np.median(lengths))} points) keeps fewer than {need} points before "
+                f"the first cut {c[0].date()}")
+    return None
+
+
 def cuts(lengths, h: int, end, step, cfg: dict, task: Path = Path("."), name: str = "checks") -> dict:
     """The windows of one set: {cuts (oldest first), weights (None: equal), asked, got, short (why fewer than asked, or
     None), scheme}. lengths: observed target points per series; step: the data frequency (an offset)."""
@@ -119,6 +141,8 @@ def cuts(lengths, h: int, end, step, cfg: dict, task: Path = Path("."), name: st
         spec.loader.exec_module(mod)
         got = [x if isinstance(x, (tuple, list)) else (x, 1.0) for x in mod.windows(end, h, step, lengths, cfg)]
         got = sorted((pd.Timestamp(c), float(w)) for c, w in got)
+        if err := bad_own(got, lengths, h, end, step, cfg):
+            raise ValueError(f"validation.{name}: the windows of {cfg['function']}: {err}")
         out_c, out_w = [c for c, _ in got], [w for _, w in got]
         return {"cuts": out_c, "weights": None if len(set(out_w)) <= 1 else list(np.asarray(out_w) / sum(out_w)),
                 "asked": len(out_c), "got": len(out_c), "short": None, "scheme": "function"}

@@ -267,11 +267,11 @@ def check_tail(m, hist):
             f"why in PREP.md; if prep lost the rows, fix prep.py"] if bad else []
 
 
-def check(d):
-    """(errors, warnings) for the data folder d."""
+def check(d, task=None):
+    """(errors, warnings) for the data folder d; the windows by the settings.yaml of `task` (default: d's parent)."""
     global TASK
     d = Path(d)
-    TASK = d.resolve().parent
+    TASK = Path(task).resolve() if task else d.resolve().parent
     m, hist, err = load(d)
     if err:
         return err, []
@@ -282,7 +282,14 @@ def check(d):
 
 
 if __name__ == "__main__":
-    errors, warnings = check(sys.argv[1] if len(sys.argv) > 1 else "data")
+    # check_passport.py [DATA [TASK]]: TASK, the folder whose settings.yaml sets the windows (a fresh prep output lies
+    # outside the task); check_passport.py --windows: only the windows of data/ by ./settings.yaml (tsf train)
+    if sys.argv[1:2] == ["--windows"]:
+        TASK = Path(".").resolve()
+        m, hist, errors = load(Path("data"))
+        errors, warnings = (errors, []) if errors else check_windows(m, hist)
+    else:
+        errors, warnings = check(*(sys.argv[1:3] or ["data"]))
     for w in warnings:
         print("warning:", w)
     for e in errors:

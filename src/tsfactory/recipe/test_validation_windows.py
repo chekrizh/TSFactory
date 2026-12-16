@@ -79,6 +79,21 @@ def test_own_function(tmp_path):
     assert p["cuts"] == [END - 365 * D, END - 28 * D] and np.allclose(p["weights"], [0.25, 0.75])
 
 
+
+@pytest.mark.parametrize("ret,text", [
+    ("[]", "none"),
+    ("[end - 28 * freq, end - 28 * freq]", "repeated"),
+    ("[(end - 28 * freq, -1.0), (end - 56 * freq, 2.0)]", "weights"),
+    ("[end - 10 * freq]", "ends after history_end"),
+    ("[end - 28 * freq]", "excluded period"),
+    ("[end - 1050 * freq]", "points before the first cut"),
+])
+def test_own_function_held_to_the_limits(tmp_path, ret, text):
+    (tmp_path / "mine.py").write_text(f"def windows(end, horizon, freq, lengths, settings):\n    return {ret}\n")
+    c = cfg(scheme="function", function="mine.py", exclude=[["2024-12-20", "2024-12-25"]] if "excluded" in text else [])
+    with pytest.raises(ValueError, match=text):
+        vw.cuts(np.full(1, 1096), 28, END, D, c, tmp_path)
+
 @pytest.mark.parametrize("bad,text", [({"data_delay": 1}, "not supported yet"), ({"windows": 0}, "whole number"),
                                       ({"scheme": "before_checks"}, "scheme"), ({"weights": "decay"}, "half_life")])
 def test_refusals(bad, text):

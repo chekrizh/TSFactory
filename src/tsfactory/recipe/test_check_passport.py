@@ -44,6 +44,17 @@ def test_fewer_windows_than_asked_is_said(tmp_path):
     assert err == [] and any("asked 40 windows, the history holds" in w for w in warn)
 
 
+
+def test_windows_of_the_task_named(tmp_path):
+    """A fresh prep output lies outside the task: its windows are the task's settings.yaml, not the defaults."""
+    (tmp_path / "task").mkdir()
+    (tmp_path / "task/settings.yaml").write_text("validation:\n  checks: {windows: 40}\n")
+    (tmp_path / "out").mkdir()
+    make(tmp_path / "out", validation=None)
+    err, warn = check(tmp_path / "out", tmp_path / "task")
+    assert err == [] and any("asked 40 windows, the history holds" in w for w in warn)
+    assert not any("asked 40" in w for w in check(tmp_path / "out")[1])
+
 @pytest.mark.parametrize("over, words", [
     ({"validation": {"cutoffs": ["2025-04-28"]}}, "after history_end"),
     ({"seasonality": 200}, "half the median series length"),
