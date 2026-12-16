@@ -4,6 +4,17 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.1 — Linux agents on all cores (2026-12-16)
+
+- Checked on Linux (Ubuntu 24.04 in Docker, x86_64 and arm64): install, `tsf setup` (the Linux lock), the bwrap/socat
+  warning, Claude Code's sandbox, and a statistical zero run.
+- `JOBLIB_MULTIPROCESSING=0` goes into the agents' sandbox settings on macOS only. It works around the macOS sandbox,
+  which refuses joblib's worker processes; Linux's sandbox (bubblewrap) runs them, and with the flag joblib ran an
+  agent's own tries there in one process (LightGBM's own threads were not affected). Scoring was never affected. Tasks made before keep the flag in their configs: `tsf init`
+  writes it.
+- The sandbox settings no longer carry a `Write(./**)` rule: Claude Code ignores Write rules (Edit covers them) and
+  warned at every agent start.
+
 ## 0.9.0 — Custom baseline (2026-12-16)
 
 - `tsf custom-baseline DIR SRC [--note ...] [--replace]`: an existing solution as the task's custom baseline,

@@ -428,7 +428,7 @@ def sandbox_settings(task: Path) -> dict:
     cached yet cannot be downloaded by the agent, only by the checks and the zero run, which run outside the sandbox.
     It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only its working copy: the permission mode that skips every check
     (AutoHelix starts the agent with it) is switched off, so a file outside is refused, not asked for (`claude -p`).
-    The network stays open (external data, web tools allowed); worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
+    The network stays open (external data, web tools allowed); on macOS worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
     agents in copies of the task (its report step), where a task-relative file would be missing.
     One exception, temporary, for AutoHelix 0.2.0 report.py; remove when AutoHelix writes the summary inside its copy:
     AutoHelix's summary agent (end of each segment, in a copy of its own) writes its draft by absolute path into this
@@ -447,18 +447,20 @@ def sandbox_settings(task: Path) -> dict:
                         "filesystem": {"denyRead": ["~/"], "allowRead": [str(copies(task)), *reads]},
                         "credentials": {"files": [{"path": f, "mode": "deny"} for f in SECRET_FILES],
                                         "envVars": [{"name": v, "mode": "deny"} for v in SECRET_VARS]}},
-            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft,
+            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", draft,  # Edit covers Write
                                       "WebFetch", "WebSearch", "mcp__tsf__score"],  # score_mcp's tool
                             # file tools read only the working copy and these folders (Read above means "there")
                             "blockReadsOutsideWorkingDirectories": True, "additionalDirectories": reads,
                             "deny": [f"Read({f})" for f in SECRET_FILES],
                             "disableBypassPermissionsMode": "disable"},
             # The macOS sandbox refuses the semaphores that joblib/loky's worker processes need (PermissionError):
-            # joblib then runs in one process. Only the agent's own tries are affected; the scoring checks run
-            # outside the sandbox with the recipe's n_jobs.
+            # there joblib runs in one process. Only the agent's own tries are affected; the scoring checks run
+            # outside the sandbox with the recipe's n_jobs. Linux's sandbox (bubblewrap) runs loky's workers, so the
+            # flag is set on macOS only: on Linux it would cut the agent's tries to one core.
             # TSF_AGENT_SHELL: validate.py refuses to run in the agent's shell and names the `score` tool (score_mcp)
             # GIT_CONFIG_GLOBAL: git in the sandbox would fail reading the person's ~/.gitconfig (home is closed)
-            "env": {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}}
+            "env": {**({"JOBLIB_MULTIPROCESSING": "0"} if sys.platform == "darwin" else {}),
+                    "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}}
 
 
 def seconds(limit: str) -> float:

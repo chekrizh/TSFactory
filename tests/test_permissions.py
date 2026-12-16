@@ -67,11 +67,12 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
     assert draft.startswith("Edit(//")
     pm = s["permissions"]
-    assert pm["allow"] == ["Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", draft, "WebFetch", "WebSearch",
+    assert pm["allow"] == ["Read", "Glob", "Grep", "Edit(./**)", draft, "WebFetch", "WebSearch",
                            "mcp__tsf__score"]
     assert pm["blockReadsOutsideWorkingDirectories"] is True and pm["additionalDirectories"] == reads
     assert "Read(~/.ssh)" in pm["deny"] and pm["disableBypassPermissionsMode"] == "disable"
-    assert s["env"] == {"JOBLIB_MULTIPROCESSING": "0", "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    mac = {"JOBLIB_MULTIPROCESSING": "0"} if sys.platform == "darwin" else {}
+    assert s["env"] == {**mac, "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
 
 def test_copies_folder_is_autohelix_own(tmp_path):
