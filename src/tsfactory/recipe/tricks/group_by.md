@@ -19,4 +19,4 @@ groups, not one per group.
 **How to tell it helped:** every group's error, not only the average: a gain on the big group and a loss on a
 small one is a split that did not pay.
 
-**Source:** M5: the winning LightGBM was trained per store, per store-category and per store-department, and the three were averaged (from memory, not re-checked).
+**Source:** M5 accuracy competition: the winning method's LightGBM models were trained per store, and 45 of the top 50 methods trained LightGBM per group of series of the same store, category or department, as published analyses of the competition report.
