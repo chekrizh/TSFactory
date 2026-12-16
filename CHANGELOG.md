@@ -4,6 +4,21 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.7.0 — Agent reads its own folder (2026-12-16)
+
+- An agent reads only its own copy of the task, the shared environment (and uv's Python), the model caches, this
+  task's AutoHelix run folders (the summary agent reads them) and the task's git objects (its copy's git borrows
+  them). Both its file tools (`permissions.blockReadsOutsideWorkingDirectories`, `additionalDirectories`) and its
+  sandboxed shell (`sandbox.filesystem.denyRead` of the home folder, `allowRead` of those) are held to it.
+- Credentials are denied in the sandbox wherever they are on the machine: `~/.ssh`, `~/.aws`, `~/.config/gh`, Kaggle,
+  OpenRouter, `~/.claude` and others (files), and token variables (`ANTHROPIC_API_KEY`, `GH_TOKEN`, `HF_TOKEN`, ...).
+- No sandbox on the machine: Claude Code refuses to start the agent (`sandbox.failIfUnavailable`), never runs it
+  unconfined. git in the sandbox skips the person's global config. The network is unchanged (open).
+- Checked with a probe agent (before: keys, other tasks and other files readable; after: refused; its own folder, the
+  environment and `import darts` work) and an end-to-end ice cream run (prep, zero runs, four branches, ensemble,
+  summaries, report).
+- Reads the copies folder AutoHelix names (autohelix runs.project_key): a test checks it against AutoHelix itself.
+
 ## 0.6.1 (2026-12-15)
 
 - Known future covariates are held the horizon plus the longest own-end gap of the window past it, not one horizon:

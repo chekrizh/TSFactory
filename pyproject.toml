@@ -1,6 +1,6 @@
 [project]
 name = "tsfactory"
-version = "0.6.1"
+version = "0.7.0"
 description = "Time-series forecasting factory: finds a forecasting recipe for your data with a coding agent, on top of AutoHelix and Darts"
 readme = "README.md"
 license = "Apache-2.0"
