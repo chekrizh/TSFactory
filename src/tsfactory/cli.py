@@ -429,8 +429,9 @@ def sandbox_settings(task: Path) -> dict:
     a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
     The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
     draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
-    # + this task's AutoHelix run folders: the summary agent (end of a segment) reads the run's history, notes and logs
-    reads = [str(p) for p in shared_reads()] + [str(task.resolve() / ".autohelix/runs")]
+    # + this task's AutoHelix run folders (the summary agent reads the run's history, notes and logs) and its git
+    # objects (an agent copy's git borrows them: git log and diff in the copy read them)
+    reads = [str(p) for p in shared_reads()] + [str(task.resolve() / ".autohelix/runs"), str(task.resolve() / ".git/objects")]
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
                         "failIfUnavailable": True,  # no sandbox on the machine: refuse to start, never run unconfined
                         "network": {"allowedDomains": ["*"]},
