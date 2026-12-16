@@ -96,6 +96,21 @@ def calendar(freq):
     return None
 
 
+def known_bounds(out, best, meta):
+    """Forecast columns: the zero run's scores gave them their known_forecast_source (task.json, default naive); the
+    best model again with the other bound, so both are reported: naive (a poor forecast of them) and actual (a perfect
+    one). The choice stays on the task's own source."""
+    fcols = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "forecast"]
+    if not (best and fcols):
+        return None
+    src = {c: (meta.get("known_forecast_source") or {}).get(c, "naive") for c in fcols}
+    other = "naive" if "actual" in src.values() else "actual"
+    st, _ = run((out / "recipes" / f"{best}.yaml").relative_to(ROOT), out / "logs" / f"{best}-known-{other}.txt",
+                {"TSF_KNOWN_FUTURE": other})
+    return {"model": best, "source": src, "other": other, "status": st, "score": json.loads(
+        (ROOT / "output/valid_results.json").read_text())["valid_score"] if st == "ok" else None}
+
+
 def run(recipe, log, env=None):
     """validate.py on all windows with this recipe (env: extra variables); returns (status, seconds)."""
     t0 = time.time()
@@ -170,13 +185,18 @@ def write_table(out, res):
         md += [f"Level off: {lvl['model']} without the target step level_scale scores "
                + (f"{lvl['score']} (with it: {next(r['score'] for r in rows if r['model'] == lvl['model'])})."
                   if lvl["score"] is not None else f"nothing ({lvl['status']}).") + " The recipe starts with it.", ""]
-    ka = res.get("known_actual")
-    if ka:
-        md += [(f"Known forecast columns ({', '.join(ka['columns'])}: someone's forecast at forecast time): every score "
-                f"above gave them their seasonal-naive forecast from each window's cut, the lower bound of a real "
-                f"forecast of them. With their actual future (a perfect forecast) {ka['model']} scores "
-                + (f"{ka['score']} (above: {next(r['score'] for r in rows if r['model'] == ka['model'])})."
-                   if ka["score"] is not None else f"nothing ({ka['status']}).")), ""]
+    kb = res.get("known_bounds")
+    if kb:
+        said = {"naive": "their seasonal-naive forecast from each window's cut (a poor forecast of them, the lower bound)",
+                "archive": "their past forecasts issued by each window's cut (data/vintages.csv)",
+                "actual": "their actual future (a perfect forecast of them, the upper bound; a real forecast is never "
+                          "this good, so these scores are optimistic)"}
+        md += [("Known forecast columns (someone's forecast at forecast time), known_forecast_source in task.json: "
+                + "; ".join(f"{c}: {s_}" for c, s_ in kb["source"].items()) + ". Every score above, and the choice of "
+                "the best model, gave them " + "; ".join(sorted({said[s_] for s_ in kb["source"].values()})) + ". With "
+                + said[kb["other"]] + f" {kb['model']} scores "
+                + (f"{kb['score']} (above: {next(r['score'] for r in rows if r['model'] == kb['model'])})."
+                   if kb["score"] is not None else f"nothing ({kb['status']}).")), ""]
     hm = res.get("horizon_models_probe")
     if hm:
         md += [(f"Horizon models: {hm['model']} as one model for the whole horizon scores {hm['one']}, as one model "
@@ -262,15 +282,7 @@ def main():
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-level-off.txt")
         lvl = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
-    actual = None
-    if best and any(k == "forecast" for k in (meta.get("known_dynamic_kind") or {}).values()):
-        # forecast columns: scored above with their seasonal-naive forecast (the lower bound); the best model again
-        # with their actual future (the upper bound): what a perfect forecast of them would be worth (reported)
-        st, _ = run((out / "recipes" / f"{best}.yaml").relative_to(ROOT), out / "logs" / f"{best}-known-actual.txt",
-                    {"TSF_KNOWN_ACTUAL": "1"})
-        actual = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
-                  if st == "ok" else None, "status": st,
-                  "columns": [c for c, k in meta["known_dynamic_kind"].items() if k == "forecast"]}
+    bounds = known_bounds(out, best, meta)
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run"))  # none scored: the family's first (cheapest) model that ran, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed
@@ -278,7 +290,7 @@ def main():
         + (out / "recipes" / f"{start}.yaml").read_text())
     res = {"family": a.family, "windows": n_win, "window_plan": plan, "metric": (baselines or {}).get(
         "metric", meta.get("metric") or "MASE"), "simple_baselines": baselines, "best": best, "start": start,
-           "covariates_off": off, "calendar": cal, "level": lvl, "known_actual": actual, "models": rows, "horizon_models": way,
+           "covariates_off": off, "calendar": cal, "level": lvl, "known_bounds": bounds, "models": rows, "horizon_models": way,
            **({"horizon_models_probe": {**probe, "way": way}} if probe else {})}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)

@@ -430,11 +430,14 @@ def fit_predict(spec, units, ys, ctx):
 def hold_as_of(d, meta):
     """A history cut for an inner check, as validate.py cuts its windows: an as_of known column (known_dynamic_kind)
     keeps after the cut the value it had at the cut; a forecast column (a fact in history, someone's forecast at
-    forecast time) gets its seasonal-naive forecast from the cut (the last season repeated), unless TSF_KNOWN_ACTUAL."""
+    forecast time) gets its seasonal-naive forecast from the cut (the last season repeated), unless its
+    known_forecast_source (or TSF_KNOWN_FUTURE) is actual. An archive source is seasonal-naive here: inner checks
+    have no data/vintages.csv."""
     f, y = d.get("future"), d.get("y")
     kind = {c: k for c, k in (meta.get("known_dynamic_kind") or {}).items() if f is not None and c in f.components}
-    if os.environ.get("TSF_KNOWN_ACTUAL") == "1":
-        kind = {c: k for c, k in kind.items() if k != "forecast"}
+    src = meta.get("known_forecast_source") or {}
+    kind = {c: k for c, k in kind.items()
+            if k != "forecast" or (os.environ.get("TSF_KNOWN_FUTURE") or src.get(c, "naive")) != "actual"}
     if not any(k in ("as_of", "forecast") for k in kind.values()) or y is None:
         return d
     i, comps, v = f.get_index_at_point(y.end_time()), list(f.components), f.all_values().copy()

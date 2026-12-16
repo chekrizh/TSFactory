@@ -61,6 +61,14 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
     forecast of a quantity whose history is the actual one). Validation gives each window the column's seasonal-naive
     forecast from its cut (its last season repeated), the lower bound of a real forecast of it; the zero run also
     reports the best model with the actual values (the upper bound).
+    Ask the person where the horizon's values of each such column will come from, and write the answer to
+    `known_forecast_source` ({column: naive | archive | actual}; say it in PREP.md):
+    - `archive`: they have past forecasts of it, each with the date it was issued (a weather service's archive,
+      futures prices on each date): write them to vintages.csv; validation gives each window what was issued by its cut.
+    - `actual`: only on their explicit choice, e.g. a benchmark whose rule hands the models the actual future, or
+      "show me the best case, if our forecast of it were perfect". Models are then chosen as if the column's
+      forecast were perfect, and the report says so: a real forecast is never this good.
+    - `naive` (default, also when they do not know): the seasonal repeat above.
   - `as_of`: known only as of the forecast date (a column computed from the target, below; an estimate with no
     seasonal shape): each window gets its value at the cut, held flat.
   If the data keeps past issues of a `forecast` or `as_of` column (each with the date it was made), write them to

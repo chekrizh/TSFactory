@@ -140,6 +140,22 @@ def check_windows(m, hist):
     return err, warn
 
 
+def check_forecast_source(d, m):
+    """known_forecast_source (optional, {column: naive | archive | actual}, forecast columns only, default naive): what
+    validation gives a forecast column for a window's horizon, chosen with the person. archive needs the column in
+    data/vintages.csv."""
+    src, fc = m.get("known_forecast_source") or {}, [c for c, k in (m.get("known_dynamic_kind") or {}).items()
+                                                     if k == "forecast"]
+    vint = d / "vintages.csv"
+    have = set(pd.read_csv(vint, nrows=0).columns) if vint.exists() else set()
+    return [f"known_forecast_source: {c}: " + ("not a forecast known column (known_dynamic_kind)" if c not in fc else
+                                               f"{s!r} is not naive, archive or actual" if s not in
+                                               ("naive", "archive", "actual") else "archive needs the column in "
+                                               "vintages.csv (its past forecasts, each with the date it was issued)")
+            for c, s in src.items() if c not in fc or s not in ("naive", "archive", "actual")
+            or (s == "archive" and c not in have)]
+
+
 def check_known_kind(m):
     """Each known column says how its future is known. validate.py gives a validation window the actual future values
     of deterministic columns (calendar, holidays, a price fixed in advance) and, for as_of columns (an estimate known
@@ -261,7 +277,7 @@ def check(d):
         return err, []
     e_s, w_s = check_season(m, hist)
     e_w, w_w = check_windows(m, hist)
-    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_known_from_target(m, hist) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
+    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_forecast_source(d, m) + check_known_from_target(m, hist) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
             w_s + w_w)
 
 

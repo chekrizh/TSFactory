@@ -210,23 +210,36 @@ def test_settings_it_cannot_honour_are_refused(tmp_path):
         first_days(tmp_path, validation={"checks": {"scheme": "nope"}})
 
 
-def test_forecast_column_gets_its_seasonal_naive_forecast(tmp_path):
-    # q is a fact in history and someone's forecast at forecast time (forecast): a window gets its last season
-    # (seasonality 7) repeated from the cut, the lower bound; TSF_KNOWN_ACTUAL=1 (the zero run's upper bound): the actual
-    first_days(tmp_path, cuts=2, as_of=True, over={"known_dynamic_kind": {"q": "forecast"}})
+def test_forecast_column_gets_its_source(tmp_path):
+    # q is a fact in history and someone's forecast at forecast time (forecast). Default source naive: a window gets its
+    # last season (seasonality 7) repeated from the cut; actual (the person's choice, or TSF_KNOWN_FUTURE): the actual;
+    # archive: the latest issue by the cut from vintages.csv, else naive
+    fc = {"known_dynamic_kind": {"q": "forecast"}}
+    first_days(tmp_path, cuts=2, as_of=True, over=fc)
     for w in (tmp_path / "output/valid").iterdir():
         past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
         assert fut.q.tolist() == [past.q.iloc[-7 + p % 7] for p in range(len(fut))]
-    res = json.loads((tmp_path / "output/valid_results.json").read_text())
-    assert res["known_forecast_columns"] == ["q"] and not res["known_actual"]
-    os.environ["TSF_KNOWN_ACTUAL"] = "1"
-    try:
-        first_days(tmp_path, cuts=2, as_of=True, over={"known_dynamic_kind": {"q": "forecast"}})
-    finally:
-        del os.environ["TSF_KNOWN_ACTUAL"]
+    assert json.loads((tmp_path / "output/valid_results.json").read_text())["known_forecast_source"] == {"q": "naive"}
+    first_days(tmp_path, cuts=2, as_of=True, over={**fc, "known_forecast_source": {"q": "actual"}})
     for w in (tmp_path / "output/valid").iterdir():
         past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
         assert fut.q.tolist() == list(range(len(past), len(past) + len(fut)))  # q = the day's index: its actual
+    os.environ["TSF_KNOWN_FUTURE"] = "naive"  # the zero run's other bound overrides the passport
+    try:
+        first_days(tmp_path, cuts=2, as_of=True, over={**fc, "known_forecast_source": {"q": "actual"}})
+    finally:
+        del os.environ["TSF_KNOWN_FUTURE"]
+    for w in (tmp_path / "output/valid").iterdir():
+        past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
+        assert fut.q.iloc[0] == past.q.iloc[-7]
+    ts = pd.date_range("2022-01-01", "2024-12-31", freq="D")
+    v = pd.DataFrame({"id": "s0", "t": ts, "issued": ts - np.timedelta64(3, "D"), "q": -np.arange(len(ts), dtype=float)})
+    first_days(tmp_path, cuts=2, as_of=True, over={**fc, "known_forecast_source": {"q": "archive"}},
+               files={"vintages.csv": v.to_csv(index=False)})
+    for w in (tmp_path / "output/valid").iterdir():
+        past, fut = pd.read_csv(w / "past.csv"), pd.read_csv(w / "future.csv")
+        assert fut.q.iloc[:3].tolist() == (-(len(past) + np.arange(3))).tolist()  # issued by the cut
+        assert fut.q.iloc[3] == past.q.iloc[-7 + 3]  # no issue yet: naive
 
 
 def test_inner_checks_give_forecast_columns_their_seasonal_naive(monkeypatch):
@@ -238,5 +251,7 @@ def test_inner_checks_give_forecast_columns_their_seasonal_naive(monkeypatch):
     y = TimeSeries.from_times_and_values(ts[:6], np.ones((6, 1)), columns=["y"])
     meta = {"known_dynamic_kind": {"q": "forecast"}, "seasonality": 3}
     assert hold_as_of({"y": y, "future": f}, meta)["future"].values()[:, 0].tolist() == [0, 1, 2, 3, 4, 5, 3, 4, 5, 3]
-    monkeypatch.setenv("TSF_KNOWN_ACTUAL", "1")
-    assert hold_as_of({"y": y, "future": f}, meta)["future"].values()[:, 0].tolist() == list(range(10))
+    actual = {**meta, "known_forecast_source": {"q": "actual"}}
+    assert hold_as_of({"y": y, "future": f}, actual)["future"].values()[:, 0].tolist() == list(range(10))
+    monkeypatch.setenv("TSF_KNOWN_FUTURE", "naive")
+    assert hold_as_of({"y": y, "future": f}, actual)["future"].values()[:, 0].tolist() == [0, 1, 2, 3, 4, 5, 3, 4, 5, 3]

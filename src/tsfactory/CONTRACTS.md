@@ -14,6 +14,9 @@ The prep stage writes a task folder `data/`:
   quantile_levels, history_end, known_future_source (file | at_forecast_time), known_dynamic_kind ({column:
   deterministic | forecast | as_of}, one per known column; validation gives a forecast column its seasonal-naive
   forecast from the cut (the lower bound) and an as_of column its value at the cut, held flat),
+  known_forecast_source (optional, {forecast column: naive | archive | actual}, default naive: what validation gives
+  a forecast column for the horizon; archive takes its past forecasts from vintages.csv; actual, the person's choice,
+  its actual future, and the reports say the scores are optimistic),
   validation (optional) {cutoffs, why}: only when the request fixes the windows; without them
   kit/validation_windows.py chooses them from settings.yaml `validation` (default the last 13, one horizon apart).
   availability (optional, {past column: {lag: k}}: published k steps late; forecast.py shifts it by k).

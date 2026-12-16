@@ -100,3 +100,9 @@ def test_forecast_kind_is_accepted(tmp_path):
     assert any("known_dynamic_kind must say" in e for e in make(tmp_path, known_dynamic_kind={"hol": "weather"})[0])
     (tmp_path / "vintages.csv").write_text("id,t,issued,hol\na,2025-05-02,2025-04-30,1\n")
     assert make(tmp_path, known_dynamic_kind={"hol": "forecast"})[0] == []  # past issues of a forecast column
+    fc = {"known_dynamic_kind": {"hol": "forecast"}}
+    assert make(tmp_path, **fc, known_forecast_source={"hol": "archive"})[0] == []
+    assert any("not naive, archive" in e for e in make(tmp_path, **fc, known_forecast_source={"hol": "fact"})[0])
+    assert any("not a forecast known" in e for e in make(tmp_path, known_forecast_source={"hol": "actual"})[0])
+    (tmp_path / "vintages.csv").unlink()
+    assert any("archive needs" in e for e in make(tmp_path, **fc, known_forecast_source={"hol": "archive"})[0])
