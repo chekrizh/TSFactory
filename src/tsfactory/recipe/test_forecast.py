@@ -533,3 +533,15 @@ def test_zero_run_reports_forecast_columns_at_their_actual_values(tmp_path):
                                        "minutes": 0.1, "status": "ok"}]})
     md = (tmp_path / "RESULTS.md").read_text()
     assert "temp: actual" in md and "optimistic" in md and "lower bound) LightGBM scores 1.5 (above: 0.9)" in md
+
+
+def test_zero_run_near_tie_places(tmp_path):
+    sys.path.insert(0, str(HERE))
+    from zero_run import near_tie, write_table
+    row = lambda m, s: {"model": m, "class": "X", "score": s, "spread": None, "minutes": 0.1, "status": "ok"}
+    rows = [row("A", 1.00), row("B", 1.04), row("C", 1.049), row("D", 1.01), row("E", None)]
+    assert near_tie(rows) == ["A", "D", "B"]  # at most 3, best first
+    assert near_tie([row("A", 1.0), row("B", 1.2)]) == []  # the best stands alone
+    write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "A", "metric": "MAE",
+                           "near_tie": near_tie(rows), "models": rows})
+    assert "Near tie: 1. A, 2. D, 3. B are within 5% of the best score" in (tmp_path / "RESULTS.md").read_text()

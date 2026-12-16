@@ -25,7 +25,7 @@ named; the sources give rules, not a ready recipe.
 1. **Start from the zero-run table** (zero/<family>/RESULTS.md): which models lead, how far they are from the best
    simple baseline, how much their scores spread over windows, and whether the covariates help (the table's
    "covariates off" line: the best model without them; the "calendar off" line: the best model without the
-   calendar encoders the zero run starts with; the "level off" line: the best tree without level_scale, MENU.md). A model close to the leader may be worth a try too.
+   calendar encoders the zero run starts with; the "level off" line: the best tree without level_scale, MENU.md). A model close to the leader may be worth a try too; the table's "near tie" line names the leaders whose order is within noise.
 2. **Target and covariates, 2-3 steps, before hyperparameters.** Target steps (log1p, diff, mase_scale), covariates
    and their lags, covariate steps (rolling, fourier), group_by. (Januschowski et al., Forecasting with trees, 2.2-2.3)
 3. **Combine models of the family.** A simple mean before weighted schemes. (FPP3 13.4)
