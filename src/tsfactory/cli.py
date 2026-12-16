@@ -641,8 +641,9 @@ def cmd_train(a):
     t = task(a.dir)
     failed = train(t, ensure_env(), a)
     if a.zero_only:
-        print(f"zero run done\nnext: tsf train {a.dir} (the branches), or copy the folder first to compare agent models")
-        sys.exit(0)
+        print(f"zero run done{'; failed: ' + ', '.join(failed) if failed else ''}\nnext: tsf train {a.dir} (the branches), "
+              "or copy the folder first to compare agent models")
+        sys.exit(1 if failed else 0)
     print(f"branches done{'; failed: ' + ', '.join(failed) if failed else ''}\nnext: tsf report {a.dir}")
     sys.exit(1 if failed else 0)
 
