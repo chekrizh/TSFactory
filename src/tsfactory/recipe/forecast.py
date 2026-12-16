@@ -318,7 +318,30 @@ def make_model(spec, ctx):
         p["lags_future_covariates"] = known_lags(p["lags_future_covariates"], int(p.get("output_chunk_length") or 1))
     if cls.__name__ == "CatBoostModel" and CORES:  # CatBoost takes all cores whatever OpenMP says
         p.setdefault("thread_count", CORES)
+    if cls.__name__ == "CatBoostModel" and not p.get("multi_models", True):
+        thin_catboost(p, ctx["season"])
     return cls(**p)
+
+
+def thin_path(lags, ocl, s):
+    """A known-column window as known_lags gives it (multi_models false: lag ocl - 1 is the step's own day): the
+    recipe's window around the own day and one season (s steps) before it kept in full (hourly known columns such as a
+    load or wind forecast need every hour of the day before: thinning it cost 11% on epf_np), the days from the forecast
+    date up to that at doubling gaps (2, 4, 8, ... steps before) and the first. A path no longer than that is kept."""
+    if isinstance(lags, dict):
+        return {k: thin_path(v, ocl, s) for k, v in lags.items()}
+    first, edge = min(lags), ocl - 1 + min(lags) - s  # edge: one season before the window around the own day
+    return sorted({lag for lag in lags if lag >= edge} | {edge - 2 ** j for j in range(1, 64) if edge - 2 ** j > first}
+                  | {first})
+
+
+def thin_catboost(p, s):
+    """CatBoost only (its training time grows with the number of features; others keep every lag, Vlad 15.12):
+    the known-column path thinned (thin_path); target and past-column lags stay in full (thinning them cost 9-13% on
+    daily tasks, 16.12). Checked in test_forecast.py (test_catboost_lags_are_thinned)."""
+    if p.get("lags_future_covariates") is not None:
+        p["lags_future_covariates"] = thin_path(p["lags_future_covariates"], int(p.get("output_chunk_length") or 1),
+                                            s)
 
 
 def known_lags(lags, ocl):

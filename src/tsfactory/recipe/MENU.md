@@ -163,6 +163,10 @@ day) and `static: true` when
 static.csv exists, and `target: [{level_scale: {}}]`. RESULTS.md reports the best model with the calendar off and the
 best tree with level_scale off. The trees zero run runs its first lag model (LightGBM) both ways, `horizon_models: one`
 and `groups`; the other lag models take the way that scored lower.
+CatBoost (`multi_models: false`) gets fewer known-column lags, as its training time grows with their number: the
+window around each step's own day and one season before it in full, the days from the forecast date up to that at
+doubling gaps (hourly, horizon 168: 182 lags -> 47; a horizon of one season: unchanged). Target and past-column lags
+stay in full. Lag lists you write are kept as they are.
 
 Nested objects inside `params` are built the same way: `{class: Name, params: {...}}` is looked up in darts.models,
 Darts transformers, Darts likelihood models, `torch.nn` (losses), and `pytorch_lightning.callbacks`. Examples:

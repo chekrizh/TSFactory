@@ -4,6 +4,13 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.2 — CatBoost fewer known-column lags (2026-12-16)
+
+- CatBoost gets fewer known-column lags (its training time grows with their number; other models keep every lag):
+  the window around each step's own day and one season before it stay in full, the days from the forecast date up to
+  that at doubling gaps. Target and past-column lags stay in full; lag lists a recipe writes are kept. On fev: gfc17
+  0.649 -> 0.650 with CatBoost training ~4x faster; favorita and rohlik within noise; a horizon of one season unchanged.
+
 ## 0.9.1 — Linux agents on all cores (2026-12-16)
 
 - Checked on Linux (Ubuntu 24.04 in Docker, x86_64 and arm64): install, `tsf setup` (the Linux lock), the bwrap/socat

@@ -51,7 +51,7 @@ agent skill for every coding agent CLI it finds):
 Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
 libraries). By hand, the same steps:
 
-    uv tool install git+https://github.com/chekrizh/TSFactory@v0.9.1   # a release tag; without @tag: main
+    uv tool install git+https://github.com/chekrizh/TSFactory@v0.9.2   # a release tag; without @tag: main
     tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 

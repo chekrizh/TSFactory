@@ -533,3 +533,17 @@ def test_zero_run_reports_forecast_columns_at_their_actual_values(tmp_path):
                                        "minutes": 0.1, "status": "ok"}]})
     md = (tmp_path / "RESULTS.md").read_text()
     assert "temp: actual" in md and "optimistic" in md and "lower bound) LightGBM scores 1.5 (above: 0.9)" in md
+
+
+def test_catboost_lags_are_thinned(tmp_path):
+    sys.path.insert(0, str(HERE))
+    from forecast import known_lags, thin_path
+    path = thin_path(known_lags(list(range(-7, 8)), 168), 168, 24)  # 182 lags -> 47: own day +-7 and a day before
+    assert len(path) == 47 and set(range(136, 175)) <= set(path) and min(path) == -7
+    day = known_lags(list(range(-7, 8)), 24)
+    assert thin_path(day, 24, 24) == day  # a path no longer than a season: kept
+    cb = {"class": "CatBoostModel", "params": {"lags": 14, "lags_future_covariates": list(range(-7, 8)),
+                                               "output_chunk_length": 28, "multi_models": False, "verbose": 0,
+                                               "random_state": 0, "iterations": 200}}
+    for spec in (cb, {**cb, "horizon_models": "groups"}):  # thinned, the known column still lands on its own day
+        assert day_window(tmp_path, spec) > 0.95, spec
