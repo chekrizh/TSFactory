@@ -604,7 +604,7 @@ def train_locked(t: Path, env: Path, a) -> list:
         raise Failed(f"{why}: the agents could not score their variants; not started")
     s, zm = settings_from_flags(t, a), yaml.safe_load((t / KIT / "zero_models.yaml").read_text())
     # settings.yaml validation may have changed after prep: the windows every result is scored on, checked once (by the
-    # task's own kit: a task made before 0.8.2 has no --windows and skips it)
+    # task's own kit: a task made before 0.8.1 has no --windows and skips it)
     if "--windows" in ((t / KIT / "check_passport.py").read_text() if (t / KIT / "check_passport.py").exists() else ""):
         sh("python", f"{KIT}/check_passport.py", "--windows", cwd=t, env=in_env(env))
     metric = json.loads((t / "data/task.json").read_text()).get("metric") or "MASE"

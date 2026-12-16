@@ -4,6 +4,18 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.8.1 — Validation windows checked (2026-12-16)
+
+- The passport check reads the task's settings.yaml: a fresh prep output lies outside the task, so `tsf prep`, the
+  prep check and `tsf forecast` checked the default windows, not the task's.
+- `tsf train` checks the windows every result is scored on before the zero runs (settings.yaml validation may change
+  after prep); a task whose kit predates 0.8.1 skips it.
+- An own window function (`scheme: function`) is held to the built-in schemes' limits: windows inside the history,
+  no repeated cut, weights 0 or more and not all 0, no excluded period touched, a series of median length keeps
+  max(2h+1, 10) points before the first cut. Refused with the reason.
+- validate.py with windows side by side prints both the windows' summed forecast.py time and the clock time
+  (valid_results.json `forecast_seconds_clock`); the zero run's RESULTS.md column is "minutes (clock)".
+
 ## 0.8.0 — Forecast columns (2026-12-16)
 
 - Known columns of a third kind, `forecast` (`known_dynamic_kind`): the history holds what happened, the horizon only
