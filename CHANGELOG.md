@@ -4,6 +4,15 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.8 — Notes from a subfolder (2026-12-17)
+
+- A Claude Code agent whose shell went into a subfolder of its working copy (`cd features`) can still write files at
+  the copy's root, its own notes (`.autohelix-iteration/notes`) and `commit_summary.txt` included. Before, the only
+  edit rule was `Edit(./**)`, which Claude Code resolves against the shell's current folder: those writes were refused
+  and the branch stopped as "agent was denied permissions" (issue #14). The settings `tsf init` writes now also allow
+  edits by the absolute path of this task's agent copies; files outside them stay refused. Tasks made before keep
+  their old configs.
+
 ## 0.9.7 — Early windows for neural models (2026-12-17)
 
 - A validation window where no series is as long as the model needs (input_chunk_length + output_chunk_length of a
