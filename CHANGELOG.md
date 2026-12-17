@@ -4,6 +4,19 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.4 — Foundation-model quantiles in one pass (2026-12-17)
+
+- A foundation model with QuantileRegression predicts its quantiles in one forward pass
+  (predict_likelihood_parameters); they become 201 deterministic samples at equal probability steps (linear between its
+  levels, held at the outer ones), so the median point, ensemble quantiles, guard and post steps work as before.
+  Sampling repeated the forward pass once per sample. fev Chronos-2: epf_de, 20 windows 397 -> 127 s, WQL
+  0.2803 -> 0.2784; favorita, 205 -> 7.6 s per window.
+- On a task that scores quantiles (quantile_levels in task.json) the zero run asks each foundation model for its own
+  pretrained levels (zero_models.yaml `quantiles`). Before, they gave no spread: every quantile column equalled the
+  point, so WQL equalled WAPE. epf_de: Chronos-2 WQL 0.336 -> 0.278, TiRex-2 0.292 -> 0.238, TimesFM-2.5
+  0.640 -> 0.545; point forecasts unchanged.
+- README: git 2.41+ recommended (AutoHelix's --attr-source protection; Debian 12 ships 2.39).
+
 ## 0.9.3 — A zero baseline (2026-12-17)
 
 - A sixth simple baseline, zero (0 at every step). On intermittent series (mostly zero sales) the MAE-based metrics

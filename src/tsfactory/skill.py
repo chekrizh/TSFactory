@@ -21,7 +21,7 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
-RELEASE = "A zero baseline"  # this version's short name (CHANGELOG.md heading); changes with every release
+RELEASE = "Foundation-model quantiles in one pass"  # this version's short name (CHANGELOG.md heading); changes with every release
 
 
 def release() -> str:
