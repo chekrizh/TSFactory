@@ -426,7 +426,8 @@ def sandbox_settings(task: Path) -> dict:
     and Claude Code's own per-user temp folder ($TMPDIR): nothing else, not the shared environment, the model weights
     or other tasks. They read as before (the shared environment, cached model weights); a model whose weights are not
     cached yet cannot be downloaded by the agent, only by the checks and the zero run, which run outside the sandbox.
-    It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only its working copy: the permission mode that skips every check
+    It reads anywhere (Read, Glob, Grep), as before; its file tools (Edit, Write) change only this task's agent copies
+    (its own wherever its shell has gone, by absolute path): the permission mode that skips every check
     (AutoHelix starts the agent with it) is switched off, so a file outside is refused, not asked for (`claude -p`).
     The network stays open (external data, web tools allowed); on macOS worker processes are off (see env). Written inline into the configs by `tsf init`, not as a file: AutoHelix also starts
     agents in copies of the task (its report step), where a task-relative file would be missing.
@@ -436,6 +437,10 @@ def sandbox_settings(task: Path) -> dict:
     a Write rule is not enough for a path outside the working copy; it also lets the sandboxed shell write that one file).
     The task's absolute path is written at `tsf init`: a moved task folder loses the summary (autohelix_run says so)."""
     draft = f"Edit(/{task.resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # `//`: absolute; Edit covers Write
+    # The agent's own copy by absolute path (AutoHelix's <copies>/<run>/iter-N-<call>; which one is known only at run
+    # time): `./**` alone follows the shell's current folder, so after a `cd` into a subfolder the agent could not write
+    # its notes at the copy's root (issue #14). Still no file outside this task's copies.
+    copy = f"Edit(/{copies(task)}/**)"
     # + this task's AutoHelix run folders (the summary agent reads the run's history, notes and logs) and its git
     # objects (an agent copy's git borrows them: git log and diff in the copy read them)
     reads = [str(p) for p in shared_reads()] + [str(task.resolve() / ".autohelix/runs"), str(task.resolve() / ".git/objects")]
@@ -447,7 +452,7 @@ def sandbox_settings(task: Path) -> dict:
                         "filesystem": {"denyRead": ["~/"], "allowRead": [str(copies(task)), *reads]},
                         "credentials": {"files": [{"path": f, "mode": "deny"} for f in SECRET_FILES],
                                         "envVars": [{"name": v, "mode": "deny"} for v in SECRET_VARS]}},
-            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", draft,  # Edit covers Write
+            "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", copy, draft,  # Edit covers Write
                                       "WebFetch", "WebSearch", "mcp__tsf__score"],  # score_mcp's tool
                             # file tools read only the working copy and these folders (Read above means "there")
                             "blockReadsOutsideWorkingDirectories": True, "additionalDirectories": reads,

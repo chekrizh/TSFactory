@@ -2,7 +2,9 @@ import pytest
 """A Claude Code agent started from a chat that checks permissions is refused its tools unless it runs in Claude Code's
 sandbox: tsf gives every Claude Code agent the sandbox settings, and a run whose agent is refused anyway stops after
 that iteration and says so."""
+import fnmatch
 import json
+import os
 import shutil
 import sys
 import types
@@ -67,12 +69,45 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     draft = f"Edit(/{(tmp_path / 't').resolve()}/.autohelix/runs/*/.internal/report.draft.md)"  # AutoHelix's summary
     assert draft.startswith("Edit(//")
     pm = s["permissions"]
-    assert pm["allow"] == ["Read", "Glob", "Grep", "Edit(./**)", draft, "WebFetch", "WebSearch",
+    copy = f"Edit(/{cli.copies(tmp_path / 't')}/**)"  # the agent's copy wherever its shell is (issue #14)
+    assert copy.startswith("Edit(//")
+    assert pm["allow"] == ["Read", "Glob", "Grep", "Edit(./**)", copy, draft, "WebFetch", "WebSearch",
                            "mcp__tsf__score"]
     assert pm["blockReadsOutsideWorkingDirectories"] is True and pm["additionalDirectories"] == reads
     assert "Read(~/.ssh)" in pm["deny"] and pm["disableBypassPermissionsMode"] == "disable"
     mac = {"JOBLIB_MULTIPROCESSING": "0"} if sys.platform == "darwin" else {}
     assert s["env"] == {**mac, "TSF_AGENT_SHELL": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+def edit_allowed(rules, cwd, path):
+    """Whether Claude Code's Edit rules allow writing `path` (absolute) when the agent's shell is in `cwd`: `//x` is the
+    absolute path /x, `./x` is relative to the shell's current folder, which a `cd` in its Bash tool moves (checked on
+    Claude Code 2.1: with `Edit(./**)` and the shell in a subfolder, a Write to the copy's root is refused; issue #14)."""
+    for r in rules:
+        if not (r.startswith("Edit(") and r.endswith(")")):
+            continue
+        p = r[5:-1]
+        base = p[1:] if p.startswith("//") else os.path.join(cwd, p[2:]) if p.startswith("./") else None
+        if base and (fnmatch.fnmatch(path, base) or base.endswith("/**") and path.startswith(base[:-2])):
+            return True
+    return False
+
+
+def test_agent_in_a_subfolder_can_write_to_its_copy_root(tmp_path, monkeypatch):
+    """Issue #14: the agent's shell went into a subfolder of its working copy (`cd features`), and its own notes at the
+    copy's root (.autohelix-iteration/notes, commit_summary.txt) were refused: the run stopped as denied permissions."""
+    monkeypatch.setenv("AUTOHELIX_COPIES_ROOT", str(tmp_path / "copies"))
+    t = tmp_path / "t"
+    rules = cli.sandbox_settings(t)["permissions"]["allow"]
+    copy = str(cli.copies(t) / "r3-statistical" / "iter-4-agent")  # AutoHelix: <copies>/<run>/iter-N-<call>
+    for cwd in (copy, copy + "/features", copy + "/kit/stages"):
+        assert edit_allowed(rules, cwd, copy + "/.autohelix-iteration/notes/iter-4.md"), cwd
+        assert edit_allowed(rules, cwd, copy + "/.autohelix-iteration/commit_summary.txt"), cwd
+        assert edit_allowed(rules, cwd, copy + "/recipes/r.yaml"), cwd
+    # still nothing outside this task's copies: not the task folder, other tasks' copies or the home folder
+    for outside in (str(t.resolve() / "recipes/r.yaml"), str(tmp_path / "copies/other-1234abcd/r1/iter-1-agent/x.py"),
+                    str(tmp_path / "x.py")):
+        assert not edit_allowed(rules, copy, outside), outside
 
 
 def test_copies_folder_is_autohelix_own(tmp_path):
