@@ -4,6 +4,12 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.7 — Early windows for neural models (2026-12-17)
+
+- A validation window where no series is as long as the model needs (input_chunk_length + output_chunk_length of a
+  neural net, e.g. DLinear with 60 months of input on the oldest windows of a 16-year monthly task) gives every series
+  the fallback (seasonal naive) forecast, as the trees do. Before, the target steps (the Scaler the zero run gives
+  neural models) ran on an empty training list, Darts raised IndexError and the model got no score at all.
 ## 0.9.6 — Branch start without a race (2026-12-17)
 
 - `tsf train` after `--zero-only` (every zero run already done): a branch starts only once the free branches' folders
