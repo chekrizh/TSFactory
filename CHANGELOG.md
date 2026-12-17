@@ -4,6 +4,14 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.9 — Stop takes its children (2026-12-17)
+
+- Stopping a run with `kill <pid>` (the pid `tsf status` shows) stops what it started too. Before, only the tsf
+  process ended: its zero run went on training models (validate.py, forecast.py) and kept the cores busy. Now
+  `tsf train`, `tsf prep` and `tsf batch` pass the signal to every process they started, at any depth, and kill those
+  still there 10 s later; `tsf status` still says STOPPED. A `kill -9` of the run cannot be caught and leaves them
+  as before.
+
 ## 0.9.8 — Notes from a subfolder (2026-12-17)
 
 - A Claude Code agent whose shell went into a subfolder of its working copy (`cd features`) can still write files at
