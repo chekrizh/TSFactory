@@ -34,7 +34,7 @@ What keeps a branch from getting worse: a step the gates reject:
 
 - [uv](https://docs.astral.sh/uv/): installs `tsf` and builds its environment (Python 3.12 and the exact package
   versions of the lock files; uv fetches Python itself if needed).
-- git 2.29 or newer.
+- git 2.29 or newer; 2.41+ recommended (AutoHelix's --attr-source protection; Debian 12 ships 2.39).
 - A C/C++ compiler: on a Mac the Xcode command line tools (`xcode-select --install`), on Linux `build-essential` or
   `g++`. Some models compile code at run time (TiRex-2 fails without a compiler).
 - A coding agent CLI with your own login: Claude Code (`claude`, the default), Codex or OpenCode.
