@@ -1,0 +1,9 @@
+# Overrides for tsf setup (uv pip install --override), and for compiling the Linux lock from requirements.lock.
+# iAmTime pins transformers<5, Chronos-3 needs 5: iAmTime forecasts right on 5 as foundation_models.py loads it
+# (checked against transformers 4.57, same forecast).
+transformers==5.27.1
+# ci-proto (continuousintelligence) wants CUDA 13.0.3 and tilelang for its fused kernels on Linux x86_64, torch wants
+# CUDA 13.2.2: keep torch's, drop tilelang; without it ci-proto runs its portable PyTorch path (its own fallback).
+cuda-toolkit[cublas,cudart,cufft,cufile,cupti,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2; platform_system == "Linux"
+tilelang; sys_platform == "never"
+apache-tvm-ffi; sys_platform == "never"

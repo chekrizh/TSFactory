@@ -74,3 +74,11 @@ def test_loss_decomposition_matches_the_median(tmp_path):
 def test_fewer_than_two_members_writes_no_blend(tmp_path):
     r = task(tmp_path, {"T0": 1, "AutoETS": 2}, windows=3)
     assert r["honest_score"] is None and "no blend" in r["note"] and not (tmp_path / "recipes/dwabi.yaml").exists()
+
+
+def test_chronos3_sits_in_for_timestral_only_without_it(tmp_path):
+    r = task(tmp_path / "a", {"T0": 1, "Chronos-3": 2, "Toto-2": 3}, windows=4)
+    assert r["roster_found"] == ["T0", "Chronos-3", "Toto-2"]  # Chronos-3 in Timestral's seat; Toto-2 as Toto-2.0-1B
+    assert [m["dwabi"] for m in r["members"]] == ["t0-gamma", "Timestral-209M", "Toto-2.0-1B"]
+    r = task(tmp_path / "b", {"T0": 1, "Chronos-3": 2, "Timestral": 3}, windows=4)
+    assert r["roster_found"] == ["T0", "Timestral"]  # Timestral ran: its own seat, Chronos-3 stays out

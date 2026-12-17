@@ -26,7 +26,7 @@ def test_an_earlier_champion_as_custom_baseline_is_scored_reproduced_and_pooled(
     (tmp_path / "kit").symlink_to(HERE)
     cb = tmp_path / "custom_baseline"
     (cb / "champion").mkdir(parents=True)
-    for f in ("forecast.py", "metrics.py", "settings.py", "stages"):  # a recipe champion, as tsf report writes it
+    for f in ("forecast.py", "metrics.py", "settings.py", "stages", "foundation_models.py"):  # a recipe champion, as tsf report writes it
         (shutil.copytree if (HERE / f).is_dir() else shutil.copy)(HERE / f, cb / "champion" / f)
     (cb / "champion/recipe.yaml").write_text(RECIPE)
     shutil.copy(HERE / "custom_forecast.py", cb / "forecast.py")

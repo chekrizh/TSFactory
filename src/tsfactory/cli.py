@@ -58,7 +58,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py", "score_server.py", "validation_windows.py", "baselines.py")
+                "dwabi.py", "score_server.py", "validation_windows.py", "baselines.py", "foundation_models.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -113,6 +113,9 @@ def lock() -> Path:
     return RECIPE / ("requirements.lock" if sys.platform == "darwin" else "requirements-linux.lock")
 
 
+OVERRIDES = RECIPE / "overrides.txt"  # package pins that beat a package's own requirement (see the file)
+
+
 def autohelix_spec() -> str:
     """First line of AUTOHELIX_VERSION (a pip spec); AUTOHELIX_SPEC overrides it (another version, a local path)."""
     return os.environ.get("AUTOHELIX_SPEC") or (PKG / "AUTOHELIX_VERSION").read_text().split()[0]
@@ -120,7 +123,7 @@ def autohelix_spec() -> str:
 
 def env_dir() -> Path:
     """One environment per lock + AutoHelix version: an upgrade that changes them builds a new one, tasks keep theirs."""
-    key = hashlib.sha256(lock().read_bytes() + autohelix_spec().encode()).hexdigest()[:12]
+    key = hashlib.sha256(lock().read_bytes() + OVERRIDES.read_bytes() + autohelix_spec().encode()).hexdigest()[:12]
     root = os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsfactory"
     return Path(root) / f"env-{key}"
 
@@ -160,7 +163,7 @@ def build_env(env: Path):
     uv = find_uv_bin()
     sh(uv, "venv", "-q", "--python", "3.12", env)
     try:  # no -q: a long silent download looks like a hang
-        sh(uv, "pip", "install", "--python", env / "bin/python", "-r", lock(), autohelix_spec())
+        sh(uv, "pip", "install", "--python", env / "bin/python", "-r", lock(), "--override", OVERRIDES, autohelix_spec())
     except Failed as e:  # say which lock met which machine: a lock for another architecture fails to resolve
         py = ""
         with contextlib.suppress(OSError):
@@ -1261,8 +1264,9 @@ def report(t: Path) -> str:
             (ch / "recipe.yaml").write_text(yaml.safe_dump(rec, sort_keys=False))
         else:
             shutil.copy(best["recipe"], ch / "recipe.yaml")
-        for f in ("forecast.py", "metrics.py", "stages", "settings.py"):  # with recipe.yaml: run from the task folder
-            if (t / KIT / f).exists():  # as RECIPE=champion/recipe.yaml python champion/forecast.py WINDOW_DIR
+        for f in ("forecast.py", "metrics.py", "stages", "settings.py", "foundation_models.py"):  # with recipe.yaml:
+            if (t / KIT / f).exists():  # run from the task folder, as RECIPE=champion/recipe.yaml python
+                # champion/forecast.py WINDOW_DIR
                 copy(t / KIT / f, ch / f)  # (settings.py: not in tasks made before it)
     (ch / "score.json").write_text(json.dumps({
         "family": best["family"], "metric": metric, "valid_score": best.get("in_sample", best["score"]),

@@ -240,8 +240,9 @@ Zero-shot by default (fit is instant; fine-tuning is `enable_finetuning` and cos
 range `[min, max]`; `output_chunk_length` up to the model's limit (see the reference); TimesFM-2.5 needs
 `use_longer_projection_head: true` for `output_chunk_length` above 128. Cost grows with context length, number of
 series and number of covariates: on thousands of series cap the context (`input_chunk_length: [16, 512]`). Weights in the cache: Chronos2Model (amazon/chronos-2), TimesFM2p5Model, TimesFM3Model (pass
-`accept_license: true`; the licence is non-commercial), TiRex2Model, T0Model, PatchTSTFMModel. Fine-tuning them on
-the window's past is possible (see the reference).
+`accept_license: true`; the licence is non-commercial), TiRex2Model, T0Model, PatchTSTFMModel; and, through their own packages (kit/foundation_models.py, zero-shot only):
+Chronos3Model, Toto2Model (no covariates), IAmTimeModel, CiProtoModel, TimestralModel (non-permissive licence). Fine-tuning the
+Darts ones on the window's past is possible (see the reference).
 
 ## Behaviour to know
 

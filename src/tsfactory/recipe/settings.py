@@ -11,7 +11,8 @@ from pathlib import Path
 
 import yaml
 
-PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}
+PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause",
+              "ci-proto Code and Model Licence 1.0"}  # Apache-2.0 plus attribution in external products (THIRD_PARTY_MODELS.md)
 VALIDATION = {  # validation_windows.py explains each key; a task's settings.yaml may set any of them
     "checks": {"scheme": "last", "windows": 13, "step": None, "weights": "equal", "half_life": None, "exclude": [],
                "function": None},

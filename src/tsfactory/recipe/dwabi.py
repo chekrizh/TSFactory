@@ -4,7 +4,7 @@ src/dwabi/point_policy.py: _median_patterns, PointHistory._ordinal, center; its 
 Usage (from the task folder, after kit/pool.py): python kit/dwabi.py
 Members: D-wabi's fixed roster (t0-gamma, ci-proto, Timestral-209M, TiRex-2, TimesFM-3, Chronos-2, Toto-2.0-1B) that
 this task's zero run scored on the validation windows (zero/<family>/runs/<model>.pool.csv; our names mapped by
-NAMES), complete and distinct as in the pool. Fewer than 2: nothing written.
+NAMES), complete and distinct as in the pool; without Timestral, Chronos-3 in its seat (STAND_IN). Fewer than 2: nothing written.
 The rule, as D-wabi's code: each member gets an integer share 0..3n of 3n shares (n members; equal = 3 each); the
 point is the first member value in sorted order whose cumulative shares reach half (metrics.wmedian). Of all share
 allocations only those giving different medians are kept, nearest-to-equal first. Fit on the windows' absolute
@@ -28,7 +28,10 @@ from metrics import series_error, wmedian
 from pool import Pool, candidates
 
 ROSTER = ["t0-gamma", "ci-proto", "Timestral-209M", "TiRex-2", "TimesFM-3", "Chronos-2", "Toto-2.0-1B"]  # D-wabi order
-NAMES = {"T0": "t0-gamma"}  # our zero_models.yaml name -> D-wabi's, where they differ
+NAMES = {"T0": "t0-gamma", "Timestral": "Timestral-209M", "Toto-2": "Toto-2.0-1B"}  # ours -> D-wabi's, where they differ
+# Timestral is off unless the task allows non-permissive weights (its licence caps the user's revenue): then Chronos-3
+# takes its seat. A first choice; to be measured against iAmTime and six members (backlog item 1, 17.12.2026).
+STAND_IN = {"Chronos-3": "Timestral-209M"}
 LINEAR = ("MASE", "MAE", "WAPE")  # metrics that are a weighted sum of absolute errors per window
 
 
@@ -78,12 +81,15 @@ def main(root=Path(".")):
     out.mkdir(exist_ok=True)
     (root / "recipes/dwabi.yaml").unlink(missing_ok=True)
     found, cands = {}, []  # name -> (family, model); the members in D-wabi's roster order
-    for c in candidates(root):
-        model = c[2].name[:-len(".pool.csv")]
-        if c[0].startswith("zero-") and NAMES.get(model, model) in ROSTER:
+    zero = [(c, c[2].name[:-len(".pool.csv")]) for c in candidates(root) if c[0].startswith("zero-")]
+    names = {NAMES.get(m, m) for _, m in zero}
+    seat = {m: NAMES.get(m, m) for _, m in zero if NAMES.get(m, m) in ROSTER}
+    seat.update({m: s for m, s in STAND_IN.items() if m in names and s not in names})
+    for c, model in zero:
+        if model in seat:
             found[c[0]] = (c[2].parent.parent.name, model)
             cands.append(c)
-    cands.sort(key=lambda c: ROSTER.index(NAMES.get(found[c[0]][1], found[c[0]][1])))
+    cands.sort(key=lambda c: ROSTER.index(seat[found[c[0]][1]]))
     pool = Pool(root, cands)
     res = {"rule": "D-wabi weighted median", "metric": pool.metric, "windows": len(pool.windows),
            "roster_found": [found[n][1] for n in pool.names], "honest_score": None}
@@ -120,7 +126,7 @@ def main(root=Path(".")):
         + yaml.safe_dump({"blend": blend, "combine": "median"}, sort_keys=False))
     res.update(honest_score=None if honest is None else round(honest, 6), in_sample_score=round(score(w), 6),
                equal_shares_score=round(score(np.ones(n)), 6),
-               members=[{"name": nm, "dwabi": NAMES.get(found[nm][1], found[nm][1]), "weight": int(w[j]),
+               members=[{"name": nm, "dwabi": seat[found[nm][1]], "weight": int(w[j]),
                          "score": round(pool.mean(pool.scores(np.eye(n)[j])), 6)}
                         for j, nm in enumerate(pool.names)])
     (out / "dwabi.json").write_text(json.dumps(res, indent=2) + "\n")
