@@ -4,6 +4,15 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.3 — A zero baseline (2026-12-17)
+
+- A sixth simple baseline, zero (0 at every step). On intermittent series (mostly zero sales) the MAE-based metrics
+  (MASE, MAE, WAPE) reward it, since their optimum is the median, often 0 there; as a bar it keeps a near-zero
+  forecast from passing as a result, and when nothing beats it RESULT.md says so. Measured on m5 (3000 random series,
+  3 windows of 14 days): under MASE zeros beat every model tried (1.104 against 1.136 for the best), under RMSSE they
+  come last (0.964 against 0.771); a second check over 12 windows across a year: zeros win MASE in 11 of them.
+  On ordinary series it is far behind (two monthly sales series: MASE 13.5 against 1.58 for seasonal naive).
+
 ## 0.9.2 — CatBoost fewer known-column lags (2026-12-16)
 
 - CatBoost gets fewer known-column lags (its training time grows with their number; other models keep every lag):

@@ -3,7 +3,10 @@ forecast when no result beats them (tsf report: champion/forecast.py from kit/ba
 import numpy as np
 import pandas as pd
 
-BASELINES = ("last_value", "seasonal_naive", "drift", "mean", "moving_average")
+BASELINES = ("last_value", "seasonal_naive", "drift", "mean", "moving_average", "zero")
+# zero: 0 at every step. On intermittent series (mostly zero sales) it is what MAE-based metrics (MASE, MAE, WAPE)
+# reward, since their optimum is the median, often 0 there: as a bar it keeps a near-zero forecast from passing as a
+# result (m5, 3000 series: zeros beat every model on MASE, last on RMSSE).
 
 
 def seasonal_naive(past, fut, c, idc, s):
@@ -23,4 +26,4 @@ def simple_forecasts(y, h, s):
     slope = (y[-1] - y[0]) / (len(y) - 1) if len(y) > 1 else 0.0
     return {"last_value": np.repeat(y[-1], h), "seasonal_naive": y[len(y) - k + np.arange(h) % k],
             "drift": y[-1] + slope * np.arange(1, h + 1), "mean": np.repeat(np.nanmean(y), h),
-            "moving_average": np.repeat(np.mean(y[-(s if s > 1 else h):]), h)}
+            "moving_average": np.repeat(np.mean(y[-(s if s > 1 else h):]), h), "zero": np.zeros(h)}
