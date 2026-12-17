@@ -97,3 +97,48 @@ def test_zero_only_fails_when_a_family_scored_nothing(tmp_path, monkeypatch, cap
     with pytest.raises(SystemExit) as e:
         cli.cmd_train(argparse.Namespace(dir="t", zero_only=True))
     assert e.value.code == 1 and "failed: statistical" in capsys.readouterr().out
+
+
+CHILD = """
+import os, subprocess, sys, time
+from pathlib import Path
+# a zero run's model training: validate.py -> forecast.py, and a forecast started in a session of its own (as the
+# agents' score server starts them); each records its pid, then trains for a long time
+kids = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"]),
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True)]
+Path(".tsf/kids").write_text(" ".join(str(p) for p in [os.getpid(), *(k.pid for k in kids)]))
+time.sleep(600)
+"""
+
+
+def test_stopping_a_run_stops_what_it_started(tmp_path, env):
+    """`kill <pid>` of a background `tsf train` (the pid `tsf status` shows) stops its zero run's model training too,
+    not only the tsf process; `tsf status` then says the run was stopped."""
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    (t / "kit/zero_run.py").write_text(CHILD)
+    (cli.env_dir() / "bin/python").symlink_to(sys.executable)  # `python` of the shared environment runs the zero run
+    r = tsf("train", str(t), "--family", "trees", "--zero-only", env=env)
+    assert r.returncode == 0, r.stderr
+    for _ in range(200):
+        if (t / ".tsf/kids").exists() and (t / ".tsf/kids").read_text():
+            break
+        time.sleep(0.1)
+    kids = [int(x) for x in (t / ".tsf/kids").read_text().split()]
+    run = json.loads((t / ".tsf/train.json").read_text())["pid"]
+    os.kill(run, 15)
+    left = kids
+    for _ in range(100):
+        left = [p for p in kids if cli.alive(p) and not zombie(p)]
+        if not left and not cli.alive(run):
+            break
+        time.sleep(0.1)
+    for p in left:
+        os.kill(p, 9)  # the test's own cleanup
+    assert not left, f"still running after the run was stopped: {left}"
+    assert "train: STOPPED before it finished" in tsf("status", str(t), env=env).stdout
+
+
+def zombie(pid):
+    """Gone but not yet reaped by its parent: counts as stopped."""
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return out.startswith("Z")

@@ -40,6 +40,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,39 @@ def start_background(a, where: Path):
     write_json(jf, {**json.loads(jf.read_text()), "pid": p.pid})
     print(f"`tsf {a.command}` runs in the background (pid {p.pid}); it takes minutes to hours.\n"
           f"log: {log}\nfollow: tsf status {a.dir}")
+
+
+def descendants(pid: int) -> list:
+    """The processes `pid` started, at any depth (a session of their own included), and the rest of its process group
+    when it leads one (a background run does: children whose parent has already ended are in it)."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, check=False).stdout
+    rows = [tuple(map(int, x.split())) for x in out.splitlines() if len(x.split()) == 3]
+    found = {p for p, _, g in rows if g == pid} if os.getpgid(0) == pid else set()
+    tree, grew = {pid}, True
+    while grew:
+        new = {p for p, pp, _ in rows if pp in tree} - tree
+        tree, grew = tree | new, bool(new)
+    return sorted((found | tree) - {pid})
+
+
+def stop_with_children(signum, _frame):
+    """`kill <pid>` of a run (the pid `tsf status` shows) stops what it started too: the zero run's model training, the
+    AutoHelix runs and their agents would go on without it. They get the same signal, and those still there 10 s later
+    are killed. The run ends as a killed process does (no exit recorded: `tsf status` says STOPPED)."""
+    kids = descendants(os.getpid())
+    print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
+    for sig, wait in ((signum, 10), (signal.SIGKILL, 0)):
+        kids = [p for p in kids if alive(p)]
+        for p in kids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(p, sig)
+        end = time.time() + wait
+        while time.time() < end and any(alive(p) for p in kids):
+            with contextlib.suppress(ChildProcessError):
+                while os.waitpid(-1, os.WNOHANG)[0]:  # our own children: reaped, so that they count as gone
+                    pass
+            time.sleep(0.1)
+    os._exit(128 + signum)
 
 
 def job_line(where: Path, command: str):
@@ -1487,6 +1521,8 @@ def main():
         return
     job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
     code = 0
+    if a.command in LONG and getattr(a, "foreground", False):
+        signal.signal(signal.SIGTERM, stop_with_children)
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)
