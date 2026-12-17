@@ -82,3 +82,10 @@ def test_zero_models_entries_name_existing_classes_and_their_own_levels():
             assert issubclass(getattr(fm, c), fm._Model)
             assert c not in own or e["quantiles"] == own[c]
     assert not fm.Toto2Model.covariates and fm.TimestralModel.covariates
+
+
+def test_cpu_only_models_take_no_gpu_slot_on_mps():
+    """Chronos-3, Timestral and ci-proto run on the CPU when the device is mps: the trainer says cpu (no GPU slot)."""
+    kw = {"input_chunk_length": (16, 64), "output_chunk_length": 4, "pl_trainer_kwargs": {"accelerator": "mps"}}
+    assert fm.CiProtoModel(**kw).trainer_params["accelerator"] == "cpu"
+    assert fm.Toto2Model(**kw).trainer_params["accelerator"] == "mps"
