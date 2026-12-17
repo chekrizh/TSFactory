@@ -171,6 +171,9 @@ class _Model(FoundationModel):
         if kwargs.get("enable_finetuning"):
             raise ValueError(f"{type(self).__name__}: zero-shot only, no fine-tuning")
         self._hub = hub_model_name or self.hub_default
+        tk = kwargs.get("pl_trainer_kwargs") or {}
+        if not self.backend.mps and tk.get("accelerator") == "mps":  # it runs on the CPU there: say so, so that it
+            kwargs["pl_trainer_kwargs"] = {**tk, "accelerator": "cpu"}  # takes no GPU slot (forecast.gpu_slot)
         super().__init__(**kwargs)
 
     @property

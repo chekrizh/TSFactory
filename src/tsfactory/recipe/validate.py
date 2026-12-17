@@ -13,7 +13,7 @@ series, step and target (kit/pool.py blends the forecasts of every attempt; it r
 Windows: kit/validation_windows.py chooses them (the `validation` section of settings.yaml; default the last 13, one
 horizon apart, the last ending at history_end; task.json validation.cutoffs when the request fixed them). The score is
 the mean over windows, weighted when the settings weight recent windows.
-Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides it; default 1, one after another).
+Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides it; default half the cores, at most 4).
 With more, each forecast.py gets cores // parallel_windows cores ($TSF_CORES), its output is shown when its window is
 scored, the windows are scored in date order as before, and one failed window stops the others.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
@@ -252,9 +252,11 @@ def tuned_with_timeout(path):
     return bool((cfg.get("tune") or {}).get("timeout")) or any(tuned_with_timeout(p) for p in subs)
 
 
-# Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides); 1 = one after another. With
-# more, each forecast.py gets its share of the cores ($TSF_CORES, which forecast.py reads before its libraries).
-workers = max(1, min(n_win, int(os.environ.get("TSF_PARALLEL_WINDOWS") or settings.load()["parallel_windows"] or 1)))
+# Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides); 1 = one after another, null =
+# half the cores, at most 4. With more than 1, each forecast.py gets its share of the cores ($TSF_CORES, which
+# forecast.py reads before its libraries).
+auto = max(1, min(4, (settings.load()["cores"] or os.cpu_count() or 1) // 2))
+workers = max(1, min(n_win, int(os.environ.get("TSF_PARALLEL_WINDOWS") or settings.load()["parallel_windows"] or auto)))
 child_env = None
 if workers > 1:
     share = max(1, (settings.load()["cores"] or os.cpu_count() or 1) // workers)
