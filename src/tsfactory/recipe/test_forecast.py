@@ -547,3 +547,51 @@ def test_catboost_lags_are_thinned(tmp_path):
                                                "random_state": 0, "iterations": 200}}
     for spec in (cb, {**cb, "horizon_models": "groups"}):  # thinned, the known column still lands on its own day
         assert day_window(tmp_path, spec) > 0.95, spec
+
+
+def test_quantile_samples_are_the_model_quantiles_without_randomness(capsys):
+    # a foundation model's direct quantiles become samples at equal probability steps: the middle one is the 0.5
+    # level exactly, the outer levels hold beyond the model's grid (with a note), the likelihood's order is respected
+    sys.path.insert(0, str(HERE))
+    from darts import TimeSeries
+    from forecast import quantile_samples
+    t = pd.date_range("2024-01-01", periods=3, freq="D")
+    y = TimeSeries.from_times_and_values(t, np.zeros((3, 1)), columns=["y"])
+    levels = [0.9, 0.1, 0.5]  # Darts writes the columns in the likelihood's order
+    v = np.array([[13.0, 11.0, 12.0], [23.0, 21.0, 22.0], [33.0, 31.0, 32.0]])  # q0.9, q0.1, q0.5 per step
+    p = TimeSeries.from_times_and_values(t, v, columns=["y_q0.900", "y_q0.100", "y_q0.500"])
+    a = quantile_samples([p], levels, [y], 200, {"quantile_levels": [0.01, 0.5]})[0].all_values()
+    b = quantile_samples([p], levels, [y], 200, {})[0].all_values()
+    assert a.shape == (3, 1, 201) and np.array_equal(a, b)
+    assert np.allclose(np.median(a, axis=2)[:, 0], [12, 22, 32])
+    assert np.allclose(np.quantile(a, 0.01, axis=2)[:, 0], [11, 21, 31])  # held at the outer level
+    assert "[0.01] lie outside" in capsys.readouterr().err
+
+
+def test_foundation_quantiles_in_one_pass(tmp_path):
+    # Chronos-2 with QuantileRegression: forecast.py takes the quantiles of one pass; its point is the 0.5 level
+    import pytest
+    from huggingface_hub import try_to_load_from_cache
+    if not isinstance(try_to_load_from_cache("amazon/chronos-2", "config.json"), str):
+        pytest.skip("Chronos-2 weights not in the Hugging Face cache")
+    qr = {"class": "QuantileRegression", "params": {"quantiles": [0.1, 0.5, 0.9]}}
+    spec = {"model": {"class": "Chronos2Model", "params": {"input_chunk_length": [16, 512], "output_chunk_length": 6,
+                                                           "likelihood": qr}}}
+    fc, _ = window(tmp_path, spec, metric="WQL", quantile_levels=[0.1, 0.5, 0.9])
+    fc2, _ = window(tmp_path, spec, metric="WQL", quantile_levels=[0.1, 0.5, 0.9])
+    assert np.allclose(fc.y, fc["y|0.5"]) and (fc["y|0.1"] < fc["y|0.9"]).all()
+    assert fc.equals(fc2)  # no random draws
+
+
+def test_zero_run_asks_foundation_models_for_quantiles_when_the_task_scores_them():
+    # a task with quantile levels: each foundation model gets QuantileRegression over its own levels (zero_models.yaml),
+    # so its quantile columns carry the model's spread; without them it keeps its plain median
+    sys.path.insert(0, str(HERE))
+    from zero_run import recipe_for
+    base = yaml.safe_load((HERE / "train_config.yaml").read_text())
+    zm = yaml.safe_load((HERE / "zero_models.yaml").read_text())["foundation"]
+    meta = {"horizon": 6, "seasonality": 12}
+    for name, entry in zm.items():
+        p = recipe_for(entry, base, {**meta, "quantile_levels": [0.1, 0.5, 0.9]}, "foundation")["model"]["params"]
+        assert p["likelihood"] == {"class": "QuantileRegression", "params": {"quantiles": entry["quantiles"]}}, name
+        assert "likelihood" not in recipe_for(entry, base, meta, "foundation")["model"]["params"], name

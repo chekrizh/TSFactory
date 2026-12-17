@@ -447,7 +447,42 @@ def fit_predict(spec, units, ys, ctx):
         fit_kw["sample_weight"] = cfg["fit"]["sample_weight"]
     with gpu_slot(model):
         model.fit(**fit_kw)
+        if ns > 1 and direct_quantiles(model):
+            return quantile_samples(model.predict(h, series=ys, predict_likelihood_parameters=True, **kw),
+                                    model.likelihood.quantiles, ys, ns, ctx)
         return model.predict(h, series=ys, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
+
+
+def direct_quantiles(model):
+    """A foundation model with QuantileRegression: one forward pass gives its quantiles. Sampling would repeat the
+    pass once per sample (Darts tiles the input num_samples times) and draw random points between the same quantiles."""
+    from darts.models.forecasting.foundation_model import FoundationModel
+    from darts.utils.likelihood_models import QuantileRegression
+    return isinstance(model, FoundationModel) and isinstance(getattr(model, "likelihood", None), QuantileRegression)
+
+
+def quantile_samples(preds, levels, ys, ns, ctx):
+    """Turn each predicted quantile series into ns samples at equal probability steps ((k + 0.5) / ns, ns made odd so
+    the middle one is exactly 0.5), linear between the model's levels and held at the outer levels beyond them, as
+    Darts' own sampling does, but without randomness; the rest of forecast.py reads them as ordinary samples."""
+    levels = [float(q) for q in levels]  # Darts' column order: per component, the levels as the likelihood lists them
+    order = np.argsort(levels)
+    levels = [levels[i] for i in order]
+    ns += 1 - ns % 2
+    u = (np.arange(ns) + 0.5) / ns
+    qs = [float(q) for q in ctx.get("quantile_levels") or []]
+    out_of_grid = [q for q in qs if q < levels[0] or q > levels[-1]]
+    if out_of_grid:
+        print(f"forecast: quantile levels {out_of_grid} lie outside the model's {levels}: they take its outer level",
+              file=sys.stderr)
+    out = []
+    for p, y in zip(preds, ys):
+        v = p.all_values(copy=False)[:, :, 0].reshape(len(p), y.n_components, len(levels))[:, :, order]
+        v = np.sort(v, axis=2)  # monotone in the level, so interpolation never crosses
+        s = np.apply_along_axis(lambda r: np.interp(u, levels, r), 2, v)  # (h, comps, ns)
+        out.append(TimeSeries.from_times_and_values(p.time_index, s.astype(y.dtype), columns=y.components,
+                                                    static_covariates=y.static_covariates, hierarchy=y.hierarchy))
+    return out
 
 
 def hold_as_of(d, meta):
@@ -637,7 +672,8 @@ def combine_all(cfg, data, meta, wdir):
     point forecast (before combining and the post steps), for validate.py's check that the ensemble is not worse than
     all of them."""
     h, s = meta["horizon"], max(1, meta["seasonality"])
-    ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE"}
+    ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE",
+           "quantile_levels": meta.get("quantile_levels") or []}
     targets = meta["target_columns"]
     members = (cfg.get("ensemble") or {}).get("models") or [cfg["model"]]
     results, vals, hows = zip(*[cached_member(n, m, data, meta, ctx, wdir) for n, m in enumerate(members)])

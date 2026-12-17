@@ -68,6 +68,8 @@ def recipe_for(entry, base, meta, family=None):
             base = {**base, "covariates": {**(base.get("covariates") or {}), "static": True}}
         if not base.get("target"):  # trees cannot carry a shifted level: learn each series relative to its recent level
             base = {**base, "target": [{"level_scale": {}}]}
+    if family == "foundation" and meta.get("quantile_levels") and entry.get("quantiles"):  # zero_models.yaml
+        p.setdefault("likelihood", {"class": "QuantileRegression", "params": {"quantiles": entry["quantiles"]}})
     if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
         p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
     if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
