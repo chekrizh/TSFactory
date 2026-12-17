@@ -4,6 +4,12 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.6 — Branch start without a race (2026-12-17)
+
+- `tsf train` after `--zero-only` (every zero run already done): a branch starts only once the free branches' folders
+  and configs are committed. custom-baseline-branch used to start first, and the free-par commit landed while
+  AutoHelix was still setting the run up, so the run stopped at once with "Baseline checkout moved since this run
+  started" and 0 iterations. A branch ready during the zero runs still starts before the next zero run computes.
 ## 0.9.5 — Near tie in the zero run (2026-12-17)
 
 - Zero run: when the family's leaders are within 5% of the best score (at most 3), RESULTS.md and results.json
