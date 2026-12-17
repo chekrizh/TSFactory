@@ -89,7 +89,6 @@ def test_flags_are_kept_in_settings_and_a_ruled_out_family_is_skipped(tmp_path, 
     assert not s["allow_slow"]
 
 
-
 def test_zero_only_fails_when_a_family_scored_nothing(tmp_path, monkeypatch, capsys):
     import argparse, pytest
     monkeypatch.setattr(cli, "task", lambda d: tmp_path)

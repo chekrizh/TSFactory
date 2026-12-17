@@ -4,6 +4,14 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.5 — Near tie in the zero run (2026-12-17)
+
+- Zero run: when the family's leaders are within 5% of the best score (at most 3), RESULTS.md and results.json
+  (`near_tie`) give them places and say their order is within noise, so the branch's agent knows a runner-up is as
+  fair a start (one may be easier to improve); STRATEGY.md points to it. On fev tasks two models less than 5% apart
+  get the same winner from the last 5 and the last 13 windows only 60-70% of the time.
+- `tsf train --zero-only` exits 1 and names the families whose zero run scored no model (it exited 0 even then).
+
 ## 0.9.4 — Foundation-model quantiles in one pass (2026-12-17)
 
 - A foundation model with QuantileRegression predicts its quantiles in one forward pass

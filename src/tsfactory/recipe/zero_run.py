@@ -161,7 +161,7 @@ def pick_way(one, groups):
     return ("groups" if better else "one"), {"model": one["model"], "one": one["score"], "groups": groups["score"]}
 
 
-NEAR = 0.05  # ponytail: a fixed relative gap; a per-window noise rule (backlog 67) would replace it
+NEAR = 0.05  # ponytail: a fixed relative gap; a per-window noise rule would replace it
 PLACES = 3
 
 
