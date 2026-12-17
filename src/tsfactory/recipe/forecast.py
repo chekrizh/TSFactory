@@ -67,7 +67,9 @@ def namespaces():
     import torch.nn
     from darts.utils import likelihood_models
     from pytorch_lightning import callbacks
-    spaces = [dm, dt, likelihood_models, torch.nn, callbacks]
+
+    import foundation_models  # pretrained models Darts does not have (Chronos-3, Toto-2, iAmTime, Timestral, ci-proto)
+    spaces = [dm, foundation_models, dt, likelihood_models, torch.nn, callbacks]
     try:
         from darts.utils.likelihood_models import (
             sklearn as lsk,  # regression-model likelihoods, if present

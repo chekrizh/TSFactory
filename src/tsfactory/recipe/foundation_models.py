@@ -1,0 +1,205 @@
+"""Pretrained (foundation) models that Darts 0.48.1 does not have, as Darts models: Chronos-3, Toto-2, iAmTime,
+Timestral and ci-proto. Each is a darts FoundationModel (as darts' own TiRex2Model, which wraps the tirex-2 package),
+so the kit treats them as the foundation models it has: the recipe names the class, QuantileRegression gives the
+model's quantiles in one pass (forecast.py direct_quantiles), and fit() trains nothing.
+A model is a small backend (load the package's model on a device; forecast one batch of Darts' windows) under one
+shared Darts module. A new package model is one more backend and one zero_models.yaml line.
+Zero-shot only: enable_finetuning is refused (none of these packages fine-tunes through Darts' trainer).
+Backends import their package when they load, so the kit imports this file without them."""
+import torch
+from darts.models.forecasting.foundation_model import FoundationModel
+from darts.models.forecasting.pl_forecasting_module import PLForecastingModule
+from darts.utils.data.torch_datasets.utils import PLModuleInput, PLModuleOutput, TorchTrainingSample
+
+
+def pick(q, native, levels):
+    """q (..., len(native)) -> (..., len(levels)): the model's own levels only; others would be invented."""
+    native = [round(float(x), 6) for x in native]
+    missing = [x for x in levels if round(x, 6) not in native]
+    if missing:
+        raise ValueError(f"quantiles {missing} are not among the model's own levels {native}")
+    return q[..., [native.index(round(x, 6)) for x in levels]]
+
+
+def dicts(target, past, fut, h):
+    """Chronos-3's and iAmTime's input: one dict per window; past covariates hold the past part of known ones too."""
+    out = []
+    for i in range(target.shape[0]):
+        d = {"target": target[i, :, 0] if target.shape[-1] == 1 else target[i].T}  # iAmTime: 1-d when univariate
+        cov = {}
+        if past is not None:
+            cov.update({f"p{j}": past[i, :, j] for j in range(past.shape[-1])})
+        if fut is not None:
+            cov.update({f"f{j}": fut[i, :-h, j] for j in range(fut.shape[-1])})
+            d["future_covariates"] = {f"f{j}": fut[i, -h:, j] for j in range(fut.shape[-1])}
+        if cov:
+            d["past_covariates"] = cov
+        out.append(d)
+    return out
+
+
+class Chronos3:
+    """amazon/chronos-3-* (chronos-forecasting 3.x): known and past covariates, any quantile level."""
+    mps = False
+
+    def load(self, hub, device):
+        from chronos import BaseChronosPipeline
+        self.pipe = BaseChronosPipeline.from_pretrained(hub, device_map=device)
+
+    def predict(self, target, past, fut, h, levels):
+        q, _ = self.pipe.predict_quantiles(dicts(target, past, fut, h), prediction_length=h, quantile_levels=levels)
+        return torch.stack(q)  # (B, C, h, N)
+
+
+class IAmTime:
+    """anishsaha/iAmTime-*-forecast (github anishsaha12/iamtime, installed without its deps): known and past
+    covariates, any quantile level. Built and loaded by hand: transformers 5's from_pretrained re-initialises its
+    embeddings and leaves its non-persistent buffers (quantiles, rope inv_freq) unset, which forecasts nonsense with
+    no error (checked against transformers 4.57: same weights, MAE 0.22 vs 2.55 on a sine)."""
+    mps = True
+
+    def load(self, hub, device):
+        from huggingface_hub import hf_hub_download
+        from iAmTime.model import iAmTimeModel
+        from iAmTime.pipeline import iAmTimePipeline
+        from safetensors.torch import load_file
+        from transformers import AutoConfig
+        m = iAmTimeModel(AutoConfig.from_pretrained(hub))
+        m.load_state_dict(load_file(hf_hub_download(hub, "model.safetensors")), strict=True)
+        self.pipe = iAmTimePipeline(model=m.to(device).eval())
+
+    def predict(self, target, past, fut, h, levels):
+        b, _, c = target.shape  # univariate: each component is its own window, with the same covariates
+        flat = target.permute(0, 2, 1).reshape(b * c, -1, 1)
+        rep = (lambda x: None if x is None else x.repeat_interleave(c, 0))
+        q, _ = self.pipe.predict_quantiles(dicts(flat, rep(past), rep(fut), h), prediction_length=h,
+                                           quantile_levels=levels)
+        q = torch.stack(list(q)) if isinstance(q, (list, tuple)) else torch.as_tensor(q)
+        return q.reshape(b, c, h, len(levels))
+
+
+class Toto2:
+    """Datadog/Toto-2.0-* (toto-2): no covariates (Datadog plans them), its 9 levels 0.1..0.9."""
+    mps = True
+
+    def load(self, hub, device):
+        from toto2 import Toto2Model
+        self.net = Toto2Model.from_pretrained(hub).to(device).eval()
+
+    def predict(self, target, past, fut, h, levels):
+        x = target.permute(0, 2, 1).to(next(self.net.parameters()).device)  # (B, C, L), forecast jointly
+        mask = ~torch.isnan(x)
+        q = self.net.forecast({"target": torch.nan_to_num(x), "target_mask": mask,
+                               "series_ids": torch.zeros(x.shape[:2], dtype=torch.long, device=x.device)},
+                              horizon=h, has_missing_values=bool((~mask).any()))  # (Q, B, C, h)
+        return pick(q.permute(1, 2, 3, 0), self.net.output_head.knots, levels)
+
+
+class Timestral:
+    """mistralai/Timestral-* (github mistralai/timestral): known and past covariates, its 21 levels."""
+    mps = False
+
+    def load(self, hub, device):
+        from timestral import TimestralForecaster
+        self.f = TimestralForecaster.from_pretrained(hub, device=device)
+
+    def predict(self, target, past, fut, h, levels):
+        out = self.f.forecast(target.permute(0, 2, 1), prediction_length=h,
+                              past_covariates=None if past is None else past.permute(0, 2, 1),
+                              known_covariates=None if fut is None else fut.permute(0, 2, 1))
+        return pick(torch.as_tensor(out.quantiles), out.quantile_levels, levels)  # (B, C, h, N)
+
+
+class CiProto:
+    """ContinuousIntelligence/ci-proto (continuousintelligence): known and past covariates, its 9 levels 0.1..0.9.
+    One window per call: in one call ci-proto treats the rows as series of one panel and pools them (its TTA)."""
+    mps = False
+
+    def load(self, hub, device):
+        from continuousintelligence import load_model
+        self.f = load_model(hub, device=device)
+
+    def predict(self, target, past, fut, h, levels):
+        out = []
+        for i in range(target.shape[0]):  # ponytail: a loop over windows; batch them if ci-proto gets slow
+            q = self.f.forecast(target[i].T, horizon=h,
+                                past_covariates=None if past is None else past[i].T,
+                                future_covariates=None if fut is None else fut[i].T)  # (C, Q, h)
+            out.append(q.permute(0, 2, 1))
+        return pick(torch.stack(out), self.f.quantiles.tolist(), levels)
+
+
+class _Module(PLForecastingModule):
+    def __init__(self, backend, hub, **kwargs):
+        super().__init__(**kwargs)
+        self.backend, self.hub, self.device_type = backend, hub, None
+        self._load("cpu")  # the trainer, and so the device, comes later (configure_model)
+        self._levels = self.likelihood.quantiles if self.likelihood else [0.5]
+        self._h = (self.output_chunk_length or 0) + self.output_chunk_shift
+
+    def _load(self, device):
+        # ponytail: Chronos-3 and Timestral compute in float64, which Apple's GPU lacks, and ci-proto takes cpu or
+        # cuda only: on mps they run on the CPU (the GPU slot is still held); a backend with mps = True uses it
+        dev = "cpu" if device == "mps" and not self.backend.mps else device
+        with torch.device(dev):  # configure_model runs under Lightning's default device (the trainer's)
+            self.backend.load(self.hub, dev)
+        self.device_type = device
+
+    def configure_model(self):
+        if self._trainer is not None and self.trainer.strategy.root_device.type != self.device_type:
+            self._load(self.trainer.strategy.root_device.type)
+
+    @torch.no_grad()
+    def forward(self, x_in: PLModuleInput) -> PLModuleOutput:
+        target, past = x_in.past_target, x_in.past_covariates  # (B, L, C), (B, L, X)
+        fut = None
+        if x_in.future_covariates is not None:  # known covariates over L + S + T; the output shift has none
+            gap = torch.full((target.shape[0], self.output_chunk_shift, x_in.future_covariates.shape[-1]), float("nan"),
+                             device=target.device, dtype=target.dtype)
+            fut = torch.cat((x_in.historic_future_covariates, gap, x_in.future_covariates), dim=1)
+        cpu = (lambda x: None if x is None else x.detach().float().cpu())  # packages move inputs to their device
+        q = self.backend.predict(cpu(target), cpu(past), cpu(fut), self._h, self._levels)  # (B, C, S + T, N)
+        q = torch.as_tensor(q).to(device=target.device, dtype=target.dtype).permute(0, 2, 1, 3)
+        return PLModuleOutput(prediction=q[:, self.output_chunk_shift:])
+
+
+class _Model(FoundationModel):
+    backend, hub_default, covariates = None, None, True
+
+    def __init__(self, input_chunk_length, output_chunk_length, output_chunk_shift=0, likelihood=None,
+                 hub_model_name=None, **kwargs):
+        if kwargs.get("enable_finetuning"):
+            raise ValueError(f"{type(self).__name__}: zero-shot only, no fine-tuning")
+        self._hub = hub_model_name or self.hub_default
+        super().__init__(**kwargs)
+
+    @property
+    def supports_past_covariates(self):
+        return self.covariates
+
+    @property
+    def supports_future_covariates(self):
+        return self.covariates
+
+    def _create_model(self, train_sample: TorchTrainingSample) -> PLForecastingModule:
+        return _Module(self.backend(), self._hub, **self.pl_module_params)
+
+
+class Chronos3Model(_Model):
+    backend, hub_default = Chronos3, "amazon/chronos-3-base"
+
+
+class Toto2Model(_Model):
+    backend, hub_default, covariates = Toto2, "Datadog/Toto-2.0-1B", False
+
+
+class IAmTimeModel(_Model):
+    backend, hub_default = IAmTime, "anishsaha/iAmTime-base-forecast"
+
+
+class TimestralModel(_Model):
+    backend, hub_default = Timestral, "mistralai/Timestral-209M"
+
+
+class CiProtoModel(_Model):
+    backend, hub_default = CiProto, "ContinuousIntelligence/ci-proto"
