@@ -265,6 +265,15 @@ def test_learned_ensemble_with_a_short_series(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
 
 
+def test_no_series_long_enough_gets_the_fallback_with_target_steps(tmp_path):
+    # every series (48 points) is shorter than the model needs (60 lags): the training list is empty, so the target
+    # steps (a Scaler, as the zero run gives neural models) must not run on it; every series gets the fallback forecast
+    fc, m = window(tmp_path, {"model": {"class": "LinearRegressionModel", "params": {"lags": 60}},
+                              "target": [{"darts": {"class": "Scaler"}}]})
+    assert m.method.str.startswith("fallback: history").all(), m
+    assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
+
+
 def test_random_forest_uses_all_cores_unless_told(tmp_path, monkeypatch):
     sys.path.insert(0, str(HERE))
     import forecast

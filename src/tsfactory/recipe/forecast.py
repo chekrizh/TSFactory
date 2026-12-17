@@ -563,6 +563,8 @@ def run_member(spec, data, meta, ctx):
             if good and all(u[kind] is not None for u in good):
                 for u, c in zip(good, Scaler().fit_transform([u[kind] for u in good])):
                     u[kind] = c
+    if not good:  # no series long enough (an early window): nothing to fit, so no target or covariate step runs on
+        tsteps, csteps = [], []  # an empty list (a fitted step, Scaler, fails on it); every series gets the fallback
     ys, states = [u["y"] for u in good], []
     for n, sp in tsteps:  # target transform (stages/target.py), inverted in reverse order below
         ys, st = target_stage.STEPS[n][0](ys, good, sp, ctx)
