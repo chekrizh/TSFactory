@@ -109,3 +109,37 @@ def test_plan_of_reads_the_windows_a_score_was_computed_on(tmp_path):
     assert plan_of(r) == (("2024-01-01 00:00:00",), ())
     r.write_text('{"valid_score": 1.0}')  # a result from before the window plan: unknown, never a mismatch
     assert plan_of(r) is None and plan_of(tmp_path / "missing.json") is None
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_after_zero_only_no_commit_lands_while_a_run_starts(tmp_path, monkeypatch, parallel):
+    """Issue #13: every zero run already done (`tsf train --zero-only` before), so the free branches' folders and
+    configs are committed at once. AutoHelix refuses a run whose checkout moved between the run's start and its
+    baseline: every such commit has to land before the first run starts."""
+    t = tmp_path / "t"
+    git(tmp_path, "init", "-q", "t")
+    for k, v in (("user.email", "t@t"), ("user.name", "t")):
+        git(t, "config", k, v)
+    (t / ".tsf").mkdir()
+    (t / "f").write_text("0\n")
+    git(t, "add", "-A")
+    git(t, "commit", "-qm", "task")
+
+    def free_start(t_, branch, metric):
+        (t / f"{branch}.yaml").write_text("config\n")
+        cli.commit(t, f"Free branch {branch}: its folder and config", f"{branch}.yaml")
+        return True
+
+    def autohelix_run(t_, env, f, a, **kw):  # AutoHelix: the tip at the run's start must still be HEAD at its baseline
+        with kw["lock"]:
+            tip = git(t, "rev-parse", "HEAD")
+        time.sleep(0.3)
+        return int(git(t, "rev-parse", "HEAD") != tip)
+
+    monkeypatch.setattr(cli, "custom_zero_run", lambda *x: True)
+    monkeypatch.setattr(cli, "zero_best", lambda t_, f: "done")
+    monkeypatch.setattr(cli, "zero_run", lambda t_, env, f, lk=None: time.sleep(0.05) or True)  # reads its results
+    monkeypatch.setattr(cli, "free_start", free_start)
+    monkeypatch.setattr(cli, "autohelix_run", autohelix_run)
+    todo, failed = cli.branches(t, t, args(parallel=parallel), ["foundation", "trees"], "MASE")
+    assert todo == [cli.CUSTOM_BRANCH, "foundation", "trees", "free-par"] and failed == []

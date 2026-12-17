@@ -864,6 +864,14 @@ def branches(t: Path, env: Path, a, fams: list, metric: str):
     from concurrent.futures import ThreadPoolExecutor
 
     lock, ready, zero = threading.Lock(), queue.Queue(), {"unscored": [], "error": None}
+    held = []  # branches ready to start, held back while this thread's next commit comes at once
+
+    def release():
+        """AutoHelix refuses a run whose checkout moved between the run's start and its baseline, a gap the lock does not
+        cover: so a branch starts only once the commits that follow at once are made (the free branches' folders and
+        configs), or before a zero run that has to compute (minutes before its commit)."""
+        while held:
+            ready.put(held.pop(0))
 
     def zeros():
         try:
@@ -871,20 +879,23 @@ def branches(t: Path, env: Path, a, fams: list, metric: str):
                 with lock:  # --family: only those families
                     custom = free_start(t, CUSTOM_BRANCH, metric)
                 if custom:
-                    ready.put(CUSTOM_BRANCH)  # first: its zero run is one forecast, not a family's every model
+                    held.append(CUSTOM_BRANCH)  # first: its zero run is one forecast, not a family's every model
             for f in fams:
+                if not zero_best(t, f):
+                    release()
                 if zero_run(t, env, f, lock):
-                    ready.put(f)
+                    held.append(f)
                 else:
                     zero["unscored"].append(f)
             if len(zero["unscored"]) < len(fams) and not getattr(a, "no_free", False) and not a.family:
                 with lock:  # --family: only those families
                     free = free_start(t, "free-par", metric)
                 if free:
-                    ready.put("free-par")
+                    held.append("free-par")
         except BaseException as e:  # noqa: BLE001 -- raised in the caller, once the branches started so far have ended
             zero["error"] = e
         finally:
+            release()
             ready.put(None)
 
     parallel = getattr(a, "parallel", False)
