@@ -4,6 +4,14 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.10.2 — Missing actuals in D-wabi-TSF (2026-12-18)
+
+- kit/dwabi_tsf.py runs when a validation window has rows without an actual (weeks with no observation): those rows
+  weigh nothing in the share fit and its leave-one-window-out refits, as `metrics.series_error` and kit/pool.py leave
+  them out of the scores, and a series' weight is its metric over its known rows. Before, one missing actual made the
+  window's loss NaN and the fit stopped with an IndexError, so no `recipes/dwabi_tsf.yaml` was written. Tasks without
+  missing actuals get byte-identical shares and scores.
+
 ## 0.10.1 — One value in tune (2026-12-18)
 
 - `tune.space` takes a single value written without a list, as `model.params.trend: null` or `damped: false`: it is a
