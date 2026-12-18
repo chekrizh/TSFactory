@@ -4,6 +4,15 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.11 — Lock by architecture (2026-12-18)
+
+- `tsf setup` (and any command that builds the shared environment) checks the machine against the lock before
+  building. The Mac lock is for arm64 only. On an x86_64 Python on a Mac it now stops at once with what to do (issue #1):
+  under Rosetta on Apple Silicon (an x86_64 uv or Homebrew), how to reinstall tsf on an arm64 uv and Python; on an
+  Intel Mac, that tsf has no lock for it. Both mention TSF_LOCK. Before, uv failed after a while with a resolver error
+  about numba. TSF_LOCK still overrides the check, an environment already built is used as it is, and Linux is
+  unchanged.
+
 ## 0.9.10 — Forecast as validated (2026-12-18)
 
 - `tsf forecast` (kit/forecast_new.py) accepts empty cells in a known column's future when that column has empty
