@@ -13,7 +13,8 @@ series, step and target (kit/pool.py blends the forecasts of every attempt; it r
 Windows: kit/validation_windows.py chooses them (the `validation` section of settings.yaml; default the last 13, one
 horizon apart, the last ending at history_end; task.json validation.cutoffs when the request fixed them). The score is
 the mean over windows, weighted when the settings weight recent windows.
-Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides it; default half the cores, at most 4).
+Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides it; default from this machine: the
+first window alone, then as many as half the cores and half the free memory hold at its peak).
 With more, each forecast.py gets cores // parallel_windows cores ($TSF_CORES), its output is shown when its window is
 scored, the windows are scored in date order as before, and one failed window stops the others.
 Usage: python kit/validate.py [--windows N] [--inner]   (from the task folder)      (N: only the last N windows)
@@ -31,6 +32,7 @@ import argparse
 import contextlib
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -43,6 +45,7 @@ HERE = Path(__file__).resolve().parent  # kit/; data/, output/ and the recipe ar
 
 import numpy as np
 import pandas as pd
+import psutil
 import settings
 import validation_windows
 import yaml
@@ -252,19 +255,30 @@ def tuned_with_timeout(path):
     return bool((cfg.get("tune") or {}).get("timeout")) or any(tuned_with_timeout(p) for p in subs)
 
 
-# Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides); 1 = one after another, null =
-# half the cores, at most 4. With more than 1, each forecast.py gets its share of the cores ($TSF_CORES, which
-# forecast.py reads before its libraries).
-auto = max(1, min(4, (settings.load()["cores"] or os.cpu_count() or 1) // 2))
-workers = max(1, min(n_win, int(os.environ.get("TSF_PARALLEL_WINDOWS") or settings.load()["parallel_windows"] or auto)))
-child_env = None
-if workers > 1:
-    share = max(1, (settings.load()["cores"] or os.cpu_count() or 1) // workers)
-    child_env = {**os.environ, "TSF_CORES": str(share)}
-    print(f"{workers} windows at once, {share} core(s) each", flush=True)
+# Windows at once: settings.yaml parallel_windows ($TSF_PARALLEL_WINDOWS overrides); 1 = one after another; null =
+# from this machine: the first window alone, then as many as the cores and the memory hold (fit_workers). With more
+# than 1, each forecast.py gets its share of the cores ($TSF_CORES, which forecast.py reads before its libraries).
+cores = settings.load()["cores"] or os.cpu_count() or 1
+fixed = os.environ.get("TSF_PARALLEL_WINDOWS") or settings.load()["parallel_windows"]
+workers = max(1, min(n_win, int(fixed))) if fixed else 1
+
+
+def fit_workers():
+    """Windows at once after the first one: at most half the cores, and as many as fit in half the free memory at
+    the first window's peak (its forecast.py's resident size)."""
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    by_memory = int(psutil.virtual_memory().available / 2 // max(peak, 1))
+    return max(1, min(n_win - 1, cores // 2, by_memory)), peak
+
+
+def side_by_side():
+    print(f"{workers} windows at once, {max(1, cores // workers)} core(s) each", flush=True)
     if not os.environ.get("FORECAST") and tuned_with_timeout(os.environ.get("RECIPE") or HERE / "train_config.yaml"):
         print("WARNING: the recipe tunes with a time limit (tune.timeout): windows run side by side are slower, so "
               "they may try fewer candidates than one by one, and the score may differ", flush=True)
+
+
+workers > 1 and side_by_side()
 running = {}  # window index -> (process, its output file or None, start time)
 signal.signal(signal.SIGTERM, lambda *_: (stop_all(), sys.exit(143)))  # no orphan forecast.py on a timeout
 
@@ -281,8 +295,9 @@ def launch(i):
     w = prepare(n_win - i, cuts[i])
     # one window at a time: its output goes straight to ours, as before; side by side: kept apart, shown in order
     log = tempfile.TemporaryFile() if workers > 1 else None  # noqa: SIM115 - closed by show()
+    env = {**os.environ, "TSF_CORES": str(max(1, cores // workers))} if workers > 1 else None
     proc = subprocess.Popen([sys.executable, os.environ.get("FORECAST") or str(HERE / "forecast.py"), str(w["wd"])],
-                            env=child_env, stdout=log, stderr=subprocess.STDOUT if log else None)
+                            env=env, stdout=log, stderr=subprocess.STDOUT if log else None)
     running[i] = (proc, log, time.time())
     return w
 
@@ -313,6 +328,10 @@ try:
                     show(log)
                     sys.exit(f"forecast.py failed on validation window w{n_win - j} (exit {proc.returncode})")
                 ended[j] = log
+                if not fixed and len(ended) == 1 and nxt < n_win:  # the first window has shown what one takes
+                    workers, peak = fit_workers()
+                    print(f"one window took {peak / 2**30:.1f} GB at its peak", flush=True)
+                    workers > 1 and side_by_side()
             if i not in ended:
                 time.sleep(0.05)
         show(ended.pop(i))

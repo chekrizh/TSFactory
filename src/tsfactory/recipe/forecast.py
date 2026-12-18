@@ -25,6 +25,20 @@ from pathlib import Path
 import settings as task_settings
 import yaml
 
+
+def _die_with_parent(parent=os.getppid()):
+    """A forecast whose caller is gone (validate.py, a stage, a shell: killed, crashed, its session restarted) is
+    nobody's: it exits instead of running on as an orphan, holding memory and cores."""
+    while True:
+        time.sleep(5)
+        if os.getppid() != parent:
+            os._exit(1)
+
+
+if os.getppid() != 1:
+    import threading
+    threading.Thread(target=_die_with_parent, daemon=True).start()
+
 # settings.yaml of the task (cwd), or $TSF_CORES: the share validate.py gives each of the windows it runs side by side;
 # set before the libraries read these variables
 CORES = int(os.environ.get("TSF_CORES") or 0) or task_settings.load()["cores"]
