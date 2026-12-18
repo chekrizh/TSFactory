@@ -4,6 +4,16 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.9.10 — Forecast as validated (2026-12-18)
+
+- `tsf forecast` (kit/forecast_new.py) accepts empty cells in a known column's future when that column has empty
+  cells in the history too: validation hands forecast.py such windows as they are and forecast.py fills them
+  (`series.fill`, the column's median), so the recipe was chosen on exactly that kind of input. It prints a note
+  with the columns and the number of cells. Before, it refused them ("supply them in the raw files"), so a recipe
+  validated on a promo column that is sometimes unknown could not forecast new data of the same shape (issue #3).
+- Still refused, as before: empty future cells in a column never empty in the history (likely an accident, e.g. a
+  broken join) and in estimate columns (`as_of`, `forecast`: validation replaces them, so it never saw such gaps).
+
 ## 0.9.9 — Stop takes its children (2026-12-17)
 
 - Stopping a run with `kill <pid>` (the pid `tsf status` shows) stops what it started too. Before, only the tsf
