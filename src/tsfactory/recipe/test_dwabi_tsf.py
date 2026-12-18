@@ -11,9 +11,9 @@ from metrics import wmedian
 T = pd.date_range("2024-01-01", periods=30, freq="D")
 
 
-def task(d, offsets, windows):
+def task(d, offsets, windows, missing=()):
     """A task with a zero run of these models (foundation family), each forecasting actual + its offset, on `windows`
-    validation windows of 3 steps; metric MAE."""
+    validation windows of 3 steps; metric MAE. missing: validation rows (positions) whose actual is not known."""
     (d / "data").mkdir(parents=True)
     pd.DataFrame({"id": "a", "t": T, "y": np.arange(30.0)}).to_csv(d / "data/history.csv", index=False)
     (d / "data/task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "t", "target_columns": ["y"],
@@ -24,13 +24,15 @@ def task(d, offsets, windows):
         rows.append(pd.DataFrame({"window": f"w{k}", "cut": T[cut], "id": "a", "timestamp": T[cut + 1:cut + 4],
                                   "step": [1, 2, 3], "target": "y", "actual": np.arange(cut + 1.0, cut + 4)}))
     base = pd.concat(rows, ignore_index=True)
+    forecast = base.actual.copy()
+    base.loc[list(missing), "actual"] = np.nan
     z = d / "zero/foundation"
     (z / "runs").mkdir(parents=True)
     (z / "recipes").mkdir()
     (z / "results.json").write_text("{}")
     for m, off in offsets.items():
         (z / "recipes" / f"{m}.yaml").write_text(f"model: {{class: {m}}}\n")
-        base.assign(forecast=base.actual + off).to_csv(z / "runs" / f"{m}.pool.csv", index=False)
+        base.assign(forecast=forecast + off).to_csv(z / "runs" / f"{m}.pool.csv", index=False)
     (d / "recipes").mkdir()
     dwabi_tsf.main(d)
     return json.loads((d / "pool/dwabi_tsf.json").read_text())
@@ -50,6 +52,15 @@ def test_roster_members_only_in_dwabi_order_and_shares_fit_on_four_windows(tmp_p
     assert w["zero-foundation-T0"] * 2 >= sum(w.values())
     rec = yaml.safe_load((tmp_path / "recipes/dwabi_tsf.yaml").read_text())
     assert rec["combine"] == "median" and rec["blend"][0]["recipe"] == "../zero/foundation/recipes/T0.yaml"
+
+
+def test_missing_actuals_drop_out_of_fit_and_scores(tmp_path):
+    # rows without an actual (in 3 of 4 windows; one window's first row) are left out of the share fit, of the
+    # leave-one-window-out fits and of every score, as metrics.series_error and kit/pool.py leave them out
+    r = task(tmp_path, {"Chronos-3": 3, "T0": 1, "TiRex-2": 2}, windows=4, missing=(0, 4, 5, 9))
+    full = task(tmp_path / "full", {"Chronos-3": 3, "T0": 1, "TiRex-2": 2}, windows=4)
+    assert r["equal_shares_score"] == 2 and r["in_sample_score"] == 1 and r["honest_score"] == 1
+    assert [m["weight"] for m in r["members"]] == [m["weight"] for m in full["members"]]
 
 
 def test_thin_evidence_keeps_equal_shares(tmp_path):

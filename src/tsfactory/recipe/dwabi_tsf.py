@@ -101,12 +101,14 @@ def main(root=Path(".")):
     for k in allw:
         units = [u for u in pool.units if u[0] == k]
         mass = []
-        for _, idx, a, y in units:
-            m = series_error(pool.metric if pool.metric in LINEAR else "WAPE", a, a + 1, y, pool.s) / len(a)
-            mass.append(np.full(len(a), m if np.isfinite(m) else 0.0))
-        mass = np.concatenate(mass) / max(1, sum(1 for x in mass if x[0] > 0))  # the mean over series, as the metric
+        for _, idx, a, y in units:  # a row without an actual weighs 0, as series_error leaves it out of the metric
+            known = np.isfinite(a)
+            m = series_error(pool.metric if pool.metric in LINEAR else "WAPE", a, a + 1, y, pool.s) / max(1, sum(known))
+            mass.append(np.where(known, m if np.isfinite(m) else 0.0, 0.0))
+        mass = np.concatenate(mass) / max(1, sum(1 for x in mass if x.any()))  # the mean over series, as the metric
         idx = np.concatenate([u[1] for u in units])
-        cost[k], const[k] = costs(pool.P[:, idx, 0].T, np.concatenate([u[2] for u in units]), mass)
+        a = np.concatenate([u[2] for u in units])
+        cost[k], const[k] = costs(pool.P[:, idx, 0].T, np.where(np.isfinite(a), a, 0.0), mass)
     alloc, prof = patterns(n)
 
     def score(w, k=None):
