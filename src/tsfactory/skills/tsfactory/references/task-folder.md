@@ -11,8 +11,8 @@ forecast/sales/
   prep.py, PREP.md    data preparation and one line per decision with its source
   data/               history.csv, future.csv, static.csv, task.json (the passport)
   zero/<family>/      zero run: every model of the family with defaults (zero/custom_baseline/: the custom baseline)
-  recipes/<family>.yaml   each family's current recipe (recipes/pool.yaml: the pool's blend, pool/; recipes/dwabi.yaml:
-                      D-wabi's median, pool/dwabi.json; recipes/ensemble.yaml: the ensemble branch, from the better)
+  recipes/<family>.yaml   each family's current recipe (recipes/pool.yaml: the pool's blend, pool/; recipes/dwabi_tsf.yaml:
+                      D-wabi-TSF's median, pool/dwabi_tsf.json; recipes/ensemble.yaml: the ensemble branch, from the better)
   free_par/           the free branch's own forecasting code (forecast.py, recipe.yaml, anything they add)
   custom_baseline/    the custom baseline (`tsf custom-baseline`): an existing solution, the bar to beat; never edited
   custom_baseline_branch/   its branch's copy, which that branch improves

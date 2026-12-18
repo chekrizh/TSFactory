@@ -46,8 +46,9 @@ def numbers(v, H, S, L):
 
 # Models that take no future covariates, so no calendar (checked in darts 0.48): TimesFM2p5Model and PatchTSTFMModel
 # (supports_future_covariates False), NHiTSModel, NBEATSModel, TCNModel, TransformerModel (past covariates only),
-# NeuralForecastModel (PatchTST: no future exogenous). The others of zero_models.yaml take them.
-NO_FUTURE = {"TimesFM2p5Model", "PatchTSTFMModel", "NHiTSModel", "NBEATSModel", "TCNModel", "TransformerModel",
+# NeuralForecastModel (PatchTST: no future exogenous), Toto2Model (foundation_models.py: no covariates yet). The others
+# of zero_models.yaml take them.
+NO_FUTURE = {"TimesFM2p5Model", "PatchTSTFMModel", "Toto2Model", "NHiTSModel", "NBEATSModel", "TCNModel", "TransformerModel",
              "NeuralForecastModel"}
 
 

@@ -168,7 +168,7 @@ runs when at least one of its models in `kit/zero_models.yaml` (the packaged
 one before `tsf init`) is allowed, and, with `--family`, only the families
 named. The free agent adds one run unless `--no-free` or `--family` is given
 (`--family` means no free branch). The ensemble agent runs after the pool and
-improves the better blend (the pool, or D-wabi's median of the pretrained
+improves the better blend (the pool, or D-wabi-TSF's median of the pretrained
 models), no new models, with
 the same attempts, `--cost` and `--time`, and adds one run unless
 `--no-ensemble` or `--family` is given. `--zero-only` means no agent runs at all, so no agent money.
@@ -378,11 +378,10 @@ fewer cores or for all agents at once. tsf runs on any machine and its defaults
 already take every core; a deadline is a reason to say the time looks short and
 offer "all at once", not to choose it.
 
-On a powerful machine (10 or more cores, memory to spare) say once that
-validation windows can run side by side: `parallel_windows: 4` in the task's
-settings.yaml (or `TSF_PARALLEL_WINDOWS=4`) made a 13-window check about 2.5x
-faster, the same scores for statistical and tree models. Set it only when the
-person says yes, before the zero run.
+Validation windows run side by side by default (the first window alone, then as many
+as half the cores and half the free memory hold at its peak; 4 made a 13-window check about 2.5x faster, the same scores for statistical
+and tree models). On a machine short of memory, `parallel_windows: 1` in the
+task's settings.yaml (or `TSF_PARALLEL_WINDOWS=1`) runs them one by one.
 
 ## Training
 
@@ -412,7 +411,7 @@ When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
 zero run's model, a branch iteration, the ensemble branch: a blend of earlier
-forecasts (pool/POOL.md, pool/dwabi.json; its start scored leaving one window
+forecasts (pool/POOL.md, pool/dwabi_tsf.json; its start scored leaving one window
 out, an accepted step on the validation windows, optimistic), or a free branch:
 its folder of code) and which branches ran
 idle: an idle

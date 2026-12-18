@@ -139,7 +139,7 @@ class Pool:
 
     def scores(self, w: np.ndarray, only=None, f=None) -> np.ndarray:
         """Per window, the metric of the weighted mean of the members (weights w; or of the forecast f, rows x
-        columns, e.g. kit/dwabi.py's median); nan for windows not in `only`."""
+        columns, e.g. kit/dwabi_tsf.py's median); nan for windows not in `only`."""
         f = np.tensordot(w / w.sum(), self.P, axes=1) if f is None else f  # rows x (point, quantiles)
         errs = [[] for _ in self.windows]
         for k, idx, a, y in self.units:

@@ -1,4 +1,4 @@
-"""The free and ensemble branches: tsf train runs the family branches and free-par, then the pool and D-wabi, then
+"""The free and ensemble branches: tsf train runs the family branches and free-par, then the pool and D-wabi-TSF, then
 the ensemble branch (AutoHelix mocked); a pool champion keeps its script members' folders; reproduce runs a script
 champion; the ensemble branch's accepted step competes as a branch."""
 import argparse
@@ -30,10 +30,10 @@ def add_run(t, name, scores, k=9):
 
 
 def add_dwabi(t, honest):
-    (t / "recipes/dwabi.yaml").write_text(yaml.safe_dump({"blend": [
+    (t / "recipes/dwabi_tsf.yaml").write_text(yaml.safe_dump({"blend": [
         {"recipe": "../pool/members/m1.yaml", "weight": 3}, {"recipe": "../pool/members/m2.yaml", "weight": 1}],
         "combine": "median"}))
-    (t / "pool/dwabi.json").write_text(json.dumps({"honest_score": honest, "in_sample_score": 0.8,
+    (t / "pool/dwabi_tsf.json").write_text(json.dumps({"honest_score": honest, "in_sample_score": 0.8,
                                                   "members": [{"name": "m1"}, {"name": "m2"}]}))
 
 
@@ -41,7 +41,7 @@ def test_train_order_families_and_free_par_then_pool_dwabi_then_ensemble(tmp_pat
     t = make_task(tmp_path / "t", ZERO, {}, {"seasonal_naive": 1.68})
     family_config(t)
     (t / "kit/pool.py").write_text("")
-    (t / "kit/dwabi.py").write_text("")
+    (t / "kit/dwabi_tsf.py").write_text("")
     calls, real_sh = [], cli.sh
 
     def sh(*cmd, **kw):
@@ -50,7 +50,7 @@ def test_train_order_families_and_free_par_then_pool_dwabi_then_ensemble(tmp_pat
             if not (t / "pool").exists():
                 add_pool(t, honest=1.1)
             return None
-        if f"{cli.KIT}/dwabi.py" in cmd:
+        if f"{cli.KIT}/dwabi_tsf.py" in cmd:
             calls.append("dwabi")
             add_dwabi(t, honest=1.05)  # better than the pool's 1.1: the ensemble branch starts from it
             return None
@@ -67,10 +67,10 @@ def test_train_order_families_and_free_par_then_pool_dwabi_then_ensemble(tmp_pat
     assert cfg["scope"]["editable"] == ["free_par/"] and cfg["agent"]["model"] == "m"
     assert not any("stage_gate" in str(g) for g in cfg["gates"])
     assert "FORECAST=free_par/forecast.py" in cfg["gates"][0]["command"] and "MASE" in cfg["goal"]
-    assert (t / "recipes/ensemble.yaml").read_text() == (t / "recipes/dwabi.yaml").read_text()
+    assert (t / "recipes/ensemble.yaml").read_text() == (t / "recipes/dwabi_tsf.yaml").read_text()
     cfg = yaml.safe_load((t / "autohelix/ensemble/config.yaml").read_text())
     assert cfg["scope"]["editable"] == ["recipes/ensemble.yaml"] and cfg["agent"]["model"] == "m"
-    assert "FAMILY=ensemble" in cfg["gates"][0]["command"] and "D-wabi" in cfg["goal"] and "{start}" not in cfg["goal"]
+    assert "FAMILY=ensemble" in cfg["gates"][0]["command"] and "D-wabi-TSF" in cfg["goal"] and "{start}" not in cfg["goal"]
     calls.clear()  # --no-free: no free-par, the ensemble branch still runs
     cli.train(t, tmp_path, argparse.Namespace(**{**vars(a), "no_free": True}))
     assert "pool" in calls and "free-par" not in calls and calls[-1] == "ensemble"
@@ -87,13 +87,13 @@ def test_ensemble_branch_step_is_champion_else_its_start(tmp_path):
     cli.report(t)  # no ensemble run: its start, the better blend (the pool), on its honest score
     s = json.loads((t / "champion/score.json").read_text())
     assert (s["family"], s["source"], s["honest_score"]) == ("ensemble", "pool", 1.1)
-    (t / "recipes/ensemble.yaml").write_text((t / "recipes/dwabi.yaml").read_text())
+    (t / "recipes/ensemble.yaml").write_text((t / "recipes/dwabi_tsf.yaml").read_text())
     add_run(t, "ensemble", [0.95])
     out = cli.report(t)
     s = json.loads((t / "champion/score.json").read_text())
     assert (s["family"], s["source"], s["valid_score"]) == ("ensemble", "ensemble", 0.95)
     assert yaml.safe_load((t / "champion/recipe.yaml").read_text())["combine"] == "median"
-    assert "optimistic" in out and "D-wabi" in out
+    assert "optimistic" in out and "D-wabi-TSF" in out
 
 
 def test_pool_champion_copies_its_script_members_folders(tmp_path):

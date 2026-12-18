@@ -44,7 +44,7 @@ runs it instead of kit/forecast.py when `$FORECAST` names it. So does the custom
 ## Validation output (validate.py → AutoHelix gates, pool)
 `output/valid_results.json`: the score (`valid_score`), `forecast_changed` (0 when the forecasts moved less than
 metrics.MOVE_MIN from the last accepted step's), baselines, noise check, error analysis. `output/pool.csv`: every
-window's forecast and actual per series, step and target; kit/pool.py and kit/dwabi.py blend these after the branches.
+window's forecast and actual per series, step and target; kit/pool.py and kit/dwabi_tsf.py blend these after the branches.
 
 ## What each agent may change
 - Prep agent: `prep.py` and `PREP.md`.

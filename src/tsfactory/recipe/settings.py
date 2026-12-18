@@ -11,22 +11,25 @@ from pathlib import Path
 
 import yaml
 
-PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"}
+PERMISSIVE = {"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause",
+              "ci-proto Code and Model Licence 1.0",  # Apache-2.0 plus attribution in external products (THIRD_PARTY_MODELS.md)
+              "OpenMDW-1.1"}  # Linux Foundation's open model licence: use, modify, distribute without restriction
 VALIDATION = {  # validation_windows.py explains each key; a task's settings.yaml may set any of them
     "checks": {"scheme": "last", "windows": 13, "step": None, "weights": "equal", "half_life": None, "exclude": [],
                "function": None},
     "agent": {"scheme": "last", "windows": "auto", "step": None, "weights": "equal", "half_life": None, "exclude": [],
               "function": None}}
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
-           "parallel_windows": 1, "validation": VALIDATION}
+           "parallel_windows": None, "validation": VALIDATION}
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
 # allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
 #   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
 # cores: CPU cores one model may take (null: all). target_score: a branch stops once its validation score is at or
-#   below it (null: no such stop). parallel_windows: validation windows forecast at once (1: one after another); each
-#   gets its share of the cores (cores, or all, divided by it); $TSF_PARALLEL_WINDOWS overrides it. On a powerful
-#   machine (10 or more cores, memory to spare) try 4: a 13-window check ran about 2.5x faster, same scores (a torch
-#   model on the CPU moves slightly with fewer cores).
+#   below it (null: no such stop). parallel_windows: validation windows forecast at once (null: from the
+#   machine, the first window alone, then as many as half the cores and half the free memory hold at its peak; 1: one
+#   after another); each gets its share of the cores (cores, or all, divided by it);
+#   $TSF_PARALLEL_WINDOWS overrides it. 4 made a 13-window check about 2.5x faster, same scores (a torch model on the
+#   CPU moves slightly with fewer cores; a recipe that tunes with a time limit may try fewer candidates).
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
 #   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).

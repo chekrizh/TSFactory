@@ -6,6 +6,10 @@ statsforecast 2.0.1, statsmodels 0.15.0, prophet 1.5.0, scikit-learn 1.9.1, **ne
 huggingface_hub 2.5.0, **optuna 5.1.0, ray 2.60.1**, tirex-2 0.5.0, tfc-t0 0.6.1. Not installed: `tirex-ts`
 → TiRexModel (v1) is a `NotImportedModule` stub; TiRex2Model and T0Model work.
 Weights of Chronos-2, TimesFM-2.5, TimesFM-3, TiRex-2, T0 and PatchTST-FM download to the Hugging Face cache on first use.
+Not in Darts, wrapped by kit/foundation_models.py as darts FoundationModels (zero-shot, QuantileRegression over the
+model's own levels): Chronos3Model (chronos-forecasting 3.0, P + F, any level), Toto2Model (toto-2 2.0, no covariates,
+0.1..0.9), IAmTimeModel (iamtime 0.1.0, P + F, any level), CiProtoModel (continuousintelligence 0.3.0, P + F, 0.1..0.9),
+TimestralModel (timestral, P + F, 21 levels as Chronos-2), SimonsModel (simons-forecasting 0.1.4, F only, 0.1..0.9). `hub_model_name` picks another size.
 
 Tags: **[I]** = verified in the installed 0.48.1 (signature, property, source, docstring) or by running it there
 (probe: 200 hourly series x ~476 points, a laptop CPU, `accelerator=cpu`; times are relative). **[D]** = docs/docstring text not

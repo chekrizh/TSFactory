@@ -209,8 +209,8 @@ A member is `{recipe: <path>, weight}` (a recipe of its own, run in the same for
 ensemble and post steps; not a blend itself) or `{script: <path>, weight}` (`python <path> WINDOW_DIR` on a copy of
 the window, writing forecast.csv there in forecast.py's format). Paths are relative to the blend file's folder;
 weights need not sum to 1. `tsf train` writes one after the branches, recipes/pool.yaml (kit/pool.py, pool/POOL.md):
-a greedy ensemble over every attempt of every branch and every zero-run model, and recipes/dwabi.yaml (kit/dwabi.py,
-pool/dwabi.json): the weighted median of the pretrained models, D-wabi's rule. The ensemble branch edits
+a greedy ensemble over every attempt of every branch and every zero-run model, and recipes/dwabi_tsf.yaml (kit/dwabi_tsf.py,
+pool/dwabi_tsf.json): the weighted median of the pretrained models, D-wabi's rule. The ensemble branch edits
 recipes/ensemble.yaml, a blend that starts as the better of the two. Inside one recipe, `ensemble` (above) is the
 tool; a family branch's agent does not write `blend`.
 
@@ -240,8 +240,10 @@ Zero-shot by default (fit is instant; fine-tuning is `enable_finetuning` and cos
 range `[min, max]`; `output_chunk_length` up to the model's limit (see the reference); TimesFM-2.5 needs
 `use_longer_projection_head: true` for `output_chunk_length` above 128. Cost grows with context length, number of
 series and number of covariates: on thousands of series cap the context (`input_chunk_length: [16, 512]`). Weights in the cache: Chronos2Model (amazon/chronos-2), TimesFM2p5Model, TimesFM3Model (pass
-`accept_license: true`; the licence is non-commercial), TiRex2Model, T0Model, PatchTSTFMModel. Fine-tuning them on
-the window's past is possible (see the reference).
+`accept_license: true`; the licence is non-commercial), TiRex2Model, T0Model, PatchTSTFMModel; and, through their own packages (kit/foundation_models.py, zero-shot only):
+Chronos3Model, Toto2Model (no covariates), IAmTimeModel, CiProtoModel, TimestralModel (non-permissive licence),
+SimonsModel (known covariates only). Fine-tuning the
+Darts ones on the window's past is possible (see the reference).
 
 ## Behaviour to know
 

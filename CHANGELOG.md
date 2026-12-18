@@ -4,6 +4,20 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.10.0 — New foundation models (2026-12-18)
+
+- New pretrained models in the zero run, through their own packages (kit/foundation_models.py): Chronos-3, Toto-2,
+  iAmTime, ci-proto, Simons; Timestral and TimesFM-3 too, off unless `--allow-noncommercial` (non-commercial weights).
+  On a Mac, Chronos-3, Timestral, ci-proto and Simons run on the CPU (no float64 on Apple's GPU) and take no GPU slot.
+- D-wabi becomes D-wabi-TSF (kit/dwabi_tsf.py, recipes/dwabi_tsf.yaml, pool/dwabi_tsf.json): D-wabi's weighted-median
+  rule over our roster of seven whose weights are all free for commercial use: T0, ci-proto, Simons, TiRex-2,
+  TimesFM-2.5, Chronos-3, Toto-2. On 4 fev-bench tasks its test MASE is 10.8% below D-wabi's roster (geometric mean),
+  lower on each task.
+- Validation windows run side by side by default, sized from the machine: the first window alone, then as many at
+  once as half the cores and half the free memory hold at that window's peak (settings.yaml `parallel_windows` or
+  TSF_PARALLEL_WINDOWS fixes the number).
+- kit/forecast.py exits when the process that started it dies, so a crashed caller leaves no forecasts running.
+
 ## 0.9.11 — Lock by architecture (2026-12-18)
 
 - `tsf setup` (and any command that builds the shared environment) checks the machine against the lock before

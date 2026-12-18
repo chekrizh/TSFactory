@@ -5,7 +5,7 @@ forecast; an agent prepares the data and writes the task passport, every model f
 run), then one agent branch per family (foundation, trees, neural, statistical) improves its recipe on validation
 windows; a step is kept only if it changes the forecasts and improves the validation score by at least 0.5%. A free
 branch, with any model and its own code, runs beside the family branches; then every attempt is blended (the pool, and
-D-wabi's weighted median of the pretrained models), and an ensemble branch improves the better of the two blends. The
+D-wabi-TSF's weighted median of the pretrained models), and an ensemble branch improves the better of the two blends. The
 result is the champion (the best recipe or code, from the zero run, a branch, the ensemble branch or the free branch)
 with a report that says whether it beats the simple baselines, and one command that reproduces its score. An existing
 solution (yours, a client's, an earlier run's) can be a custom baseline: a bar every result must beat, with a branch
@@ -22,7 +22,7 @@ The big picture, then the full map ([docs/map.html](docs/map.html), interactive:
 
 ![The big picture and the full map](docs/img/map-overview.gif)
 
-`tsf train`: zero run, family and free branches, pool and D-wabi, ensemble branch:
+`tsf train`: zero run, family and free branches, pool and D-wabi-TSF, ensemble branch:
 
 ![tsf train, step by step](docs/img/map-train.gif)
 
@@ -51,7 +51,7 @@ agent skill for every coding agent CLI it finds):
 Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
 libraries). By hand, the same steps:
 
-    uv tool install git+https://github.com/chekrizh/TSFactory@v0.9.11  # a release tag; without @tag: main
+    uv tool install git+https://github.com/chekrizh/TSFactory@v0.10.0  # a release tag; without @tag: main
     tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 
@@ -94,8 +94,8 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   another. A family's branch starts as soon as its own zero run is done, without waiting for the other families'.
   Torch models on the GPU (neural, foundation) take turns on it across everything tsf runs on the machine (zero
   runs, checks, the agents' tries of every task): `TSF_GPU_SLOTS` (default 1) of them at once; CPU models never wait.
-  `parallel_windows` in settings.yaml (or `TSF_PARALLEL_WINDOWS`, default 1) forecasts that many validation windows
-  at once, each with its share of the cores: on a powerful machine (10 or more cores) try 4, a 13-window check ran
+  `parallel_windows` in settings.yaml (or `TSF_PARALLEL_WINDOWS`; default from the machine: the first window alone, then as many as half the cores and half the free memory
+  hold at its peak; 1 = one after another) forecasts that many validation windows at once, each with its share of the cores: 4 made a 13-window check
   about 2.5x faster, the same scores for statistical and tree models (a neural model on the CPU moves slightly).
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
   them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
@@ -104,8 +104,8 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   was known before the history ends; RESULT.md lists every web address in `free_par/` for you to check.
   `--no-free` turns it off; `--family` runs no free branch.
 - Ensemble branch (on by default): after the pool, one more agent run (same `-n`, `--cost`, `--time`) improves
-  `recipes/ensemble.yaml`, which starts as the better (leaving one window out) of the pool's greedy blend and D-wabi's
-  weighted median (`kit/dwabi.py`, after [D-wabi](https://github.com/AbishekSriramulu/dwabi), MIT); it only changes
+  `recipes/ensemble.yaml`, which starts as the better (leaving one window out) of the pool's greedy blend and D-wabi-TSF's
+  weighted median (`kit/dwabi_tsf.py`, after [D-wabi](https://github.com/AbishekSriramulu/dwabi), MIT); it only changes
   the combination (members, weights, mean or median, per step range), no new models. `--no-ensemble` turns it off;
   `--family` runs none.
 - Custom baseline (`tsf custom-baseline DIR SRC [--note "what it is"]`, before `tsf train`): an existing solution in
@@ -151,7 +151,7 @@ Known limits:
 
 - `src/tsfactory/cli.py`: the `tsf` command; `entry.py`: bare `tsf`; `skill.py` and `skills/tsfactory/`: the agent skill
 - `src/tsfactory/recipe/`: the recipe kit (AutoHelix "Training a model", ml-recipe style): forecast.py and its
-  stages (stages/), validate.py, metrics, zero run, stage gate, attempts table, pool and D-wabi, forecast on new data,
+  stages (stages/), validate.py, metrics, zero run, stage gate, attempts table, pool and D-wabi-TSF, forecast on new data,
   the branch configs (*.tmpl), STRATEGY.md, MENU.md, tricks/ (one card per option), DARTS_REFERENCE.md, passport
   check, tests, lock files
 - `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)

@@ -25,6 +25,20 @@ from pathlib import Path
 import settings as task_settings
 import yaml
 
+
+def _die_with_parent(parent=os.getppid()):
+    """A forecast whose caller is gone (validate.py, a stage, a shell: killed, crashed, its session restarted) is
+    nobody's: it exits instead of running on as an orphan, holding memory and cores."""
+    while True:
+        time.sleep(5)
+        if os.getppid() != parent:
+            os._exit(1)
+
+
+if os.getppid() != 1:
+    import threading
+    threading.Thread(target=_die_with_parent, daemon=True).start()
+
 # settings.yaml of the task (cwd), or $TSF_CORES: the share validate.py gives each of the windows it runs side by side;
 # set before the libraries read these variables
 CORES = int(os.environ.get("TSF_CORES") or 0) or task_settings.load()["cores"]
@@ -67,7 +81,9 @@ def namespaces():
     import torch.nn
     from darts.utils import likelihood_models
     from pytorch_lightning import callbacks
-    spaces = [dm, dt, likelihood_models, torch.nn, callbacks]
+
+    import foundation_models  # pretrained models Darts does not have (Chronos-3, Toto-2, iAmTime, Timestral, ci-proto)
+    spaces = [dm, foundation_models, dt, likelihood_models, torch.nn, callbacks]
     try:
         from darts.utils.likelihood_models import (
             sklearn as lsk,  # regression-model likelihoods, if present
