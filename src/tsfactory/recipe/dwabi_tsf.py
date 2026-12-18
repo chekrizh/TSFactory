@@ -1,10 +1,10 @@
-"""D-wabi: the weighted median of the task's pretrained (foundation) models, a second blend beside kit/pool.py's.
+"""D-wabi-TSF: the factory's version of D-wabi, the weighted median of the task's pretrained (foundation) models, a
+second blend beside kit/pool.py's. Not D-wabi itself: D-wabi's rule, our roster (ROSTER below).
 A port of D-wabi's point rule (Abishek Sriramulu, github.com/AbishekSriramulu/dwabi, MIT; v0.1.2,
 src/dwabi/point_policy.py: _median_patterns, PointHistory._ordinal, center; its fev-bench entry, docs/FEV.md).
-Usage (from the task folder, after kit/pool.py): python kit/dwabi.py
-Members: D-wabi's fixed roster (t0-gamma, ci-proto, Timestral-209M, TiRex-2, TimesFM-3, Chronos-2, Toto-2.0-1B) that
-this task's zero run scored on the validation windows (zero/<family>/runs/<model>.pool.csv; our names mapped by
-NAMES), complete and distinct as in the pool; without Timestral, Chronos-3 in its seat (STAND_IN). Fewer than 2: nothing written.
+Usage (from the task folder, after kit/pool.py): python kit/dwabi_tsf.py
+Members: the models of ROSTER that this task's zero run scored on the validation windows
+(zero/<family>/runs/<model>.pool.csv), complete and distinct as in the pool. Fewer than 2: nothing written.
 The rule, as D-wabi's code: each member gets an integer share 0..3n of 3n shares (n members; equal = 3 each); the
 point is the first member value in sorted order whose cumulative shares reach half (metrics.wmedian). Of all share
 allocations only those giving different medians are kept, nearest-to-equal first. Fit on the windows' absolute
@@ -16,8 +16,8 @@ rule (the 3 best by quantile loss, plain median); here quantile columns take the
 Honest score: leave one window out as kit/pool.py (fit on the other windows, score the one left out, average).
 Window weights (settings.yaml validation.checks.weights: decay) weight the scores' means over windows, as kit/pool.py;
 the allocation is still chosen by D-wabi's rule above, which weighs windows equally.
-Writes recipes/dwabi.yaml (blend: [{recipe: ../zero/<family>/recipes/<model>.yaml, weight: shares}], combine: median)
-and pool/dwabi.json."""
+Writes recipes/dwabi_tsf.yaml (blend: [{recipe: ../zero/<family>/recipes/<model>.yaml, weight: shares}], combine: median)
+and pool/dwabi_tsf.json."""
 import json
 from itertools import combinations
 from pathlib import Path
@@ -27,11 +27,11 @@ import yaml
 from metrics import series_error, wmedian
 from pool import Pool, candidates
 
-ROSTER = ["t0-gamma", "ci-proto", "Timestral-209M", "TiRex-2", "TimesFM-3", "Chronos-2", "Toto-2.0-1B"]  # D-wabi order
-NAMES = {"T0": "t0-gamma", "Timestral": "Timestral-209M", "Toto-2": "Toto-2.0-1B"}  # ours -> D-wabi's, where they differ
-# Timestral is off unless the task allows non-permissive weights (its licence caps the user's revenue): then Chronos-3
-# takes its seat. A first choice; to be measured against iAmTime and six members (backlog item 1, 17.12.2026).
-STAND_IN = {"Chronos-3": "Timestral-209M"}
+# D-wabi's seven (t0-gamma, ci-proto, Timestral-209M, TiRex-2, TimesFM-3, Chronos-2, Toto-2.0-1B) with every member's
+# weights free for commercial use: Simons for Timestral, TimesFM-2.5 for TimesFM-3 (both non-commercial), Chronos-3 for
+# Chronos-2. Chosen on 4 fev-bench tasks (gfc14, epf_de, rohlik_orders, favorita; 18.12.2026): test MASE 10.8% below
+# D-wabi's roster as a geometric mean, lower on each task. Change it only on a new measurement.
+ROSTER = ["T0", "ci-proto", "Simons", "TiRex-2", "TimesFM-2.5", "Chronos-3", "Toto-2"]
 LINEAR = ("MASE", "MAE", "WAPE")  # metrics that are a weighted sum of absolute errors per window
 
 
@@ -79,23 +79,20 @@ def fit(alloc, prof, cost, const, only) -> np.ndarray:
 def main(root=Path(".")):
     out = root / "pool"
     out.mkdir(exist_ok=True)
-    (root / "recipes/dwabi.yaml").unlink(missing_ok=True)
-    found, cands = {}, []  # name -> (family, model); the members in D-wabi's roster order
-    zero = [(c, c[2].name[:-len(".pool.csv")]) for c in candidates(root) if c[0].startswith("zero-")]
-    names = {NAMES.get(m, m) for _, m in zero}
-    seat = {m: NAMES.get(m, m) for _, m in zero if NAMES.get(m, m) in ROSTER}
-    seat.update({m: s for m, s in STAND_IN.items() if m in names and s not in names})
-    for c, model in zero:
-        if model in seat:
+    (root / "recipes/dwabi_tsf.yaml").unlink(missing_ok=True)
+    found, cands = {}, []  # name -> (family, model); the members in ROSTER order
+    for c in candidates(root):
+        model = c[2].name[:-len(".pool.csv")]
+        if c[0].startswith("zero-") and model in ROSTER:
             found[c[0]] = (c[2].parent.parent.name, model)
             cands.append(c)
-    cands.sort(key=lambda c: ROSTER.index(seat[found[c[0]][1]]))
+    cands.sort(key=lambda c: ROSTER.index(found[c[0]][1]))
     pool = Pool(root, cands)
-    res = {"rule": "D-wabi weighted median", "metric": pool.metric, "windows": len(pool.windows),
+    res = {"rule": "D-wabi-TSF: D-wabi's weighted median, our roster", "metric": pool.metric, "windows": len(pool.windows),
            "roster_found": [found[n][1] for n in pool.names], "honest_score": None}
     if len(pool.names) < 2:
-        res["note"] = f"{len(pool.names)} member(s) of D-wabi's roster scored here: no blend"
-        (out / "dwabi.json").write_text(json.dumps(res, indent=2) + "\n")
+        res["note"] = f"{len(pool.names)} member(s) of the roster scored here: no blend"
+        (out / "dwabi_tsf.json").write_text(json.dumps(res, indent=2) + "\n")
         print(f"dwabi: {res['note']}")
         return
     allw = set(range(len(pool.windows)))
@@ -121,15 +118,15 @@ def main(root=Path(".")):
         if len(allw) > 1 else None
     blend = [{"recipe": f"../zero/{found[nm][0]}/recipes/{found[nm][1]}.yaml", "weight": int(w[j])}
              for j, nm in enumerate(pool.names) if w[j] > 0]
-    (root / "recipes/dwabi.yaml").write_text(
-        "# D-wabi's blend (kit/dwabi.py, pool/dwabi.json): the weighted median of the pretrained models.\n"
+    (root / "recipes/dwabi_tsf.yaml").write_text(
+        "# D-wabi-TSF's blend (kit/dwabi_tsf.py, pool/dwabi_tsf.json): the weighted median of the pretrained models.\n"
         + yaml.safe_dump({"blend": blend, "combine": "median"}, sort_keys=False))
     res.update(honest_score=None if honest is None else round(honest, 6), in_sample_score=round(score(w), 6),
                equal_shares_score=round(score(np.ones(n)), 6),
-               members=[{"name": nm, "dwabi": seat[found[nm][1]], "weight": int(w[j]),
+               members=[{"name": nm, "weight": int(w[j]),
                          "score": round(pool.mean(pool.scores(np.eye(n)[j])), 6)}
                         for j, nm in enumerate(pool.names)])
-    (out / "dwabi.json").write_text(json.dumps(res, indent=2) + "\n")
+    (out / "dwabi_tsf.json").write_text(json.dumps(res, indent=2) + "\n")
     print(json.dumps(res, indent=2))
 
 

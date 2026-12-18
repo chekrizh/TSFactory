@@ -111,7 +111,7 @@ def fallback_error(actual, pred, hist):
 
 def wmedian(P, w):
     """Weighted median over members (axis 0 of P): per cell, the first value in sorted order whose cumulative weight
-    reaches half the total (D-wabi's point_policy.center; kit/dwabi.py, forecast.py's `combine: median` blend)."""
+    reaches half the total (D-wabi's point_policy.center; kit/dwabi_tsf.py, forecast.py's `combine: median` blend)."""
     w = np.asarray(w, float)
     o = np.argsort(P, axis=0, kind="stable")
     stop = np.argmax(np.cumsum(w[o], axis=0) >= w.sum() / 2, axis=0)

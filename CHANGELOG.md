@@ -4,6 +4,13 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+- New pretrained models in the zero run, through their own packages (kit/foundation_models.py): Chronos-3, Toto-2,
+  iAmTime, ci-proto, Simons; Timestral and TimesFM-3 too, off unless `--allow-noncommercial` (non-commercial weights).
+- D-wabi becomes D-wabi-TSF (kit/dwabi_tsf.py, recipes/dwabi_tsf.yaml, pool/dwabi_tsf.json): D-wabi's weighted-median
+  rule over our roster of seven whose weights are all free for commercial use: T0, ci-proto, Simons, TiRex-2,
+  TimesFM-2.5, Chronos-3, Toto-2. On 4 fev-bench tasks its test MASE is 10.8% below D-wabi's roster (geometric mean),
+  lower on each task.
+
 ## 0.9.6 — Branch start without a race (2026-12-17)
 
 - `tsf train` after `--zero-only` (every zero run already done): a branch starts only once the free branches' folders

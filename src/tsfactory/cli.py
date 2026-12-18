@@ -7,7 +7,7 @@
                       a bar every result must beat, with its own branch, custom-baseline-branch, to improve it
   tsf train DIR       zero run (every model of each family with defaults; the custom baseline, if any), then one
                       AutoHelix run per family branch and the free branches (free-par; custom-baseline-branch), then
-                      the pool (every attempt blended) and D-wabi, then the ensemble branch (improves the better blend)
+                      the pool (every attempt blended) and D-wabi-TSF, then the ensemble branch (improves the better blend)
   tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
   tsf status DIR      where the task is: prep, zero run, branches and their scores
   tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score; when nothing beats the
@@ -58,7 +58,7 @@ FAMILIES = list(yaml.safe_load((RECIPE / "zero_models.yaml").read_text()))  # fo
 RECIPE_FILES = ("forecast.py", "metrics.py", "train_config.yaml", "MENU.md", "STRATEGY.md", "DARTS_REFERENCE.md",
                 "validate.py", "run_pipeline.sh", "test_train.py", "zero_models.yaml", "zero_run.py", "check_passport.py",
                 "forecast_new.py", "stages", "stage_gate.py", "tricks", "settings.py", "attempts.py", "pool.py",
-                "dwabi.py", "score_server.py", "validation_windows.py", "baselines.py", "foundation_models.py")
+                "dwabi_tsf.py", "score_server.py", "validation_windows.py", "baselines.py", "foundation_models.py")
 PREP_FILES = ("PREP_TASK.md", "check_prep.sh")
 KIT = "kit"  # the tool's own files in a task: one subfolder, so the task's top level is what the user reads and owns
 TASK_README = """# Forecasting task (TSFactory)
@@ -67,8 +67,8 @@ Yours to read: REQUEST.md (what was asked), PREP.md (data decisions and open que
 champion/ (the chosen recipe, its forecast.py and score). The data: raw/ (as given), prep.py (turns raw/ into data/),
 data/ (the prepared task and its passport, task.json). The work: zero/ (every model with defaults), recipes/ (each
 family's current recipe), autohelix/ (run configs; every run and iteration is in git and .autohelix/), pool/
-(every attempt's forecasts blended after the branches: POOL.md, recipes/pool.yaml; D-wabi's median of the
-pretrained models: dwabi.json, recipes/dwabi.yaml), free_par/ (the free branch's own forecasting code: any model, no
+(every attempt's forecasts blended after the branches: POOL.md, recipes/pool.yaml; D-wabi-TSF's median of the
+pretrained models: dwabi_tsf.json, recipes/dwabi_tsf.yaml), free_par/ (the free branch's own forecasting code: any model, no
 recipe menu; it runs beside the family branches), recipes/ensemble.yaml (the ensemble branch: starts as the better of
 the two blends and improves the combination). With a custom baseline (`tsf custom-baseline`): custom_baseline/ (an
 existing solution, the bar every result must beat; never edited) and custom_baseline_branch/ (its branch's copy, which
@@ -697,8 +697,8 @@ def train_locked(t: Path, env: Path, a) -> list:
         custom_zero_run(t, env)
         return [f for f in fams if not zero_run(t, env, f)]
     todo, failed = branches(t, env, a, fams, metric)
-    for script, msg in (("pool.py", "Pool: every attempt blended"), ("dwabi.py", "D-wabi: median of the pretrained")):
-        if (t / KIT / script).exists():  # pool/POOL.md, pool/dwabi.json; older tasks lack them
+    for script, msg in (("pool.py", "Pool: every attempt blended"), ("dwabi_tsf.py", "D-wabi-TSF: median of the pretrained")):
+        if (t / KIT / script).exists():  # pool/POOL.md, pool/dwabi_tsf.json; older tasks lack them
             try:
                 sh("python", f"{KIT}/{script}", cwd=t, env=in_env(env))
                 commit(t, msg, "pool", "recipes")
@@ -764,10 +764,10 @@ def agent_settings(t: Path) -> dict:
 
 
 def ensemble_base(t: Path):
-    """The ensemble branch's start: of the pool's blend (pool/pool.json) and D-wabi's (pool/dwabi.json), the one with
+    """The ensemble branch's start: of the pool's blend (pool/pool.json) and D-wabi-TSF's (pool/dwabi_tsf.json), the one with
     the better honest (leave-one-window-out) score; None without one."""
     out = []
-    for name, js, rec in (("pool", "pool.json", "pool.yaml"), ("D-wabi", "dwabi.json", "dwabi.yaml")):
+    for name, js, rec in (("pool", "pool.json", "pool.yaml"), ("D-wabi-TSF", "dwabi_tsf.json", "dwabi_tsf.yaml")):
         try:
             p = json.loads((t / "pool" / js).read_text())
         except (OSError, ValueError):
@@ -783,11 +783,11 @@ def ensemble_start(t: Path, metric: str) -> bool:
     at each `tsf train`: the pool is rebuilt then (its members too), and the start follows it."""
     b = ensemble_base(t)
     if b is None:
-        print(f"{ENSEMBLE}: no blend with an honest score to start from (pool/POOL.md, pool/dwabi.json); not run",
+        print(f"{ENSEMBLE}: no blend with an honest score to start from (pool/POOL.md, pool/dwabi_tsf.json); not run",
               flush=True)
         return False
     (t / "recipes" / f"{ENSEMBLE}.yaml").write_text(b["recipe"].read_text())
-    start = (f"Your recipe starts as {b['name']}'s blend (recipes/{b['recipe'].name}; pool/POOL.md, pool/dwabi.json): "
+    start = (f"Your recipe starts as {b['name']}'s blend (recipes/{b['recipe'].name}; pool/POOL.md, pool/dwabi_tsf.json): "
              f"{metric} {b['honest']} leaving one window out, {b['in_sample']} on the validation windows its weights "
              "were fit on (optimistic; your gate compares with this one).")
     (t / "autohelix" / ENSEMBLE).mkdir(exist_ok=True)
@@ -1341,9 +1341,9 @@ def report(t: Path) -> str:
                + (f"{p['honest_score']} leaving one window out, " if p.get("honest_score") is not None
                   else "no honest score (one validation window), ")
                + f"{p['in_sample_score']} in-sample (optimistic); best single attempt {p['best_single']['score']}."]
-    if (t / "pool/dwabi.json").exists():
-        d = json.loads((t / "pool/dwabi.json").read_text())
-        md += ["", "D-wabi (weighted median of the pretrained models, pool/dwabi.json): " + (
+    if (t / "pool/dwabi_tsf.json").exists():
+        d = json.loads((t / "pool/dwabi_tsf.json").read_text())
+        md += ["", "D-wabi-TSF (weighted median of the pretrained models, pool/dwabi_tsf.json): " + (
             f"{metric} {d['honest_score']} leaving one window out, {d['in_sample_score']} in-sample."
             if d.get("honest_score") is not None else d.get("note") or "no honest score (one validation window).")]
     (t / "RESULT.md").write_text("\n".join(md) + "\n")
@@ -1441,7 +1441,7 @@ def main():
             p.add_argument("--no-custom", action="store_true",
                            help=f"no {CUSTOM_BRANCH} (the custom baseline is still scored and still a bar)")
             p.add_argument("--no-ensemble", action="store_true",
-                           help="no ensemble branch (after the pool: improves the better of the pool and D-wabi)")
+                           help="no ensemble branch (after the pool: improves the better of the pool and D-wabi-TSF)")
             p.add_argument("--zero-only", action="store_true",
                            help="only the zero run, no branches (e.g. before copying the task to compare agent models)")
             p.add_argument("--allow-noncommercial", action="store_true",

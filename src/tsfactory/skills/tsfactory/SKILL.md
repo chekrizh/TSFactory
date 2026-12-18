@@ -168,7 +168,7 @@ runs when at least one of its models in `kit/zero_models.yaml` (the packaged
 one before `tsf init`) is allowed, and, with `--family`, only the families
 named. The free agent adds one run unless `--no-free` or `--family` is given
 (`--family` means no free branch). The ensemble agent runs after the pool and
-improves the better blend (the pool, or D-wabi's median of the pretrained
+improves the better blend (the pool, or D-wabi-TSF's median of the pretrained
 models), no new models, with
 the same attempts, `--cost` and `--time`, and adds one run unless
 `--no-ensemble` or `--family` is given. `--zero-only` means no agent runs at all, so no agent money.
@@ -411,7 +411,7 @@ When it ends, `tsf report DIR`. Lead with the champion's score and how it
 compares with the simple baselines in `RESULT.md`: that is the answer to "did it
 work". Details follow. Say where the champion comes from (RESULT.md names the
 zero run's model, a branch iteration, the ensemble branch: a blend of earlier
-forecasts (pool/POOL.md, pool/dwabi.json; its start scored leaving one window
+forecasts (pool/POOL.md, pool/dwabi_tsf.json; its start scored leaving one window
 out, an accepted step on the validation windows, optimistic), or a free branch:
 its folder of code) and which branches ran
 idle: an idle

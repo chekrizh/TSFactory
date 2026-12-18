@@ -27,8 +27,10 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    not, free-par's included) is a member. A greedy ensemble (Caruana et al. 2004) picks at most 5 distinct members
    with weights in tenths. Attempts whose forecasts moved less than `metrics.MOVE_MIN` from an earlier member's count
    as the same member. Writes `recipes/pool.yaml`, `pool/members/`, `pool/pool.json` and `pool/POOL.md`.
-6. **D-wabi** (`kit/dwabi.py`, no agent): the weighted median of the pretrained models the zero run scored, a port of
-   [D-wabi](https://github.com/AbishekSriramulu/dwabi)'s point rule. Writes `recipes/dwabi.yaml` and `pool/dwabi.json`.
+6. **D-wabi-TSF** (`kit/dwabi_tsf.py`, no agent): the weighted median of the pretrained models the zero run scored, a port of
+   [D-wabi](https://github.com/AbishekSriramulu/dwabi)'s point rule. Writes `recipes/dwabi_tsf.yaml` and `pool/dwabi_tsf.json`.
+   The factory's version of D-wabi: its rule, our roster of seven with weights free for commercial use (T0, ci-proto,
+   Simons, TiRex-2, TimesFM-2.5, Chronos-3, Toto-2; D-wabi's has Timestral, TimesFM-3 and Chronos-2).
 7. **Ensemble branch** (off with `--no-ensemble` or `--family`): `recipes/ensemble.yaml` starts as the better of the
    two blends, by their leave-one-window-out score, and an agent improves the combination only: members, weights,
    mean or median, per step range. No new models.
@@ -116,7 +118,7 @@ list of known names.
 5. **Forecast adjustment** step: acts on each series' combined point forecast (shape (horizon,)), with access to the
    history and the known future. Quantiles follow the adjusted point forecast by the same shift.
 
-A recipe can also be a `blend:` of whole recipes or scripts (MENU.md, "blend"): that is what the pool, D-wabi and the
+A recipe can also be a `blend:` of whole recipes or scripts (MENU.md, "blend"): that is what the pool, D-wabi-TSF and the
 ensemble branch write. A family branch does not write one.
 
 ### Recipe shape
