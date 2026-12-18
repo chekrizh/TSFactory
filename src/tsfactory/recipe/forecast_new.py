@@ -43,8 +43,18 @@ def inputs(src: Path, out: Path, trained: dict) -> dict:
         f = pd.read_csv(src / "future.csv", parse_dates=[tsc])
         f = f[f[tsc].isin(ts)]  # exactly the horizon after history_end, for every series
         n = f.groupby(f[idc].astype(str)).size()
-        if empty := [c for c in m["known_dynamic_columns"] if c in f and f[c].isna().any()]:
+        gaps = [c for c in m["known_dynamic_columns"] if c in f and f[c].isna().any()]
+        kind = m.get("known_dynamic_kind") or {}
+        h = pd.read_csv(src / "history.csv", usecols=lambda c: c in gaps) if gaps else None
+        # validate.py hands a window's future a known column as the history has it, gaps included, unless it is an
+        # estimate (as_of, forecast: replaced there). Refused: those, and columns never empty in the history (no
+        # validation window had such a gap: likely an accident, e.g. a broken join, not an "unknown")
+        if empty := [c for c in gaps if kind.get(c) in ("as_of", "forecast") or not h[c].isna().any()]:
             sys.exit(f"future.csv has empty values in {empty}: supply them in the raw files (rows after the last target)")
+        if gaps:  # empty in the history too: validation's windows handed forecast.py such gaps and it filled them;
+            # the same here (what a recipe was validated on, it can forecast on)
+            print(f"note: future.csv has empty values in {gaps} ({int(f[gaps].isna().sum().sum())} cells), as the "
+                  "history does; forecast.py fills them as in validation", file=sys.stderr)
         if short := [i for i in ids if n.get(i, 0) != len(ts)]:
             sys.exit(f"future.csv lacks the {len(ts)} steps after history_end ({end}) for {len(short)} series, "
                      f"e.g. {short[:3]}")
