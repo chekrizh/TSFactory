@@ -74,14 +74,15 @@ def test_fine_tuning_is_refused():
 
 def test_zero_models_entries_name_existing_classes_and_their_own_levels():
     fam = yaml.safe_load(open(fm.__file__.replace("foundation_models.py", "zero_models.yaml")))["foundation"]
-    own = {"Toto2Model": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], "CiProtoModel": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6,
-                                                                                         0.7, 0.8, 0.9]}
+    nine = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    own = {"Toto2Model": nine, "CiProtoModel": nine, "SimonsModel": nine}
     for e in fam.values():
         c = e["model"]["class"]
         if hasattr(fm, c):
             assert issubclass(getattr(fm, c), fm._Model)
             assert c not in own or e["quantiles"] == own[c]
     assert not fm.Toto2Model.covariates and fm.TimestralModel.covariates
+    assert fm.SimonsModel.covariates and not fm.SimonsModel.past  # known covariates only
 
 
 def test_cpu_only_models_take_no_gpu_slot_on_mps():

@@ -17,9 +17,12 @@ first use and come under the licence of each model, not TSFactory's. The licence
 | iAmTime | anishsaha/iAmTime-base-forecast | Apache-2.0 |
 | ci-proto | ContinuousIntelligence/ci-proto | ci-proto Code and Model Licence 1.0 |
 | Timestral | mistralai/Timestral-209M | Modified MIT (Timestral) |
+| Simons | abel-lab/Simons-178M | OpenMDW-1.1 |
 
-The last five are not in Darts: `src/tsfactory/recipe/foundation_models.py` runs them through their own packages
-(chronos-forecasting, toto-2, iamtime, continuousintelligence, timestral).
+The last six are not in Darts: `src/tsfactory/recipe/foundation_models.py` runs them through their own packages
+(chronos-forecasting, toto-2, iamtime, continuousintelligence, timestral, simons-forecasting).
+Simons' weights are under OpenMDW-1.1 (Linux Foundation): use, modify and distribute without restriction; its code is
+Apache-2.0.
 
 ci-proto's licence is Apache-2.0 with one addition (its section 10): free for research and commercial use, but a
 product or service available outside your organisation that uses it must credit Continuous Intelligence publicly

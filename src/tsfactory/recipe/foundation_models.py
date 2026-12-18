@@ -1,5 +1,5 @@
 """Pretrained (foundation) models that Darts 0.48.1 does not have, as Darts models: Chronos-3, Toto-2, iAmTime,
-Timestral and ci-proto. Each is a darts FoundationModel (as darts' own TiRex2Model, which wraps the tirex-2 package),
+Timestral, ci-proto and Simons. Each is a darts FoundationModel (as darts' own TiRex2Model, which wraps the tirex-2 package),
 so the kit treats them as the foundation models it has: the recipe names the class, QuantileRegression gives the
 model's quantiles in one pass (forecast.py direct_quantiles), and fit() trains nothing.
 A model is a small backend (load the package's model on a device; forecast one batch of Darts' windows) under one
@@ -129,6 +129,20 @@ class CiProto:
         return pick(torch.stack(out), self.f.quantiles.tolist(), levels)
 
 
+class Simons:
+    """abel-lab/Simons-* (simons-forecasting): known covariates only (it drops past ones), its 9 levels 0.1..0.9."""
+    mps = False  # computes in float64
+
+    def load(self, hub, device):
+        from simons import Simons as Net
+        self.net = Net.from_pretrained(hub, device=device)
+
+    def predict(self, target, past, fut, h, levels):
+        q = self.net.forecast(target.permute(0, 2, 1), horizon=h,  # [B, C, L] -> [B, C, h, 9]
+                              covariates=None if fut is None else fut.permute(0, 2, 1))  # [B, X, L + h]
+        return pick(torch.as_tensor(q).float(), [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], levels)
+
+
 class _Module(PLForecastingModule):
     def __init__(self, backend, hub, **kwargs):
         super().__init__(**kwargs)
@@ -164,7 +178,7 @@ class _Module(PLForecastingModule):
 
 
 class _Model(FoundationModel):
-    backend, hub_default, covariates = None, None, True
+    backend, hub_default, covariates, past = None, None, True, True
 
     def __init__(self, input_chunk_length, output_chunk_length, output_chunk_shift=0, likelihood=None,
                  hub_model_name=None, **kwargs):
@@ -177,7 +191,7 @@ class _Model(FoundationModel):
 
     @property
     def supports_past_covariates(self):
-        return self.covariates
+        return self.covariates and self.past
 
     @property
     def supports_future_covariates(self):
@@ -205,3 +219,7 @@ class TimestralModel(_Model):
 
 class CiProtoModel(_Model):
     backend, hub_default = CiProto, "ContinuousIntelligence/ci-proto"
+
+
+class SimonsModel(_Model):
+    backend, hub_default, past = Simons, "abel-lab/Simons-178M", False

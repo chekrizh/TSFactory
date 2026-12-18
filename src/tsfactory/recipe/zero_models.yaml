@@ -16,7 +16,7 @@
 # task.json); zero_run.py gives the model QuantileRegression over them, and forecast.py reads them in one pass. They
 # are the model's own pretrained levels as Darts 0.48.1 reports them (TimesFM and TiRex-2 refuse others); T0 and
 # PatchTST-FM take any level, and get Chronos-2's 21. The models of foundation_models.py (Darts has none of them):
-# Toto-2, ci-proto and Timestral get their own levels; Chronos-3 (103 levels) and iAmTime get Chronos-2's 21.
+# Toto-2, ci-proto, Simons and Timestral get their own levels; Chronos-3 (103 levels) and iAmTime get Chronos-2's 21.
 # Without quantile levels in the task, the model gives its median.
 # zero_run.py also adds, per task: calendar covariates for trees, foundation and neural models that take future
 # covariates; for trees, covariate lags, static covariates (when static.csv exists) and the target step level_scale.
@@ -33,6 +33,7 @@ foundation:
   Toto-2: {quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], license: Apache-2.0, model: {class: Toto2Model, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   iAmTime: {quantiles: [0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99], license: Apache-2.0, model: {class: IAmTimeModel, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   ci-proto: {quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], license: ci-proto Code and Model Licence 1.0, model: {class: CiProtoModel, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
+  Simons: {quantiles: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], license: OpenMDW-1.1, model: {class: SimonsModel, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
   Timestral: {quantiles: [0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99], license: Timestral Modified MIT, model: {class: TimestralModel, params: {input_chunk_length: [16, 512], output_chunk_length: H}}}
 trees:  # global, lags as features
   LightGBM: {model: {class: LightGBMModel, params: {lags: L, output_chunk_length: H, multi_models: false,

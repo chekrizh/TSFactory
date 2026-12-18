@@ -105,6 +105,7 @@ scipy==1.18.1
 setuptools==84.2.1
 shap==0.54.1
 shellingham==1.5.4
+simons-forecasting==0.1.4
 six==1.17.0
 slicer==0.0.8
 sqlalchemy==2.1.9
