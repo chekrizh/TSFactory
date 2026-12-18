@@ -74,6 +74,19 @@ def test_tune_optuna_runs(tmp_path):
     assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
 
 
+def test_tune_takes_a_single_value_without_a_list(tmp_path):
+    # a space value written as one value (trend: null, damped: false) is a one-value grid, not an error; with
+    # optuna too; a list beside it is still searched
+    for method in ("grid", "optuna"):
+        d = tmp_path / method
+        d.mkdir()
+        fc, _ = window(d, {"model": {"class": "ExponentialSmoothing", "params": {"seasonal_periods": 12}},
+                           "tune": {"method": method, "space": {"model.params.trend": None, "model.params.damped": False,
+                                                                "model.params.seasonal_periods": [6, 12]},
+                                    "windows": 2, "n_trials": 2}})
+        assert fc[fc.id == "a"].y.notna().all()
+
+
 def cov_window(d, recipe, head_zeros=0, tail_nan=0, second=False, n=36):
     """One series y = 0.5 q, q a known covariate rising 1 per step (future known), p a past covariate."""
     ts = pd.date_range("2020-01-01", periods=n, freq="MS")

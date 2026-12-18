@@ -782,6 +782,10 @@ def tune(cfg, meta, wdir):
     if not space:
         return cfg
     method, nw, t0 = spec.get("method", "grid"), spec.get("windows"), time.time()
+    # one value written without a list (trend: null, damped: false) is a one-value list, not an iterable to unpack
+    # (None, a number) or a string to split into letters; optuna keeps its {low, high} ranges
+    space = {k: v if isinstance(v, list) or (method == "optuna" and isinstance(v, dict)) else [v]
+             for k, v in space.items()}
     tried = []
 
     def score(values):
