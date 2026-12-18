@@ -4,6 +4,13 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.10.1 — One value in tune (2026-12-18)
+
+- `tune.space` takes a single value written without a list, as `model.params.trend: null` or `damped: false`: it is a
+  grid of that one value. Before, the forecast stopped with a TypeError (grid; ExponentialSmoothing's `trend: null`)
+  or an AttributeError (optuna), and a string such as `additive` was split into letters. Lists, and optuna's
+  `{low, high}` ranges, are searched as before.
+
 ## 0.10.0 — New foundation models (2026-12-18)
 
 - New pretrained models in the zero run, through their own packages (kit/foundation_models.py): Chronos-3, Toto-2,
