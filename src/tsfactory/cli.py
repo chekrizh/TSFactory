@@ -37,6 +37,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import queue
 import re
 import shutil
@@ -107,11 +108,31 @@ def sh(*cmd, **kw):
 # ---- the shared environment
 
 
+def rosetta() -> bool:
+    """This Python is an x86_64 build running under Rosetta on an Apple Silicon Mac."""
+    r = subprocess.run(["sysctl", "-n", "sysctl.proc_translated"], capture_output=True, text=True, check=False)
+    return r.stdout.strip() == "1"
+
+
 def lock() -> Path:
     """TSF_LOCK overrides it (a lock of your own, e.g. for another architecture)."""
     if os.environ.get("TSF_LOCK"):
         return Path(os.environ["TSF_LOCK"]).expanduser().resolve()
     return RECIPE / ("requirements.lock" if sys.platform == "darwin" else "requirements-linux.lock")
+
+
+def no_lock_here() -> str | None:
+    """Why no lock of tsf fits this machine, or None. The Mac lock is arm64 only: on an x86_64 Python it cannot
+    resolve (Darts pins another numba for darwin x86_64), so building stops with what to do instead of uv's error."""
+    if os.environ.get("TSF_LOCK") or sys.platform != "darwin" or platform.machine() == "arm64":
+        return None
+    if rosetta():
+        return ("tsf runs on an x86_64 Python under Rosetta, and its Mac lock is for arm64. Reinstall tsf with an "
+                "arm64 uv and Python: arch -arm64 sh -c 'curl -LsSf https://astral.sh/uv/install.sh | sh', then "
+                "~/.local/bin/uv tool install --force --python cpython-3.12-macos-aarch64-none <the same tsf source>. "
+                "Or set TSF_LOCK to a lock of your own for x86_64")
+    return (f"tsf has no lock for an Intel Mac ({platform.machine()}): its Mac lock is for arm64 (Apple Silicon). "
+            "Set TSF_LOCK to a lock of your own for this machine")
 
 
 def autohelix_spec() -> str:
@@ -141,6 +162,8 @@ def ensure_env() -> Path:
     env = env_dir()
     if (env / ".ready").exists():
         return env
+    if why := no_lock_here():
+        raise Failed(why)
     env.parent.mkdir(parents=True, exist_ok=True)
     with open(env.parent / f"{env.name}.lock", "w") as lk:  # two tsf commands at once: the second waits, then reuses
         fcntl.flock(lk, fcntl.LOCK_EX)
