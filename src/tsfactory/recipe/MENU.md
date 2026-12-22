@@ -239,7 +239,11 @@ The families, all reachable by `model.class` (full list and arguments: DARTS_REF
 Zero-shot by default (fit is instant; fine-tuning is `enable_finetuning` and costs minutes). `input_chunk_length` may be a
 range `[min, max]`; `output_chunk_length` up to the model's limit (see the reference); TimesFM-2.5 needs
 `use_longer_projection_head: true` for `output_chunk_length` above 128. Cost grows with context length, number of
-series and number of covariates: on thousands of series cap the context (`input_chunk_length: [16, 512]`). Weights in the cache: Chronos2Model (amazon/chronos-2), TimesFM2p5Model, TimesFM3Model (pass
+series and number of covariates: on thousands of series cap the context (`input_chunk_length: [16, 512]`). The zero
+run sets the upper end per model (zero/foundation/RESULTS.md says which and why: the longest series, the model's limit,
+a context that failed, or one that cost too much here); you may raise it up to the model's own limit (`context` of its
+entry in kit/zero_models.yaml) or lower it. On our checks a long context (up to 8192) was about 5% better on average than
+512, up to 25% on hourly data; time one window first (`windows: 1` with the score tool). Weights in the cache: Chronos2Model (amazon/chronos-2), TimesFM2p5Model, TimesFM3Model (pass
 `accept_license: true`; the licence is non-commercial), TiRex2Model, T0Model, PatchTSTFMModel; and, through their own packages (kit/foundation_models.py, zero-shot only):
 Chronos3Model, Toto2Model (no covariates), IAmTimeModel, CiProtoModel, TimestralModel (non-permissive licence),
 SimonsModel (known covariates only). Fine-tuning the

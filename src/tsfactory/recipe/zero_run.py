@@ -6,7 +6,8 @@ Usage: python kit/zero_run.py FAMILY   (from the task folder)
   Models go in zero_models.yaml order, each on all windows and to the end: no time limit, because this table is run
   once per task, costs no agent, and a model cut for time would silently drop out of it (the time of a model's first
   window includes downloading and loading its weights, so it says little about the rest). A model whose every forecast
-  was the fallback (history too short for it) gets no score.
+  was the fallback (history too short for it) gets no score. A foundation model first gets its context
+  (context_for: one-window probes, settings.yaml foundation_context); RESULTS.md says each one's and why.
 Writes zero/FAMILY/: RESULTS.md (the table the branch's agent reads), results.json, recipes/<model>.yaml,
 runs/<model>.json (validate.py's valid_results.json), runs/<model>.pool.csv (its forecasts, for kit/pool.py),
 logs/<model>.txt; and recipes/FAMILY.yaml = the best model's
@@ -115,12 +116,87 @@ def known_bounds(out, best, meta):
         (ROOT / "output/valid_results.json").read_text())["valid_score"] if st == "ok" else None}
 
 
-def run(recipe, log, env=None, pool=None):
-    """validate.py on all windows with this recipe (env: extra variables); returns (status, seconds). Its forecasts go
-    to `pool` (default: runs/<recipe name>.pool.csv beside the recipe's folder)."""
+SHORT = 512  # the short context: every foundation model's input_chunk_length [16, 512] in zero_models.yaml
+TESTED = 8192  # the longest context measured (fev tasks, 12.2025): auto goes no higher, long and the agent may
+STEPS = (8192, 4096, 2048, SHORT)  # the ladder down when a model refuses a context or fails at it (memory)
+WITH_HORIZON = {"TimesFM2p5Model", "PatchTSTFMModel"}  # their limit holds context + horizon (DARTS_REFERENCE.md)
+
+
+def longest_series(meta):
+    """Points of the longest series in data/history.csv: the most history a model can see at forecast time."""
+    h = pd.read_csv(ROOT / "data/history.csv", usecols=[meta["id_column"], meta["timestamp_column"]])
+    return int(h.groupby(meta["id_column"]).size().max()) if len(h) else 0
+
+
+def with_context(recipe, n):
+    """The recipe with input_chunk_length [16, n] (n = SHORT: the recipe as it is)."""
+    p = recipe["model"]["params"]
+    if n == p["input_chunk_length"][1]:
+        return recipe
+    return {**recipe, "model": {**recipe["model"], "params": {**p, "input_chunk_length": [p["input_chunk_length"][0], n]}}}
+
+
+def context_target(entry, recipe, mode, longest):
+    """(context to try, why): min(model limit, TESTED unless long, longest series)."""
+    cap = entry.get("context")
+    if cap and recipe["model"]["class"] in WITH_HORIZON:
+        cap -= int(recipe["model"]["params"].get("output_chunk_length") or 0)
+    limits = [(longest, f"the longest series has {longest} points")]
+    if cap:
+        limits.append((cap, f"the model's limit is {cap}"))
+    if mode != "long":
+        limits.append((TESTED, f"{TESTED} is the longest tested (foundation_context: long goes up to the model's "
+                               "limit)"))
+    return min(limits, key=lambda x: x[0])
+
+
+def context_for(name, entry, recipe, chosen, longest, probe):
+    """How much history this foundation model sees: (context, why, candidates left below it for a failed full run).
+    probe(recipe, label) -> (status, seconds of forecast.py on one window, the last: its series are the longest).
+    settings.yaml foundation_context: short 512; auto the longest that runs, 512 when it costs more than
+    foundation_context_cost x 512 on one window; long without that limit and up to the model's own; choose as long,
+    and the caller scores both on every window."""
+    mode = chosen.get("foundation_context") or "auto"
+    if mode not in settings.CONTEXTS:
+        sys.exit(f"settings.yaml foundation_context: {mode!r} is not one of {', '.join(settings.CONTEXTS)}")
+    if mode == "short":
+        return SHORT, "foundation_context: short in settings.yaml", []
+    n, why = context_target(entry, recipe, mode, longest)
+    if n <= SHORT:
+        return SHORT, f"{why} (at most {SHORT}: nothing to gain from a longer context)", []
+    ladder = [n] + [s for s in STEPS if s < n]
+    base = None
+    if mode == "auto":
+        st, base = probe(recipe, SHORT)
+        base = max(base or 0.0, 0.1)  # forecast_seconds is rounded to 0.1 s
+        if st != "ok":  # it fails short too: the full run says why
+            return SHORT, f"it failed on one window at {SHORT} ({st})", []
+    failed = []
+    for i, c in enumerate(ladder[:-1]):
+        st, sec = probe(with_context(recipe, c), c)
+        if st != "ok":
+            failed.append(f"{c} failed ({st[8:120]})")
+            continue
+        said = why if c == n else "; ".join(failed)
+        if base is not None:
+            k = float(chosen.get("foundation_context_cost") or 4)
+            if sec > k * base:  # the first probe may include a download or a cold disk cache: once more
+                sec = min(sec, probe(with_context(recipe, c), c)[1] or sec)
+            if sec > k * base:
+                return SHORT, (f"{c} takes {sec / base:.1f}x as long as {SHORT} on this machine (one window: "
+                               f"{sec:.0f} s against {base:.0f} s; limit {k:g}x, foundation_context_cost; "
+                               f"foundation_context: long keeps {c})"), []
+        return c, said, ladder[i + 1:]
+    return SHORT, "; ".join(failed), []
+
+
+def run(recipe, log, env=None, pool=None, args=()):
+    """validate.py on all windows with this recipe (env: extra variables; args: validate.py's, e.g. --windows 1);
+    returns (status, seconds). Its forecasts go to `pool` (default: runs/<recipe name>.pool.csv beside the recipe's
+    folder)."""
     t0 = time.time()
     with open(log, "w") as f:
-        p = subprocess.run([sys.executable, str(HERE / "validate.py")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
+        p = subprocess.run([sys.executable, str(HERE / "validate.py"), *args], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
                            env={**os.environ, "RECIPE": str(recipe), "AUTOHELIX_PREVIOUS": "/nonexistent",
                                 "AUTOHELIX_CALL": "zero_run", **(env or {})})
     if p.returncode:
@@ -150,6 +226,57 @@ def score(out, name, recipe):
             row.update(score=res["valid_score"], spread=res["spread_over_windows"], fallback_share=fb)
             if fb:
                 row["status"] = f"ok; {fb:.0%} of forecasts are the fallback (seasonal naive), not the model"
+    return row
+
+
+def prober(out, name):
+    """probe(recipe, label) for context_for: validate.py --windows 1 (the last window) with the recipe in
+    zero/foundation/probes/ (not a pool member); (status, forecast.py seconds or None)."""
+    d, n = out / "probes", [0]
+
+    def probe(recipe, label):
+        d.mkdir(exist_ok=True)
+        n[0] += 1
+        stem = f"{name}-context-{label}-{n[0]}"
+        rp = d / f"{stem}.yaml"
+        rp.write_text(yaml.safe_dump(recipe, sort_keys=False))
+        st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{stem}.txt", pool=d / f"{stem}.pool.csv",
+                    args=("--windows", "1"))
+        sec = json.loads((ROOT / "output/valid_results.json").read_text())["forecast_seconds"] if st == "ok" else None
+        print(f"foundation {name}: context {label} on one window: {st}" + (f", {sec} s" if sec is not None else ""),
+              flush=True)
+        return st, sec
+    return probe
+
+
+def rename_run(out, old, new):
+    """A scored model's files (recipe, valid_results, forecasts, log) under another name."""
+    for sub, ext in (("recipes", ".yaml"), ("runs", ".json"), ("runs", ".pool.csv"), ("logs", ".txt")):
+        if (out / sub / f"{old}{ext}").exists():
+            (out / sub / f"{old}{ext}").replace(out / sub / f"{new}{ext}")
+
+
+def score_foundation(out, name, entry, recipe, chosen, longest, probe=None):
+    """A foundation model's row at its context (context_for): a full run that fails at a long context (the windows
+    side by side need more memory than one) goes down the ladder. choose: 512 as well, on every window; the better
+    score keeps the model's name, the other is <name>-context-<N> (a pool member like any scored recipe)."""
+    n, why, below = context_for(name, entry, recipe, chosen, longest, probe or prober(out, name))
+    row = score(out, name, with_context(recipe, n))
+    while row["status"].startswith("failed") and below:
+        why = f"{n} failed on all windows ({row['status'][8:120]})"
+        n, below = below[0], below[1:]
+        row = score(out, name, with_context(recipe, n))
+    if chosen.get("foundation_context") == "choose" and n > SHORT and row["score"] is not None:
+        short = score(out, f"{name}-context-{SHORT}", recipe)
+        if short["score"] is not None and short["score"] <= row["score"]:
+            rename_run(out, name, f"{name}-context-{n}")
+            rename_run(out, f"{name}-context-{SHORT}", name)
+            why = f"foundation_context: choose, {SHORT} scores {short['score']}, {n} scores {row['score']}"
+            row, n = {**short, "model": name}, SHORT
+        else:
+            why = (f"foundation_context: choose, {n} scores {row['score']}, {SHORT} scores {short['score']}"
+                   f" ({why})")
+    row.update(context=n, context_why=why)
     return row
 
 
@@ -229,6 +356,10 @@ def write_table(out, res):
                 f"horizon_models: {hm['way']}, and so does your recipe (kit/MENU.md)."), ""]
     if base:
         md += ["Simple baselines: " + ", ".join(f"{k} {v:.4f}" for k, v in base.items() if k != "metric"), ""]
+    ctx = [r for r in rows if r.get("context")]
+    if ctx:  # foundation models: how much history each one sees, and why (context_for)
+        md += ["Context (how much history each model sees; settings.yaml foundation_context, kit/MENU.md):"]
+        md += [f"- {r['model']}: context {r['context']}, because {r['context_why']}" for r in ctx] + [""]
     md += [f"| model | class | {metric} | spread over windows | minutes (clock) | status |", "|---|---|---|---|---|---|"]
     for r in rows:
         md.append(f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
@@ -302,6 +433,7 @@ def main():
     rows, baselines = [], None
     way, probe = None, None  # lag models' horizon_models, chosen on the family's first lag model (pick_way)
     chosen = settings.load(ROOT)
+    longest = None  # points of the longest series, read once for the first foundation model
     for name, entry in models.items():
         if why := settings.why_not(name, entry, chosen):  # the task's settings.yaml: see the header of zero_models.yaml
             rows.append({"model": name, "class": entry["model"]["class"], "score": None, "spread": None, "minutes": 0.0,
@@ -310,9 +442,13 @@ def main():
             continue
         r = recipe_for(entry, base, meta, a.family)
         ways = ["one", "groups"] if way is None and "lags" in r["model"]["params"] else [way or "one"]
+        ctx = a.family == "foundation" and isinstance(r["model"]["params"].get("input_chunk_length"), list)
+        if ctx and longest is None:
+            longest = longest_series(meta)
         for w in ways:  # lag models: the family's first one both ways, the rest the way it chose (horizon_models)
             nm = name if w == "one" else f"{name}-groups"
-            rows.append(score(out, nm, {**r, "model": {**r["model"], "horizon_models": w}} if w == "groups" else r))
+            rows.append(score_foundation(out, name, entry, r, chosen, longest) if ctx else
+                        score(out, nm, {**r, "model": {**r["model"], "horizon_models": w}} if w == "groups" else r))
             res = rows[-1].pop("res", None)
             if res:
                 n_win, plan = n_win or res["windows"], plan or res.get("window_plan")

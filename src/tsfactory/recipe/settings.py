@@ -20,7 +20,9 @@ VALIDATION = {  # validation_windows.py explains each key; a task's settings.yam
     "agent": {"scheme": "last", "windows": "auto", "step": None, "weights": "equal", "half_life": None, "exclude": [],
               "function": None}}
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
-           "parallel_windows": None, "validation": VALIDATION}
+           "parallel_windows": None, "foundation_context": "auto", "foundation_context_cost": 4,
+           "validation": VALIDATION}
+CONTEXTS = ("auto", "long", "short", "choose")  # foundation_context (HEADER)
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
 # allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
 #   commercially). allow_slow: models marked slow in kit/zero_models.yaml. exclude: model names from that file.
@@ -30,6 +32,12 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   after another); each gets its share of the cores (cores, or all, divided by it);
 #   $TSF_PARALLEL_WINDOWS overrides it. 4 made a 13-window check about 2.5x faster, same scores (a torch model on the
 #   CPU moves slightly with fewer cores; a recipe that tunes with a time limit may try fewer candidates).
+# foundation_context: how much history the pretrained (foundation) models see. auto: as much as the model takes and
+#   the longest series has, up to 8192 points (the longest tested), stepping down 8192 -> 4096 -> 2048 -> 512 when
+#   the model fails, and 512 when one window with the long context takes more than foundation_context_cost times
+#   as long as with 512 on this machine. long: the same without that cost limit and up to the model's own limit.
+#   short: 512 (TSFactory 0.10 and earlier). choose: both 512 and the long context on every validation window, the
+#   better score wins: sound only when the validation windows score as the forecast will be judged.
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
 #   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).

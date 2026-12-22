@@ -109,6 +109,14 @@ Before `tsf init`, one message, in this order:
       you propose is a suggestion, not the default: label it so.
    3. **The computer**: default all cores, agents one after another; or fewer
       cores, or all agents at once (faster, the computer is busy meanwhile).
+      Add one clause on how much history the pretrained models see, in the
+      task's units: 512 points (say what that is: "512 days, about 1.4 years";
+      "512 hours, about 3 weeks") or all of it up to 8192 points. Default: as
+      much as fits, unless it costs over 4 times as long on this computer
+      (measured in the first run); in our checks the long one was about 5%
+      more accurate on average, up to 25% on hourly data. The other choices:
+      always long (slower), always 512 (faster). Leave the clause out when
+      every series is at most 512 points long: there is no choice then.
    Ask a fourth only if the files can't answer it and it changes the task: the
    country if public holidays matter and it isn't evident, what an unclear
    column means, whether a calendar file is known for the future. It has a
@@ -155,6 +163,7 @@ request. A hurried person reads a short message and skips a long one.
 | their use is non-commercial, in their own words | `--allow-noncommercial` ("internal research", "для себя" don't say that: ask) |
 | leave out a model by name | `--exclude MODEL` |
 | fewer cores / all agents at once | `--cores N` / `--parallel` |
+| the pretrained models see more / less history ("всю историю", "покороче, быстрее") | `--foundation-context long` / `--foundation-context short` (`choose`: both, the better validation score wins; only when the validation windows score as the forecast will be judged) |
 | no free agent | `--no-free` |
 | no blend-improving agent | `--no-ensemble` |
 | nothing about a point | its default (no flag) |

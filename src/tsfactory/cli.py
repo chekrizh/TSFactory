@@ -882,6 +882,8 @@ def settings_from_flags(t: Path, a) -> dict:
         new["cores"] = int(a.cores)
     if getattr(a, "target_score", None) is not None:
         new["target_score"] = float(a.target_score)
+    if getattr(a, "foundation_context", None):
+        new["foundation_context"] = a.foundation_context
     if new != s or not (t / "settings.yaml").exists():
         task_settings.save(t, new)
         commit(t, "Settings: " + ", ".join(f"{k}={v}" for k, v in new.items() if v != s.get(k)) or "Settings",
@@ -1408,6 +1410,11 @@ def report(t: Path) -> str:
         md += ["", "D-wabi-TSF (weighted median of the pretrained models, pool/dwabi_tsf.json): " + (
             f"{metric} {d['honest_score']} leaving one window out, {d['in_sample_score']} in-sample."
             if d.get("honest_score") is not None else d.get("note") or "no honest score (one validation window).")]
+    fz = next((r["zero"] for r in rows if r["family"] == "foundation" and r.get("zero")), None)
+    if ctx := [m for m in (fz or {}).get("models", []) if m.get("context")]:  # zero_run.context_for
+        md += ["", "Context of the pretrained models in the zero run (how much history each sees; settings.yaml "
+               "foundation_context):"] + [f"- {m['model']}: context {m['context']}, because {m['context_why']}"
+                                         for m in ctx]
     (t / "RESULT.md").write_text("\n".join(md) + "\n")
     commit(t, f"Report: champion {best['family']} {best['score']} ({best['source']})", "RESULT.md", "champion")
     out = (t / "RESULT.md").read_text()
@@ -1517,6 +1524,11 @@ def main():
             p.add_argument("--cores", type=int, help="CPU cores one model may take [all] (kept for the task)")
             p.add_argument("--target-score", type=float,
                            help="a branch stops once its validation score is at or below this (kept for the task)")
+            p.add_argument("--foundation-context", choices=task_settings.CONTEXTS,
+                           help="how much history the pretrained models see: auto (as much as the model and the "
+                                "series hold, up to 8192 points, 512 where that costs over 4x as much on this "
+                                "machine), long (no cost limit, up to the model's own), short (512), choose (both, "
+                                "the better validation score wins) [auto] (kept for the task)")
             p.add_argument("--parallel", action="store_true",
                            help="the family branches at once instead of one after another (each may take --cores)")
     for name in ("status", "report", "reproduce"):

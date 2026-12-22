@@ -114,3 +114,24 @@ def test_pool_loses_when_its_honest_score_is_worse(tmp_path):
     cli.report(t)
     s, _ = champion(t)
     assert (s["source"], s["valid_score"]) == ("branch", 1.2)
+
+
+def test_report_says_each_pretrained_models_context_and_why(tmp_path):
+    t = make_task(tmp_path / "t", {"foundation": ("Chronos-2", 0.9)}, {}, {"seasonal_naive": 1.68})
+    res = json.loads((t / "zero/foundation/results.json").read_text())
+    res["models"][0].update(context=4096, context_why="8192 failed (OutOfMemoryError)")
+    (t / "zero/foundation/results.json").write_text(json.dumps(res))
+    out = cli.report(t)
+    assert "- Chronos-2: context 4096, because 8192 failed (OutOfMemoryError)" in out
+
+
+def test_train_flag_keeps_the_foundation_context_for_the_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "commit", lambda *a, **k: None)
+    t = tmp_path / "t"
+    t.mkdir()
+
+    class A:
+        foundation_context = "long"
+    assert cli.settings_from_flags(t, A())["foundation_context"] == "long"
+    assert yaml.safe_load((t / "settings.yaml").read_text())["foundation_context"] == "long"
+    assert cli.task_settings.load(tmp_path)["foundation_context"] == "auto"  # the default
