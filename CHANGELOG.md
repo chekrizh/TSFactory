@@ -4,6 +4,25 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+## 0.11.0 — Long context (2026-12-22)
+
+- Pretrained (foundation) models see as much history as they take and the longest series has, up to 8192 points,
+  instead of 512 for all: the zero run sets each model's context to the least of its own limit (now `context` in
+  kit/zero_models.yaml, from its weights' config: Chronos-2 8192, TimesFM-2.5 16384 with the horizon, TimesFM-3 15360,
+  TiRex-2 2048, PatchTST-FM 8192 with the horizon, Chronos-3 and Simons 32768; none stated for T0, Toto-2, iAmTime,
+  ci-proto, Timestral), 8192 (the longest tested) and the longest series. A model that fails at a length (refused,
+  out of memory) steps down 8192 -> 4096 -> 2048 -> 512, on one window first and again if the full run fails. Where one
+  window with the long context takes more than `foundation_context_cost` (4) times as long as with 512 on this machine,
+  the model keeps 512. zero/foundation/RESULTS.md, results.json and RESULT.md say each model's context and why. Tasks
+  whose series are at most 512 points long get byte-identical recipes and forecasts.
+- settings.yaml `foundation_context` (`tsf train --foundation-context`): auto (the default, above), long (no cost limit,
+  up to the model's own limit), short (512, as 0.10 and earlier), choose (512 and the long context on every validation
+  window, the better score keeps the model's name; sound only when the validation scores as the forecast is judged).
+- The foundation branch's agent may set the context up to the model's limit (kit/MENU.md); the skill's starting
+  questions say what 512 points are in the task's units and offer long or short.
+- On a synthetic hourly task (3 series of 3000 points, 3 windows) the long context scored 2-5% lower MASE than 512 for
+  Chronos-2, TimesFM-2.5 and TiRex-2; the two one-window probes added about 20 seconds per model.
+
 ## 0.10.2 — Missing actuals in D-wabi-TSF (2026-12-18)
 
 - kit/dwabi_tsf.py runs when a validation window has rows without an actual (weeks with no observation): those rows
