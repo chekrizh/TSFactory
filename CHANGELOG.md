@@ -2,7 +2,7 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
-## Unreleased
+## 0.11.1 — Context cost (2026-12-23)
 
 - foundation_context auto: a long context that costs more than `foundation_context_cost` times 512 now still passes
   when it is at most `foundation_context_cheap_seconds` (new, 60) longer on one window; one that is too expensive steps
