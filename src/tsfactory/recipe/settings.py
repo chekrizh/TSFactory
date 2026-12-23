@@ -21,6 +21,7 @@ VALIDATION = {  # validation_windows.py explains each key; a task's settings.yam
               "function": None}}
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
            "parallel_windows": None, "foundation_context": "auto", "foundation_context_cost": 4,
+           "foundation_context_cheap_seconds": 60,
            "validation": VALIDATION}
 CONTEXTS = ("auto", "long", "short", "choose")  # foundation_context (HEADER)
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
@@ -34,8 +35,8 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   CPU moves slightly with fewer cores; a recipe that tunes with a time limit may try fewer candidates).
 # foundation_context: how much history the pretrained (foundation) models see. auto: as much as the model takes and
 #   the longest series has, up to 8192 points (the longest tested), stepping down 8192 -> 4096 -> 2048 -> 512 when
-#   the model fails, and 512 when one window with the long context takes more than foundation_context_cost times
-#   as long as with 512 on this machine. long: the same without that cost limit and up to the model's own limit.
+#   the model fails or when one window with that context takes both more than foundation_context_cost times as long
+#   as with 512 on this machine and more than foundation_context_cheap_seconds longer. long: the same without that cost limit and up to the model's own limit.
 #   short: 512 (TSFactory 0.10 and earlier). choose: both 512 and the long context on every validation window, the
 #   better score wins: sound only when the validation windows score as the forecast will be judged.
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of

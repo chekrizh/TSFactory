@@ -24,10 +24,12 @@ def fake_probe(seconds=None, fails=()):
     return probe, calls
 
 
-def ctx(mode="auto", longest=20000, entry=ENTRY, recipe=RECIPE, cost=4, **kw):
+def ctx(mode="auto", longest=20000, entry=ENTRY, recipe=RECIPE, cost=4, cheap=60, **kw):
     probe, calls = fake_probe(**kw)
     n, why, below = zr.context_for("Chronos-2", entry, recipe, {"foundation_context": mode,
-                                                                 "foundation_context_cost": cost}, longest, probe)
+                                                                 "foundation_context_cost": cost,
+                                                                 "foundation_context_cheap_seconds": cheap},
+                                   longest, probe)
     return n, why, below, calls
 
 
@@ -62,13 +64,31 @@ def test_a_failing_context_steps_down_the_ladder():
     assert n == 4096 and "5000 failed" in why
 
 
-def test_auto_falls_back_to_512_when_the_long_context_costs_too_much_here():
-    n, why, below, calls = ctx(seconds={512: 10.0, 8192: 50.0})
+def test_auto_falls_back_to_512_when_every_long_context_costs_too_much_here():
+    n, why, below, calls = ctx(seconds={512: 10.0, 8192: 50.0, 4096: 50.0, 2048: 50.0}, cheap=0)
     assert (n, below) == (512, [])
-    assert calls == [512, 8192, 8192]  # measured once more: the first may include a download
+    assert calls == [512, 8192, 8192, 4096, 4096, 2048, 2048]  # each measured once more: the first may include a download
     assert "5.0x" in why and "foundation_context: long" in why
-    assert ctx(seconds={512: 10.0, 8192: 50.0}, cost=6)[0] == 8192  # the limit is a setting
-    assert ctx(seconds={512: 10.0, 8192: 39.0})[0] == 8192
+    assert "foundation_context_cost" in why and "foundation_context_cheap_seconds" in why
+    assert ctx(seconds={512: 10.0, 8192: 50.0}, cost=6, cheap=0)[0] == 8192  # the limit is a setting
+    assert ctx(seconds={512: 10.0, 8192: 39.0}, cheap=0)[0] == 8192
+
+
+def test_a_long_context_that_costs_little_in_seconds_passes():
+    n, _, _, calls = ctx(seconds={512: 10.0, 8192: 45.0})  # 4.5x, but 35 s more <= 60 s
+    assert (n, calls) == (8192, [512, 8192])
+
+
+def test_a_too_expensive_context_steps_down_the_ladder():
+    n, why, below, calls = ctx(seconds={512: 108.0, 8192: 1053.0, 4096: 300.0, 2048: 150.0})
+    assert n == 4096 and below == [2048, 512]
+    assert calls == [512, 8192, 4096]  # 8192 is 9.8x, far over 2 x 4: not measured again
+    assert "8192 takes 9.8x" in why
+
+
+def test_the_probe_is_retried_only_near_the_limit():
+    assert ctx(seconds={512: 10.0, 8192: 100.0})[3] == [512, 8192, 4096]  # 10x > 8x: no retry
+    assert ctx(seconds={512: 20.0, 8192: 120.0})[3] == [512, 8192, 8192, 4096]  # 6x, 100 s more: once more
 
 
 def test_long_has_no_cost_limit_and_goes_to_the_models_own_limit():

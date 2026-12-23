@@ -153,9 +153,9 @@ def context_target(entry, recipe, mode, longest):
 def context_for(name, entry, recipe, chosen, longest, probe):
     """How much history this foundation model sees: (context, why, candidates left below it for a failed full run).
     probe(recipe, label) -> (status, seconds of forecast.py on one window, the last: its series are the longest).
-    settings.yaml foundation_context: short 512; auto the longest that runs, 512 when it costs more than
-    foundation_context_cost x 512 on one window; long without that limit and up to the model's own; choose as long,
-    and the caller scores both on every window."""
+    settings.yaml foundation_context: short 512; auto the longest that runs and costs at most foundation_context_cost x
+    512 or foundation_context_cheap_seconds more on one window (down the ladder, then 512); long without that limit and
+    up to the model's own; choose as long, and the caller scores both on every window."""
     mode = chosen.get("foundation_context") or "auto"
     if mode not in settings.CONTEXTS:
         sys.exit(f"settings.yaml foundation_context: {mode!r} is not one of {', '.join(settings.CONTEXTS)}")
@@ -171,22 +171,27 @@ def context_for(name, entry, recipe, chosen, longest, probe):
         base = max(base or 0.0, 0.1)  # forecast_seconds is rounded to 0.1 s
         if st != "ok":  # it fails short too: the full run says why
             return SHORT, f"it failed on one window at {SHORT} ({st})", []
-    failed = []
+    failed, costly = [], []
     for i, c in enumerate(ladder[:-1]):
         st, sec = probe(with_context(recipe, c), c)
         if st != "ok":
             failed.append(f"{c} failed ({st[8:120]})")
             continue
-        said = why if c == n else "; ".join(failed)
+        said = why if c == n else "; ".join(failed + costly)
         if base is not None:
             k = float(chosen.get("foundation_context_cost") or 4)
-            if sec > k * base:  # the first probe may include a download or a cold disk cache: once more
-                sec = min(sec, probe(with_context(recipe, c), c)[1] or sec)
-            if sec > k * base:
-                return SHORT, (f"{c} takes {sec / base:.1f}x as long as {SHORT} on this machine (one window: "
-                               f"{sec:.0f} s against {base:.0f} s; limit {k:g}x, foundation_context_cost; "
-                               f"foundation_context: long keeps {c})"), []
+            cheap = chosen.get("foundation_context_cheap_seconds")
+            cheap = 60.0 if cheap is None else float(cheap)  # 0: the ratio alone decides
+            if sec > k * base and sec - base > cheap and sec <= 2 * k * base:  # near the limit: the first probe
+                sec = min(sec, probe(with_context(recipe, c), c)[1] or sec)  # may include a download or a cold cache
+            if sec > k * base and sec - base > cheap:
+                costly.append(f"{c} takes {sec / base:.1f}x as long as {SHORT} on this machine (one window: "
+                              f"{sec:.0f} s against {base:.0f} s; limit {k:g}x or {cheap:g} s more)")
+                continue
         return c, said, ladder[i + 1:]
+    if costly:
+        return SHORT, "; ".join(failed + costly) + (" (foundation_context_cost, foundation_context_cheap_seconds; "
+                                                     "foundation_context: long keeps the longest)"), []
     return SHORT, "; ".join(failed), []
 
 

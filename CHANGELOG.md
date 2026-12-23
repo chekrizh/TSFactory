@@ -4,6 +4,10 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased
 
+- foundation_context auto: a long context that costs more than `foundation_context_cost` times 512 now still passes
+  when it is at most `foundation_context_cheap_seconds` (new, 60) longer on one window; one that is too expensive steps
+  down 8192 -> 4096 -> 2048 before 512, and the one-window probe is measured again only near the limit.
+
 ## 0.11.0 — Long context (2026-12-22)
 
 - Pretrained (foundation) models see as much history as they take and the longest series has, up to 8192 points,
