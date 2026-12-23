@@ -2,7 +2,7 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
-## Unreleased
+## 0.11.2 — Model calls (2026-12-23)
 
 - Zero run: a foundation model's context cap is its own stated limit (TimesFM-3 15360, Chronos-3 and Simons 32768, the
   ladder then 8192 -> 4096 -> 2048 -> 512), 8192 only where none is stated; TimesFM-2.5 uses its short head
