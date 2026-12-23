@@ -86,8 +86,8 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   licence (TimesFM-3) are off by default, so a first run stays short and commercially usable; `--allow-slow` and
   `--allow-noncommercial` turn them on, `--exclude MODEL` leaves out others. forecast.py refuses what is off, so an
   agent branch cannot bring it back.
-- Context of the pretrained models: by default each sees as much history as it takes and the longest series has, up
-  to 8192 points; the zero run steps down 8192 -> 4096 -> 2048 -> 512 when a model fails at a length, and keeps 512
+- Context of the pretrained models: by default each sees as much history as it takes (its own stated
+  limit, 8192 points where it states none) and the longest series has; the zero run steps down 8192 -> 4096 -> 2048 -> 512 when a model fails at a length, and keeps 512
   where one window with the long context takes more than 4 times as long as with 512 on this machine. Each model's
   context and why are in zero/foundation/RESULTS.md and RESULT.md. `--foundation-context long` drops the cost limit
   and goes up to the model's own limit, `short` keeps 512 (0.10 and earlier), `choose` scores both and keeps the better.

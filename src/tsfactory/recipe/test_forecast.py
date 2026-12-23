@@ -287,6 +287,14 @@ def test_no_series_long_enough_gets_the_fallback_with_target_steps(tmp_path):
     assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
 
 
+def test_an_output_chunk_longer_than_the_horizon_is_cut_to_the_horizon(tmp_path):
+    # the zero run rounds a patch model's output_chunk_length up to whole patches (zero_run.recipe_for): the forecast
+    # still holds exactly the horizon's steps, the first of them right after the cut
+    fc, m = window(tmp_path, {"model": {"class": "LinearRegressionModel", "params": {"lags": 12, "output_chunk_length": 8}}})
+    assert fc.groupby("id").size().tolist() == [6, 6] and (m.method == "model").all(), m
+    assert fc[fc.id == "a"].t.iloc[0].startswith("2024-01-01")
+
+
 def test_random_forest_uses_all_cores_unless_told(tmp_path, monkeypatch):
     sys.path.insert(0, str(HERE))
     import forecast

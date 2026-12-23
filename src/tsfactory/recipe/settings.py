@@ -34,7 +34,7 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   $TSF_PARALLEL_WINDOWS overrides it. 4 made a 13-window check about 2.5x faster, same scores (a torch model on the
 #   CPU moves slightly with fewer cores; a recipe that tunes with a time limit may try fewer candidates).
 # foundation_context: how much history the pretrained (foundation) models see. auto: as much as the model takes and
-#   the longest series has, up to 8192 points (the longest tested), stepping down 8192 -> 4096 -> 2048 -> 512 when
+#   the longest series has (8192 points where the model states no limit), stepping down 8192 -> 4096 -> 2048 -> 512 when
 #   the model fails or when one window with that context takes both more than foundation_context_cost times as long
 #   as with 512 on this machine and more than foundation_context_cheap_seconds longer. long: the same without that cost limit and up to the model's own limit.
 #   short: 512 (TSFactory 0.10 and earlier). choose: both 512 and the long context on every validation window, the

@@ -159,3 +159,32 @@ def test_results_table_says_each_models_context_and_why(out):
     zr.write_table(out, res)
     md = (out / "RESULTS.md").read_text()
     assert "- Chronos-2: context 4096, because 8192 failed (OutOfMemoryError)" in md
+
+
+def test_a_stated_limit_above_8192_is_the_cap_and_the_ladder_starts_there():
+    big = {**ENTRY, "context": 15360}
+    assert ctx(longest=20000, entry=big)[:2] == (15360, "the model's limit is 15360")
+    assert ctx(longest=12000, entry=big)[0] == 12000  # still no longer than the longest series
+    n, _, below, calls = ctx(longest=20000, entry=big, fails=(15360,))
+    assert (n, below, calls) == (8192, [4096, 2048, 512], [512, 15360, 8192])
+    r = {"model": {"class": "TimesFM2p5Model", "params": {"input_chunk_length": [16, 512], "output_chunk_length": 128}}}
+    assert ctx(longest=20000, recipe=r, entry={"context": 16384})[0] == 16384 - 128  # with the horizon
+
+
+def zero_recipe(name, horizon):
+    base = yaml.safe_load((zr.HERE / "train_config.yaml").read_text())
+    entry = yaml.safe_load((zr.HERE / "zero_models.yaml").read_text())["foundation"][name]
+    return entry, zr.recipe_for(entry, base, {"horizon": horizon, "seasonality": 24}, "foundation")
+
+
+@pytest.mark.parametrize("horizon, ocl", [(48, 48), (128, 128), (168, 128), (720, 128)])
+def test_timesfm_2_5_uses_its_short_head_and_steps_past_128(horizon, ocl):
+    p = zero_recipe("TimesFM-2.5", horizon)[1]["model"]["params"]
+    assert not p.get("use_longer_projection_head") and p["output_chunk_length"] == ocl
+
+
+@pytest.mark.parametrize("horizon, ocl", [(48, 48), (168, 176), (8, 16), (160, 160)])
+def test_patch_models_forecast_whole_patches_and_leave_room_for_them(horizon, ocl):
+    entry, r = zero_recipe("PatchTST-FM", horizon)
+    assert r["model"]["params"]["output_chunk_length"] == ocl
+    assert zr.context_target(entry, r, "auto", 20000)[0] == 8192 - ocl

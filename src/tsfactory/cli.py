@@ -1526,7 +1526,7 @@ def main():
                            help="a branch stops once its validation score is at or below this (kept for the task)")
             p.add_argument("--foundation-context", choices=task_settings.CONTEXTS,
                            help="how much history the pretrained models see: auto (as much as the model and the "
-                                "series hold, up to 8192 points, 512 where that costs over 4x as much on this "
+                                "series hold (8192 points where the model states no limit), 512 where that costs over 4x as much on this "
                                 "machine), long (no cost limit, up to the model's own), short (512), choose (both, "
                                 "the better validation score wins) [auto] (kept for the task)")
             p.add_argument("--parallel", action="store_true",

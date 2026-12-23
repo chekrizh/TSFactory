@@ -238,7 +238,9 @@ The families, all reachable by `model.class` (full list and arguments: DARTS_REF
 
 Zero-shot by default (fit is instant; fine-tuning is `enable_finetuning` and costs minutes). `input_chunk_length` may be a
 range `[min, max]`; `output_chunk_length` up to the model's limit (see the reference); TimesFM-2.5 needs
-`use_longer_projection_head: true` for `output_chunk_length` above 128. Cost grows with context length, number of
+`use_longer_projection_head: true` for `output_chunk_length` above 128, but its long head was worse past step 128 than
+the short one stepping 128 at a time (the zero run's choice); PatchTST-FM: the zero run rounds `output_chunk_length` up
+to whole patches of 16, so the forecast starts on a patch boundary. Cost grows with context length, number of
 series and number of covariates: on thousands of series cap the context (`input_chunk_length: [16, 512]`). The zero
 run sets the upper end per model (zero/foundation/RESULTS.md says which and why: the longest series, the model's limit,
 a context that failed, or one that cost too much here); you may raise it up to the model's own limit (`context` of its

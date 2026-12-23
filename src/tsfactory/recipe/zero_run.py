@@ -31,7 +31,10 @@ from pandas.tseries.offsets import Tick
 
 HERE = Path(__file__).resolve().parent  # kit/: the tool's own files
 ROOT = Path.cwd()  # the task folder: kit scripts run from it (tsf, AutoHelix's checks)
-OCL_MAX = {"TiRex2Model": 320, "Chronos2Model": 1024, "TimesFM2p5Model": 1024}  # DARTS_REFERENCE.md, foundation table
+# DARTS_REFERENCE.md, foundation table. TimesFM2p5Model: 128 is its short (point) head; the long head (1024,
+# use_longer_projection_head) is never used: past 128 steps its error doubles, while Darts' steps of 128 forecast
+# longer horizons with the short head (MASE 15-21% lower at horizon 168, two hourly tasks, 12.2026)
+OCL_MAX = {"TiRex2Model": 320, "Chronos2Model": 1024, "TimesFM2p5Model": 128}
 
 
 def numbers(v, H, S, L):
@@ -74,6 +77,8 @@ def recipe_for(entry, base, meta, family=None):
         p.setdefault("likelihood", {"class": "QuantileRegression", "params": {"quantiles": entry["quantiles"]}})
     if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
         p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
+    if entry.get("patch"):  # zero_models.yaml: the forecast fills whole patches, so it starts on a patch boundary;
+        p["output_chunk_length"] = -(-p["output_chunk_length"] // entry["patch"]) * entry["patch"]  # cut to H on predict
     if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
         return {**base, "target": [{"darts": {"class": "Scaler"}}], "model": m}  # forecast near zero (MAPE ~100)
     return {**base, "model": m}
@@ -117,8 +122,9 @@ def known_bounds(out, best, meta):
 
 
 SHORT = 512  # the short context: every foundation model's input_chunk_length [16, 512] in zero_models.yaml
-TESTED = 8192  # the longest context measured (fev tasks, 12.2025): auto goes no higher, long and the agent may
-STEPS = (8192, 4096, 2048, SHORT)  # the ladder down when a model refuses a context or fails at it (memory)
+TESTED = 8192  # the cap of a model that states no limit (zero_models.yaml context); long has none for it
+STEPS = (8192, 4096, 2048, SHORT)  # the ladder down when a model refuses a context or fails at it (memory), below the
+# model's own cap (15360 -> 8192 -> ...)
 WITH_HORIZON = {"TimesFM2p5Model", "PatchTSTFMModel"}  # their limit holds context + horizon (DARTS_REFERENCE.md)
 
 
@@ -137,14 +143,14 @@ def with_context(recipe, n):
 
 
 def context_target(entry, recipe, mode, longest):
-    """(context to try, why): min(model limit, TESTED unless long, longest series)."""
+    """(context to try, why): min(model limit (TESTED when it states none, unless long), longest series)."""
     cap = entry.get("context")
     if cap and recipe["model"]["class"] in WITH_HORIZON:
         cap -= int(recipe["model"]["params"].get("output_chunk_length") or 0)
     limits = [(longest, f"the longest series has {longest} points")]
     if cap:
         limits.append((cap, f"the model's limit is {cap}"))
-    if mode != "long":
+    elif mode != "long":
         limits.append((TESTED, f"{TESTED} is the longest tested (foundation_context: long goes up to the model's "
                                "limit)"))
     return min(limits, key=lambda x: x[0])

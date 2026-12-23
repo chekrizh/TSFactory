@@ -111,7 +111,7 @@ Before `tsf init`, one message, in this order:
       cores, or all agents at once (faster, the computer is busy meanwhile).
       Add one clause on how much history the pretrained models see, in the
       task's units: 512 points (say what that is: "512 days, about 1.4 years";
-      "512 hours, about 3 weeks") or all of it up to 8192 points. Default: as
+      "512 hours, about 3 weeks") or all of it up to the model's limit. Default: as
       much as fits, unless it costs over 4 times as long on this computer
       (measured in the first run); in our checks the long one was about 5%
       more accurate on average, up to 25% on hourly data. The other choices:
