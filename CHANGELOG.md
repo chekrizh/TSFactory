@@ -5,8 +5,9 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 ## Unreleased
 
 - Zero run: a foundation model's context cap is its own stated limit (TimesFM-3 15360, Chronos-3 and Simons 32768, the
-  ladder then 8192 -> 4096 -> 2048 -> 512), 8192 only where none is stated; TimesFM-2.5 never uses its long head
-  (output_chunk_length at most 128, Darts steps 128 at a time past it); PatchTST-FM's output_chunk_length is rounded
+  ladder then 8192 -> 4096 -> 2048 -> 512), 8192 only where none is stated; TimesFM-2.5 uses its short head
+  (output_chunk_length at most 128, Darts steps 128 at a time past it), its long head only when the task wants
+  quantiles and the horizon is over 128 (Darts gives the head's quantiles only in one pass); PatchTST-FM's output_chunk_length is rounded
   up to whole patches of 16 (`patch` in kit/zero_models.yaml, the context shrinks by as much) and the forecast is cut
   to the horizon.
 

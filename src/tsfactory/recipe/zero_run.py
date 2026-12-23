@@ -31,9 +31,9 @@ from pandas.tseries.offsets import Tick
 
 HERE = Path(__file__).resolve().parent  # kit/: the tool's own files
 ROOT = Path.cwd()  # the task folder: kit scripts run from it (tsf, AutoHelix's checks)
-# DARTS_REFERENCE.md, foundation table. TimesFM2p5Model: 128 is its short (point) head; the long head (1024,
-# use_longer_projection_head) is never used: past 128 steps its error doubles, while Darts' steps of 128 forecast
-# longer horizons with the short head (MASE 15-21% lower at horizon 168, two hourly tasks, 12.2026)
+# DARTS_REFERENCE.md, foundation table. TimesFM2p5Model: 128 is its short (point) head; past 128 steps the long head's
+# (1024, use_longer_projection_head) error doubles, while Darts' steps of 128 forecast longer horizons with the short
+# head (MASE 15-21% lower at horizon 168, two hourly tasks, 12.2026); the long head only for quantiles (output_length)
 OCL_MAX = {"TiRex2Model": 320, "Chronos2Model": 1024, "TimesFM2p5Model": 128}
 
 
@@ -56,6 +56,19 @@ NO_FUTURE = {"TimesFM2p5Model", "PatchTSTFMModel", "Toto2Model", "NHiTSModel", "
              "NeuralForecastModel"}
 
 
+def output_length(cls, p, patch):
+    """output_chunk_length in place: the model's maximum per step, whole patches, the long TimesFM-2.5 head for quantiles."""
+    if cls == "TimesFM2p5Model" and "likelihood" in p and p["output_chunk_length"] > OCL_MAX[cls]:
+        # quantiles come from the head in one pass (forecast.py, predict_likelihood_parameters: n <= output_chunk_length),
+        # which the short head's steps of 128 cannot give: the long head (up to 1024) forecasts the whole horizon
+        p["use_longer_projection_head"] = True
+        p["output_chunk_length"] = min(p["output_chunk_length"], 1024)
+    elif cls in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
+        p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[cls])
+    if patch:  # zero_models.yaml: the forecast fills whole patches, so it starts on a patch boundary; cut to H on predict
+        p["output_chunk_length"] = -(-p["output_chunk_length"] // patch) * patch
+
+
 def recipe_for(entry, base, meta, family=None):
     H, S = meta["horizon"], max(1, meta["seasonality"])
     m = numbers(entry["model"], H, S, max(5 * H, 2 * S))
@@ -75,10 +88,7 @@ def recipe_for(entry, base, meta, family=None):
             base = {**base, "target": [{"level_scale": {}}]}
     if family == "foundation" and meta.get("quantile_levels") and entry.get("quantiles"):  # zero_models.yaml
         p.setdefault("likelihood", {"class": "QuantileRegression", "params": {"quantiles": entry["quantiles"]}})
-    if m["class"] in OCL_MAX:  # longer horizons: the model forecasts in several steps of its maximum
-        p["output_chunk_length"] = min(p["output_chunk_length"], OCL_MAX[m["class"]])
-    if entry.get("patch"):  # zero_models.yaml: the forecast fills whole patches, so it starts on a patch boundary;
-        p["output_chunk_length"] = -(-p["output_chunk_length"] // entry["patch"]) * entry["patch"]  # cut to H on predict
+    output_length(m["class"], p, entry.get("patch"))
     if family == "neural":  # torch nets learn from inputs of order 1: a raw target (prices in the thousands) gives a
         return {**base, "target": [{"darts": {"class": "Scaler"}}], "model": m}  # forecast near zero (MAPE ~100)
     return {**base, "model": m}

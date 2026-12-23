@@ -188,3 +188,14 @@ def test_patch_models_forecast_whole_patches_and_leave_room_for_them(horizon, oc
     entry, r = zero_recipe("PatchTST-FM", horizon)
     assert r["model"]["params"]["output_chunk_length"] == ocl
     assert zr.context_target(entry, r, "auto", 20000)[0] == 8192 - ocl
+
+
+@pytest.mark.parametrize("horizon, ocl, long_head", [(48, 48, False), (128, 128, False), (168, 168, True)])
+def test_timesfm_2_5_keeps_its_long_head_for_quantiles_past_128(horizon, ocl, long_head):
+    # forecast.py reads quantiles from the head (predict_likelihood_parameters), which Darts allows only for
+    # n <= output_chunk_length: past 128 steps the short head's steps cannot give them (ENTSO-E, horizon 168, 12.2026)
+    base = yaml.safe_load((zr.HERE / "train_config.yaml").read_text())
+    entry = yaml.safe_load((zr.HERE / "zero_models.yaml").read_text())["foundation"]["TimesFM-2.5"]
+    meta = {"horizon": horizon, "seasonality": 24, "quantile_levels": [0.1, 0.5, 0.9]}
+    p = zr.recipe_for(entry, base, meta, "foundation")["model"]["params"]
+    assert bool(p.get("use_longer_projection_head")) == long_head and p["output_chunk_length"] == ocl
