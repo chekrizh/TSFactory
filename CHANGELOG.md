@@ -2,7 +2,7 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
-## Unreleased
+## 0.11.3 — TimesFM flip (2026-12-24)
 
 - `model.flip` (zero-shot foundation models; the zero run sets it for TimesFM-2.5): forecast.py also forecasts the
   negated target and takes (f(x) - f(-x)) / 2, each quantile level k paired with the flipped forecast's level 1 - k, as
