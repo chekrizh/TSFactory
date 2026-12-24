@@ -637,3 +637,105 @@ def test_zero_run_near_tie_places(tmp_path):
     write_table(tmp_path, {"family": "trees", "windows": 2, "simple_baselines": None, "best": "A", "metric": "MAE",
                            "near_tie": near_tie(rows), "models": rows})
     assert "Near tie: 1. A, 2. D, 3. B are within 5% of the best score" in (tmp_path / "RESULTS.md").read_text()
+
+
+class FakeFoundation:
+    """A stand-in for a zero-shot model whose forecast is not odd in its input (f(-x) != -f(x)): the point is
+    last * (1 + 0.01 step) + 1; with quantiles (columns in the order [0.9, 0.1, 0.5]) 1 below and 3 above it; with
+    samples 0, 1 and 5 above it. predicted: the series each predict call saw."""
+    supports_past_covariates = supports_future_covariates = False
+    supports_probabilistic_prediction = False
+
+    def __init__(self, samples=False):
+        self.supports_probabilistic_prediction = samples
+        self.likelihood = type("QR", (), {"quantiles": [0.9, 0.1, 0.5]})()
+        self.predicted = []
+
+    def fit(self, **kw):
+        return self
+
+    def predict(self, n, series, num_samples=1, predict_likelihood_parameters=False):
+        from darts import TimeSeries
+        self.predicted.append(series)
+        out = []
+        for y in series:
+            t = pd.date_range(y.end_time() + y.freq, periods=n, freq=y.freq)
+            pt = float(y.all_values()[-1, 0, 0]) * (1 + 0.01 * np.arange(1, n + 1)) + 1
+            if predict_likelihood_parameters:
+                v = np.stack([pt + 3, pt - 1, pt], axis=1)
+            else:
+                v = (pt[:, None, None] + np.array([0.0, 1.0, 5.0])) if num_samples > 1 else pt[:, None]
+            out.append(TimeSeries.from_times_and_values(t, v.astype(np.float32)))
+        return out
+
+
+def flip_run(monkeypatch, model, flip, h, ns=None, quantiles=False, zero_shot=True):
+    sys.path.insert(0, str(HERE))
+    import forecast
+    from darts import TimeSeries
+    monkeypatch.setattr(forecast, "make_model", lambda spec, ctx: model)
+    monkeypatch.setattr(forecast, "foundation", lambda m: zero_shot and m is model)
+    monkeypatch.setattr(forecast, "direct_quantiles", lambda m: quantiles)
+    t = pd.date_range("2024-01-01", periods=600, freq="h")
+    ys = [TimeSeries.from_times_and_values(t, (np.arange(600) % 24 + 10.0 * k).astype(np.float32)[:, None])
+          for k in (1, 2)]
+    spec = {"class": "TimesFM2p5Model", "params": {}, **({"flip": True} if flip else {})}
+    cfg = {"predict": {"num_samples": ns}} if ns else {}
+    preds = forecast.fit_predict(spec, [{"gap": 0, "past": None, "future": None}] * 2, ys, {"horizon": h, "cfg": cfg})
+    lasts = np.array([float(y.all_values()[-1, 0, 0]) for y in ys])
+    return [p.all_values() for p in preds], lasts
+
+
+def test_flip_point_is_half_the_difference_of_x_and_minus_x(monkeypatch):
+    # TimesFM-2.5 flip (Google's force_flip_invariance): point = (f(x) - f(-x)) / 2, here last * (1 + 0.01 step);
+    # horizon 168 past the short head's 128 (Darts' own steps happen inside one predict call)
+    m = FakeFoundation()
+    preds, lasts = flip_run(monkeypatch, m, True, 168)
+    steps = 1 + 0.01 * np.arange(1, 169)
+    for v, last in zip(preds, lasts):
+        assert v.shape == (168, 1, 1) and np.allclose(v[:, 0, 0], last * steps, rtol=1e-5)
+    assert len(m.predicted) == 2 and np.array_equal(m.predicted[1][0].values(), -m.predicted[0][0].values())
+
+
+def test_flip_quantiles_pair_level_k_with_level_1_minus_k(monkeypatch):
+    # the long head's quantiles (horizon 168): level k = (q_k(x) - q_(1-k)(-x)) / 2, so the spread 1 below and 3
+    # above becomes 2 either side; without the reversal it would collapse to the point
+    preds, lasts = flip_run(monkeypatch, FakeFoundation(), True, 168, ns=200, quantiles=True)
+    steps = 1 + 0.01 * np.arange(1, 169)
+    for v, last in zip(preds, lasts):
+        mid = last * steps
+        assert v.shape == (168, 1, 201)
+        assert np.allclose(np.median(v, axis=2)[:, 0], mid, rtol=1e-5)
+        assert np.allclose(v.min(axis=2)[:, 0], mid - 2, rtol=1e-5)
+        assert np.allclose(v.max(axis=2)[:, 0], mid + 2, rtol=1e-5)
+
+
+def test_flip_samples_pair_by_rank(monkeypatch):
+    # sampled forecasts: the sorted samples of f(x) with the sorted samples of -f(-x), the same pairing of k and 1-k
+    preds, lasts = flip_run(monkeypatch, FakeFoundation(samples=True), True, 24, ns=3)
+    steps = 1 + 0.01 * np.arange(1, 25)
+    for v, last in zip(preds, lasts):
+        assert np.allclose(v[:, 0, :], last * steps[:, None] + np.array([-2.5, 0.0, 2.5]), rtol=1e-5)
+
+
+def test_without_flip_the_model_predicts_once(monkeypatch):
+    m = FakeFoundation()
+    preds, lasts = flip_run(monkeypatch, m, False, 24)
+    assert len(m.predicted) == 1 and np.allclose(preds[0][:, 0, 0], lasts[0] * (1 + 0.01 * np.arange(1, 25)) + 1)
+
+
+def test_flip_is_for_zero_shot_models_only(monkeypatch):
+    # a model fitted on x would forecast -x it never saw: flip is refused there
+    import pytest
+    with pytest.raises(SystemExit, match="flip"):
+        flip_run(monkeypatch, FakeFoundation(), True, 24, zero_shot=False)
+
+
+def test_zero_run_flips_timesfm_2p5_only():
+    sys.path.insert(0, str(HERE))
+    from zero_run import recipe_for
+    base = yaml.safe_load((HERE / "train_config.yaml").read_text())
+    zm = yaml.safe_load((HERE / "zero_models.yaml").read_text())
+    flipped = [n for fam, ms in zm.items() if isinstance(ms, dict) for n, e in ms.items() if isinstance(e, dict)
+               and "model" in e and recipe_for(e, base, {"horizon": 168, "seasonality": 24}, fam)["model"].get("flip")]
+    assert flipped == ["TimesFM-2.5"]

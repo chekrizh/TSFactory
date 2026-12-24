@@ -2,6 +2,12 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## Unreleased
+
+- `model.flip` (zero-shot foundation models; the zero run sets it for TimesFM-2.5): forecast.py also forecasts the
+  negated target and takes (f(x) - f(-x)) / 2, each quantile level k paired with the flipped forecast's level 1 - k, as
+  Google's timesfm does by default and Darts does not (MASE 0.214/0.195 against 0.244/0.215 on two hourly tasks).
+
 ## 0.11.2 — Model calls (2026-12-23)
 
 - Zero run: a foundation model's context cap is its own stated limit (TimesFM-3 15360, Chronos-3 and Simons 32768, the

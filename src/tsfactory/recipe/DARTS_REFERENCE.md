@@ -28,6 +28,7 @@ RandomForest=RandomForestModel.
 - **Variable context**: foundation models accept `input_chunk_length=(min, max)` → shorter series are left-padded
   instead of being rejected. Must be a Python tuple (a YAML list is rejected, verified).
 - `TimesFM2p5Model(use_longer_projection_head=False)` → True allows ocl+shift ≤ 1024 (else ≤ 128).
+  No flip invariance option (Google's timesfm `force_flip_invariance`, default True): the kit's `model.flip` does it (MENU.md).
 - `StatsForecastModel(model='AutoARIMA', model_kwargs=None, ...)` — model by **name** (was: instance only).
 - `min_train_length=None` added to all local models (ARIMA, ETS, Theta, FFT, Kalman, Prophet, VARIMA, all statsforecast).
 - SKLearn-family `fit(..., stride=1)` (subsample training windows; torch had it already).

@@ -461,20 +461,42 @@ def fit_predict(spec, units, ys, ctx):
         fit_kw["series"] = ys
     if cfg.get("fit", {}).get("sample_weight") and model.supports_sample_weight:
         fit_kw["sample_weight"] = cfg["fit"]["sample_weight"]
+    if spec.get("flip") and not foundation(model):
+        sys.exit(f"recipe: model.flip is for zero-shot foundation models, not {spec['class']} (fitted on x, it never "
+                 "saw -x)")
+
+    def predict(series):
+        if ns > 1 and direct_quantiles(model):
+            return quantile_samples(model.predict(h, series=series, predict_likelihood_parameters=True, **kw),
+                                    model.likelihood.quantiles, series, ns, ctx)
+        return model.predict(h, series=series, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
     with gpu_slot(model):
         model.fit(**fit_kw)
-        if ns > 1 and direct_quantiles(model):
-            return quantile_samples(model.predict(h, series=ys, predict_likelihood_parameters=True, **kw),
-                                    model.likelihood.quantiles, ys, ns, ctx)
-        return model.predict(h, series=ys, num_samples=ns if model.supports_probabilistic_prediction else 1, **kw)
+        preds = predict(ys)
+        if spec.get("flip"):  # the forecast of -x, mirrored and averaged with that of x (flip_mean)
+            preds = [flip_mean(p, q) for p, q in zip(preds, predict([-y for y in ys]))]
+        return preds
+
+
+def flip_mean(p, q):
+    """model.flip (zero_models.yaml TimesFM-2.5; Google's timesfm force_flip_invariance, on by default there): p the
+    forecast of x, q that of -x, both of the transformed target the model sees, before the inverse target steps and
+    post. Each sample (quantile, point) is (f(x) - f(-x)) / 2 with f(-x)'s order reversed, so its level k pairs with
+    f(x)'s level 1 - k, as Google pairs its quantile heads; with one sample (a point) it is (f(x) - f(-x)) / 2."""
+    a, b = p.all_values(copy=False), q.all_values(copy=False)
+    return p.with_values((np.sort(a, axis=2) + np.sort(-b, axis=2)) / 2)
+
+
+def foundation(model):
+    from darts.models.forecasting.foundation_model import FoundationModel
+    return isinstance(model, FoundationModel)
 
 
 def direct_quantiles(model):
     """A foundation model with QuantileRegression: one forward pass gives its quantiles. Sampling would repeat the
     pass once per sample (Darts tiles the input num_samples times) and draw random points between the same quantiles."""
-    from darts.models.forecasting.foundation_model import FoundationModel
     from darts.utils.likelihood_models import QuantileRegression
-    return isinstance(model, FoundationModel) and isinstance(getattr(model, "likelihood", None), QuantileRegression)
+    return foundation(model) and isinstance(getattr(model, "likelihood", None), QuantileRegression)
 
 
 def quantile_samples(preds, levels, ys, ns, ctx):

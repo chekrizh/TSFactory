@@ -104,6 +104,9 @@ model:
   #                         # steps 1, 2-3, 4-7, ...: fresher target lags for the near steps, ~log2(horizon) times the
   #                         # time). The trees zero run picks it on the validation windows (zero/trees/RESULTS.md);
   #                         # a branch keeps it
+  # flip: false             # zero-shot foundation models: also forecast -x and take (f(x) - f(-x)) / 2, quantile level k
+  #                         # with -x's level 1 - k (Google's timesfm force_flip_invariance); twice the predict time.
+  #                         # The zero run sets it for TimesFM-2.5 (zero_models.yaml)
 fit:
   val_length: 0            # torch models: last N points as validation series (for EarlyStopping callbacks)
   sample_weight: null      # "linear" or "exponential" (time decay), models with sample-weight support
