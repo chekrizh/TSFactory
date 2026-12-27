@@ -2,7 +2,7 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
-## Unreleased
+## 0.11.4 — ci-proto 0.4.1 (2026-12-27)
 
 - ci-proto: continuousintelligence 0.3.0 -> 0.4.1, its fused Mamba-3 CPU kernel on macOS arm64 (needs the Xcode
   Command Line Tools, else the PyTorch path as before): one Rohlik window 185 s -> 70 s on 2 threads, MASE 1.2088 ->
