@@ -336,7 +336,28 @@ def make_model(spec, ctx):
         p.setdefault("thread_count", CORES)
     if cls.__name__ == "CatBoostModel" and not p.get("multi_models", True):
         thin_catboost(p, ctx["season"])
-    return cls(**p)
+    model = cls(**p)
+    if isinstance(model, dm.StatsForecastModel):
+        model.model.fit = KeepFitted(model, model.model.fit)
+    return model
+
+
+class KeepFitted:
+    """A statsforecast model's fit returns the fitted model, and that is not always the one it was called on: AutoCES
+    fits a constant series as Naive and returns the Naive (its own rule, as its forecast does). Darts'
+    StatsForecastModel drops what fit returned and predicts with the unfitted AutoCES ('AutoCES' object has no
+    attribute 'model_'), which lost the forecast of every series of the run. Here Darts predicts with the model fit
+    returned; on any other series fit returns the model itself and nothing changes (test_autoces_forecasts_a_constant_
+    series). A class, not a closure, so the model still pickles."""
+
+    def __init__(self, model, fit):
+        self.model, self.fit = model, fit
+
+    def __call__(self, *args, **kwargs):
+        fitted = self.fit(*args, **kwargs)
+        if fitted is not None and fitted is not self.model.model:
+            self.model.model = fitted
+        return fitted
 
 
 def thin_path(lags, ocl, s):

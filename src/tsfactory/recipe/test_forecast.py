@@ -12,11 +12,11 @@ import yaml
 HERE = Path(__file__).parent
 
 
-def window(d, recipe, tail_gap=0, scale=1.0, head_zeros=0, **meta):
+def window(d, recipe, tail_gap=0, scale=1.0, head_zeros=0, a_y=None, b_y=None, **meta):
     ts = pd.date_range("2020-01-01", periods=48, freq="MS")
     y = np.tile(np.arange(12, dtype=float), 4) + 1
-    a = pd.DataFrame({"id": "a", "t": ts, "y": y * scale})
-    b = pd.DataFrame({"id": "b", "t": ts, "y": y})
+    a = pd.DataFrame({"id": "a", "t": ts, "y": y * scale if a_y is None else a_y})
+    b = pd.DataFrame({"id": "b", "t": ts, "y": y if b_y is None else b_y})
     if tail_gap:
         b.loc[b.index[-tail_gap:], "y"] = np.nan  # b ends tail_gap steps early
     b.loc[b.index[:head_zeros], "y"] = 0.0  # b opens head_zeros steps late
@@ -754,3 +754,15 @@ def test_zero_run_flips_timesfm_2p5_only():
     flipped = [n for fam, ms in zm.items() if isinstance(ms, dict) for n, e in ms.items() if isinstance(e, dict)
                and "model" in e and recipe_for(e, base, {"horizon": 168, "seasonality": 24}, fam)["model"].get("flip")]
     assert flipped == ["TimesFM-2.5"]
+
+
+def test_autoces_forecasts_a_constant_series(tmp_path):
+    # statsforecast's AutoCES fits a constant series as Naive and returns that model from fit; Darts kept the unfitted
+    # AutoCES and failed ('AutoCES' object has no attribute 'model_'), losing the forecast of every series
+    ces = {"model": {"class": "StatsForecastModel", "params": {"model": "AutoCES", "model_kwargs": {"season_length": 12}}}}
+    b = np.tile(np.arange(12, dtype=float), 4) + 1 + np.random.default_rng(0).normal(0, 0.3, 48)  # AutoCES finds no
+    # model for the exact saw of window's b ('no model able to be fitted'), another failure than this one
+    fc, _ = window(tmp_path, ces, a_y=np.full(48, 5.0), b_y=b)
+    assert fc[fc.id == "a"].y.tolist() == [5.0] * 6
+    assert fc[fc.id == "b"].y.notna().all()
+
