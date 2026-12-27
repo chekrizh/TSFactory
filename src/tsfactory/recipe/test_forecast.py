@@ -766,3 +766,11 @@ def test_autoces_forecasts_a_constant_series(tmp_path):
     assert fc[fc.id == "a"].y.tolist() == [5.0] * 6
     assert fc[fc.id == "b"].y.notna().all()
 
+
+def test_theta_takes_additive_seasonality_on_a_series_with_zeros(tmp_path):
+    # darts' Theta and FourTheta default to multiplicative seasonality, which refuses zero and negative values: such a
+    # series takes the additive mode (as statsforecast's Theta and darts' own FourTheta search do), the others keep theirs
+    y = np.tile(np.arange(12, dtype=float), 4)  # one zero a year
+    for cls in ("Theta", "FourTheta"):
+        fc, _ = window(tmp_path, {"model": {"class": cls, "params": {"seasonality_period": 12}}}, a_y=y)
+        assert fc.y.notna().all(), cls

@@ -316,10 +316,14 @@ def settings_check(spec):
                      "choose another model")
 
 
-def make_model(spec, ctx):
+def make_model(spec, ctx, y=None):
+    """y: the one series a local model is made for (fit_predict), or None."""
     p = resolve(dict(spec.get("params") or {}), ctx)
     settings_check(spec)
     cls = find_class(spec["class"])
+    if y is not None and "season_mode" not in p and refuses_zeros(cls) and (y.all_values(copy=False) <= 0).any():
+        from darts.utils.utils import SeasonalityMode
+        p["season_mode"] = SeasonalityMode.ADDITIVE
     if isinstance(p.get("input_chunk_length"), list):  # foundation models take a (min, max) context range
         p["input_chunk_length"] = tuple(p["input_chunk_length"])
     if issubclass(cls, TorchForecastingModel):
@@ -340,6 +344,19 @@ def make_model(spec, ctx):
     if isinstance(model, dm.StatsForecastModel):
         model.model.fit = KeepFitted(model, model.model.fit)
     return model
+
+
+def refuses_zeros(cls):
+    """Darts' Theta and FourTheta take multiplicative seasonality by default, which refuses a series with a zero or
+    negative value ('Multiplicative seasonality is not appropriate for zero and negative values') and lost the run's
+    every forecast. Such a series takes the additive mode, as statsforecast's Theta does and Darts' own FourTheta search
+    (select_best_model); every other series keeps the multiplicative one, and a season_mode given in the recipe stays
+    (test_theta_takes_additive_seasonality_on_a_series_with_zeros)."""
+    import inspect
+
+    from darts.utils.utils import SeasonalityMode
+    mode = inspect.signature(cls.__init__).parameters.get("season_mode")  # Darts models: cls itself takes *args
+    return mode is not None and mode.default is SeasonalityMode.MULTIPLICATIVE
 
 
 class KeepFitted:
@@ -459,9 +476,9 @@ def fit_predict(spec, units, ys, ctx):
         from joblib import Parallel, delayed
 
         def one(u, y):
-            m = make_model(spec, ctx)
-            kw = {k: v[0] for k, v in covs(m, [u], use).items()}
             y = y.astype(np.float64)  # some local models (FourTheta) fail on float32
+            m = make_model(spec, ctx, y)
+            kw = {k: v[0] for k, v in covs(m, [u], use).items()}
             m.fit(y, **kw)
             return m.predict(h, num_samples=ns if m.supports_probabilistic_prediction else 1, **kw)
         n_jobs = int(cfg.get("fit", {}).get("n_jobs") or CORES or os.cpu_count() or 1)
