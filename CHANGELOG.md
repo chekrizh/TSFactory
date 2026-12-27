@@ -2,7 +2,7 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
-## Unreleased
+## 0.11.5 — Chronos-3 on GPU (2026-12-27)
 
 - Chronos-3 runs on Apple's GPU (mps): its one in-forward float64 step (an observation count in chronos3
   text_layers.py context_scale_features) runs in float32 there, applied only if that function's source hash matches,

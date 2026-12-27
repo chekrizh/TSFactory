@@ -21,7 +21,7 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
-RELEASE = "ci-proto 0.4.1"  # this version's short name (CHANGELOG.md heading); changes with every release
+RELEASE = "Chronos-3 on GPU"  # this version's short name (CHANGELOG.md heading); changes with every release
 
 
 def release() -> str:
