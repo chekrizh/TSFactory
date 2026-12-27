@@ -4,6 +4,8 @@
 transformers==5.27.1
 # ci-proto (continuousintelligence) wants CUDA 13.0.3 and tilelang for its fused kernels on Linux x86_64, torch wants
 # CUDA 13.2.2: keep torch's, drop tilelang; without it ci-proto runs its portable PyTorch path (its own fallback).
+# On macOS arm64 (0.4.1+) ci-proto builds its own fused CPU kernel with Apple Clang (Xcode Command Line Tools) on first
+# load, model.backend "mamba3_cpu"; without them it falls back to the PyTorch path.
 cuda-toolkit[cublas,cudart,cufft,cufile,cupti,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.2.2; platform_system == "Linux"
 tilelang; sys_platform == "never"
 apache-tvm-ffi; sys_platform == "never"
