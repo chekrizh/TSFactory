@@ -86,7 +86,78 @@ def test_zero_models_entries_name_existing_classes_and_their_own_levels():
 
 
 def test_cpu_only_models_take_no_gpu_slot_on_mps():
-    """Chronos-3, Timestral and ci-proto run on the CPU when the device is mps: the trainer says cpu (no GPU slot)."""
+    """Timestral and ci-proto run on the CPU when the device is mps: the trainer says cpu (no GPU slot); Chronos-3 and
+    Toto-2 use the GPU."""
     kw = {"input_chunk_length": (16, 64), "output_chunk_length": 4, "pl_trainer_kwargs": {"accelerator": "mps"}}
     assert fm.CiProtoModel(**kw).trainer_params["accelerator"] == "cpu"
+    assert fm.TimestralModel(**kw).trainer_params["accelerator"] == "cpu"
     assert fm.Toto2Model(**kw).trainer_params["accelerator"] == "mps"
+    assert fm.Chronos3Model(**kw).trainer_params["accelerator"] == "mps"
+
+
+def copy_of(module):
+    """A fresh module with the same globals: patch it without touching the real one."""
+    import types
+    m = types.ModuleType(module.__name__)
+    m.__dict__.update(module.__dict__)
+    return m
+
+
+def test_chronos3_float32_patch_matches_the_float64_original():
+    """On mps the observation count in context_scale_features is float32 (Apple's GPU has no float64): same values on
+    the CPU, the module patched once (a second call changes nothing), the real module untouched."""
+    tl = pytest.importorskip("chronos.chronos3.text_layers")
+    m = copy_of(tl)
+    fm.chronos3_float32(m)
+    patched = m.context_scale_features
+    assert patched is not tl.context_scale_features
+    fm.chronos3_float32(m)
+    assert m.context_scale_features is patched
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(16, 300, generator=g).cumsum(-1)
+    x[:5, : torch.randint(1, 200, (1,), generator=g).item()] = float("nan")  # rows that start late
+    x[7, ::3] = float("nan")
+    scale = x.nan_to_num().abs().mean(-1, keepdim=True) + 0.5
+    a, b = tl.context_scale_features(x, scale), patched(x, scale)
+    assert torch.allclose(a, b, rtol=1e-6, atol=0)
+
+
+def test_chronos3_float32_patch_refuses_a_changed_package_function():
+    """A package function other than the one the patch was written for fails loudly, naming the file."""
+    tl = pytest.importorskip("chronos.chronos3.text_layers")
+    m = copy_of(tl)
+
+    def context_scale_features(context, scale):
+        return context.to(torch.float64)
+    m.context_scale_features = context_scale_features
+    with pytest.raises(RuntimeError, match="text_layers.py"):
+        fm.chronos3_float32(m)
+
+
+def test_chronos3_patches_only_on_mps(monkeypatch):
+    """Chronos3.load patches the package on mps, never on the CPU."""
+    pytest.importorskip("chronos")
+    import chronos
+    calls = []
+    monkeypatch.setattr(fm, "chronos3_float32", lambda m: calls.append(m.__name__))
+    monkeypatch.setattr(chronos.BaseChronosPipeline, "from_pretrained", lambda hub, device_map: (hub, device_map))
+    fm.Chronos3().load("org/c3", "cpu")
+    assert calls == []
+    fm.Chronos3().load("org/c3", "mps")
+    assert calls == ["chronos.chronos3.text_layers"]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no Apple GPU")
+def test_chronos3_forecasts_on_mps_as_on_cpu():
+    """The real model (weights cached; skipped offline without them): mps forecasts equal the CPU's, loaded under the
+    mps default device as Lightning's configure_model does."""
+    try:
+        cpu, mps = fm.Chronos3(), fm.Chronos3()
+        cpu.load("amazon/chronos-3-base", "cpu")
+        with torch.device("mps"):
+            mps.load("amazon/chronos-3-base", "mps")
+    except OSError as e:
+        pytest.skip(f"no weights: {e}")
+    t = torch.randn(4, 512, 1, generator=torch.Generator().manual_seed(1)).cumsum(1)
+    a, b = cpu.predict(t, None, None, 24, LEVELS), mps.predict(t, None, None, 24, LEVELS)
+    assert torch.allclose(a.cpu(), b.cpu(), rtol=1e-4, atol=1e-4)

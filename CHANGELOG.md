@@ -2,6 +2,13 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## Unreleased
+
+- Chronos-3 runs on Apple's GPU (mps): its one in-forward float64 step (an observation count in chronos3
+  text_layers.py context_scale_features) runs in float32 there, applied only if that function's source hash matches,
+  else loading fails naming the file; the model is built under a CPU default device (its float64 buffer setup), weights
+  on mps. 32 series x 8192 points, horizon 168, through Chronos3Model: 54 s CPU (2 threads) -> 22 s mps, max abs diff 2.4e-4.
+
 ## 0.11.4 — ci-proto 0.4.1 (2026-12-27)
 
 - ci-proto: continuousintelligence 0.3.0 -> 0.4.1, its fused Mamba-3 CPU kernel on macOS arm64 (needs the Xcode

@@ -42,13 +42,38 @@ def dicts(target, past, fut, h):
     return out
 
 
+# sha256 of chronos/chronos3/text_layers.py context_scale_features' source, the one chronos3_float32 was written for
+C3_SCALE_FEATURES = "082eaa7105520e80c3ba9fd7a53763d1830c349a56ebc4bbbfe464eb41faf7d3"
+
+
+def chronos3_float32(m):
+    """Chronos-3's context_scale_features (module m) counts each row's observations in float64 on the model's device,
+    which Apple's GPU lacks: run the same source with float32 there (an integer count, exact below 2**24; the window
+    fractions are powers of two). Once per module; a changed package function is refused, not patched."""
+    import hashlib
+    import inspect
+    if getattr(m.context_scale_features, "float32", False):
+        return
+    src = inspect.getsource(m.context_scale_features)
+    if hashlib.sha256(src.encode()).hexdigest() != C3_SCALE_FEATURES:
+        raise RuntimeError(f"{m.__file__}: context_scale_features is not the one the mps float32 patch was written for "
+                           "(chronos-forecasting changed); check it and update foundation_models.chronos3_float32")
+    # the source is the hash-checked one; its caller looks it up by module global, so this replaces it
+    exec(src.replace("torch.float64", "torch.float32"), m.__dict__)  # noqa: S102
+    m.context_scale_features.float32 = True
+
+
 class Chronos3:
     """amazon/chronos-3-* (chronos-forecasting 3.x): known and past covariates, any quantile level."""
-    mps = False
+    mps = True
 
     def load(self, hub, device):
         from chronos import BaseChronosPipeline
-        self.pipe = BaseChronosPipeline.from_pretrained(hub, device_map=device)
+        if device == "mps":
+            from chronos.chronos3 import text_layers
+            chronos3_float32(text_layers)
+        with torch.device("cpu"):  # its buffers start in float64 (model.py initial_buffers); device_map moves them
+            self.pipe = BaseChronosPipeline.from_pretrained(hub, device_map=device)
 
     def predict(self, target, past, fut, h, levels):
         q, _ = self.pipe.predict_quantiles(dicts(target, past, fut, h), prediction_length=h, quantile_levels=levels)
@@ -156,8 +181,8 @@ class _Module(PLForecastingModule):
         self._h = (self.output_chunk_length or 0) + self.output_chunk_shift
 
     def _load(self, device):
-        # ponytail: Chronos-3 and Timestral compute in float64, which Apple's GPU lacks, and ci-proto takes cpu or
-        # cuda only: on mps they run on the CPU (the GPU slot is still held); a backend with mps = True uses it
+        # ponytail: Timestral and Simons compute in float64, which Apple's GPU lacks, and ci-proto takes cpu or cuda
+        # only: on mps they run on the CPU; a backend with mps = True (Chronos-3 via chronos3_float32) uses the GPU
         dev = "cpu" if device == "mps" and not self.backend.mps else device
         with torch.device(dev):  # configure_model runs under Lightning's default device (the trainer's)
             self.backend.load(self.hub, dev)
