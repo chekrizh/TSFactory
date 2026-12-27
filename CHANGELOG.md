@@ -2,6 +2,12 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## Unreleased
+
+- ci-proto: continuousintelligence 0.3.0 -> 0.4.1, its fused Mamba-3 CPU kernel on macOS arm64 (needs the Xcode
+  Command Line Tools, else the PyTorch path as before): one Rohlik window 185 s -> 70 s on 2 threads, MASE 1.2088 ->
+  1.2060, forecasts within 0.3% (bfloat16), the same on a second run. Same dependencies; the Linux lock resolves the same.
+
 ## 0.11.3 — TimesFM flip (2026-12-24)
 
 - `model.flip` (zero-shot foundation models; the zero run sets it for TimesFM-2.5): forecast.py also forecasts the
