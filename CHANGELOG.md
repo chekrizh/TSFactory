@@ -2,6 +2,14 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.6 — SQL metric (2026-12-28)
+
+- SQL, fev's scaled quantile loss (mean over steps and levels of 2|(y - f_q)((y <= f_q) - q)|, scaled by the series'
+  seasonal error like MASE), is a task metric next to WQL. Both are quantile metrics (metrics.QUANTILE_METRICS): they need
+  quantile_levels in task.json (the passport check and metrics stop otherwise), validate.py scores the quantile columns,
+  the pool combines them. Checked against fev's own SQL on a small example (recipe/test_metrics.py).
+- Trees and statistical models still emit a point, so their quantiles are that point repeated.
+
 ## 0.11.5 — Chronos-3 on GPU (2026-12-27)
 
 - Chronos-3 runs on Apple's GPU (mps): its one in-forward float64 step (an observation count in chronos3
