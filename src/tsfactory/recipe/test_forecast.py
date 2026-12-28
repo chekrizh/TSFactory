@@ -287,6 +287,21 @@ def test_no_series_long_enough_gets_the_fallback_with_target_steps(tmp_path):
     assert fc[fc.id == "a"].y.tolist() == [1, 2, 3, 4, 5, 6]
 
 
+def test_a_foundation_model_forecasts_a_series_shorter_than_its_context_plus_horizon(tmp_path):
+    # a zero-shot model is not trained on the task: it needs its shortest context (16), not context + horizon (16 + 6 =
+    # 22, darts' min_train_series_length for training). 20 points: its own forecast; a trained model keeps the fallback
+    recipe = {"model": {"class": "Chronos2Model", "params": {"input_chunk_length": [16, 512], "output_chunk_length": 6}}}
+    (tmp_path / "r.yaml").write_text("")
+    window(tmp_path, recipe)
+    p = pd.read_csv(tmp_path / "past.csv")
+    p.groupby("id").tail(20).to_csv(tmp_path / "past.csv", index=False)
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(tmp_path)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(tmp_path / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+    m = pd.read_csv(tmp_path / "methods.csv")
+    assert not m.method.str.startswith("fallback").any(), m
+
+
 def test_an_output_chunk_longer_than_the_horizon_is_cut_to_the_horizon(tmp_path):
     # the zero run rounds a patch model's output_chunk_length up to whole patches (zero_run.recipe_for): the forecast
     # still holds exactly the horizon's steps, the first of them right after the cut

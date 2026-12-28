@@ -592,7 +592,10 @@ def run_member(spec, data, meta, ctx):
     units = split_targets(data, targets, joint or len(targets) == 1)
     tsteps = [(n, resolve(sp, ctx)) for n, sp in steps(cfg.get("target"), target_stage.STEPS, "target")]
     csteps = [(n, resolve(sp, ctx)) for n, sp in cov_steps(cfg) if n in cov_stage.ON_TARGET]
-    min_len = max(int(getattr(probe, "min_train_series_length", 1) or 1), 2) + target_stage.extra_length(tsteps)
+    # darts' min_train_series_length is for training (context + horizon); a zero-shot foundation model is not trained on
+    # the task, so it needs only its shortest context
+    need = probe.min_input_chunk_length if foundation(probe) else getattr(probe, "min_train_series_length", 1)
+    min_len = max(int(need or 1), 2) + target_stage.extra_length(tsteps)
     good = [u for u in units if u["y"] is not None and len(u["y"]) >= min_len]
     short = [u for u in units if u not in good]  # before good is copied below
     good = [dict(u, raw={"past": u["past"], "future": u["future"]}) for u in good]  # raw: unscaled, for target steps
