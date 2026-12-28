@@ -23,7 +23,7 @@ from pandas.tseries.frequencies import to_offset
 REQUIRED = ("task_name", "id_column", "timestamp_column", "target_columns", "freq", "horizon", "seasonality",
             "known_dynamic_columns", "past_dynamic_columns", "static_columns", "history_end")
 import validation_windows
-from metrics import METRICS, custom
+from metrics import METRICS, QUANTILE_METRICS, custom
 USUAL_SEASON = {"h": (24, 168), "D": (7, 365), "B": (5,), "W": (52,), "M": (12,), "Q": (4,), "Y": (1,), "min": (60, 1440)}
 
 
@@ -65,8 +65,8 @@ def check_values(m, hist):
     for g in (m.get("validation") or {}).get("horizon_groups") or []:
         if not (len(g) == 2 and 1 <= g[0] <= g[1] <= m["horizon"]):
             err.append(f"validation.horizon_groups {g}: each group is [first, last] step, 1 <= first <= last <= horizon")
-    if m.get("metric") == "WQL" and not m.get("quantile_levels"):
-        err.append("metric WQL scores quantile forecasts: set quantile_levels (e.g. [0.1, 0.5, 0.9])")
+    if m.get("metric") in QUANTILE_METRICS and not m.get("quantile_levels"):
+        err.append(f"metric {m['metric']} scores quantile forecasts: set quantile_levels (e.g. [0.1, 0.5, 0.9])")
     num = m["target_columns"] + m["known_dynamic_columns"] + m["past_dynamic_columns"]
     text = [c for c in num if not pd.api.types.is_numeric_dtype(hist[c])]
     if text:

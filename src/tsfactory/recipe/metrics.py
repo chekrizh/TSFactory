@@ -12,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-METRICS = ("MASE", "RMSSE", "MAE", "RMSE", "WAPE", "MAPE", "sMAPE", "WQL", "TheilU", "DirectionMiss")
+METRICS = ("MASE", "RMSSE", "MAE", "RMSE", "WAPE", "MAPE", "sMAPE", "WQL", "SQL", "TheilU", "DirectionMiss")
+QUANTILE_METRICS = ("WQL", "SQL")  # scored on the forecast's quantile columns `T|q` (task.json quantile_levels)
 # TheilU: RMSE over the RMSE of the last value held flat (< 1: better than no change). DirectionMiss: % of steps whose
 # move from the last value goes the wrong way (up vs down), for when the direction is what is used.
 # A task's own metric: a function name(actual, pred, hist, s) -> float, lower is better, in data/custom_metrics.py;
@@ -33,19 +34,26 @@ def custom(name, folder="data"):
 # forecasting low (its optimum is below the median), so a gate on it pulls forecasts down: use it when the user asks.
 # sMAPE: as in M3/M4, 0-200 %. RMSSE: M5's scaled RMSE, for when large misses cost more than their size.
 # WQL: weighted quantile loss over the passport's quantile_levels (the forecast's `T|q` columns), as in fev/AutoGluon.
+# SQL: scaled quantile loss, fev's headline metric: the quantile loss scaled by the in-sample seasonal error, as MASE
+#   scales the absolute error; with every quantile at the point forecast (symmetric levels) it equals MASE.
 
 
 def series_error(metric, actual, pred, hist, s, quantiles=None):
-    """Error of one series, or nan when the metric is undefined for it. quantiles: {q: predicted values} for WQL."""
+    """Error of one series, or nan when the metric is undefined for it. quantiles: {q: predicted values} for WQL and SQL."""
     actual = np.asarray(actual, float)
     e = np.abs(actual - np.asarray(pred, float))
     with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # an all-NaN mean is the "undefined" answer, not a problem
-        if metric in ("MASE", "RMSSE"):
+        if metric in QUANTILE_METRICS and not quantiles:
+            raise SystemExit(f"{metric} needs quantile forecasts: set quantile_levels in task.json")
+        if metric in ("MASE", "RMSSE", "SQL"):
             hist = np.asarray(hist, float)
             d = hist[s:] - hist[:-s] if len(hist) > s else np.full((1,) + hist.shape[1:], np.nan)
-            if metric == "MASE":
+            if metric in ("MASE", "SQL"):
                 scale = np.nanmean(np.abs(d), axis=0)
+                if metric == "SQL":  # fev: 2|(y - f_q)((y <= f_q) - q)|, mean over steps and levels
+                    e = sum(2 * np.abs((actual - np.asarray(f, float)) * ((actual <= np.asarray(f, float)) - q))
+                            for q, f in quantiles.items()) / len(quantiles)
                 v = np.nanmean(e, axis=0) / np.where(scale > 0, scale, np.nan)
             else:
                 scale = np.nanmean(d ** 2, axis=0)
@@ -56,8 +64,6 @@ def series_error(metric, actual, pred, hist, s, quantiles=None):
             den = np.abs(actual) + np.abs(np.asarray(pred, float))
             v = 200 * np.nanmean(np.where(den > 0, e / np.where(den > 0, den, 1), 0.0), axis=0)
         elif metric == "WQL":
-            if not quantiles:
-                raise SystemExit("WQL needs quantile forecasts: set quantile_levels in task.json")
             tot = np.nansum(np.abs(actual), axis=0)
             loss = sum(np.nansum(np.maximum(q * (actual - np.asarray(f, float)), (q - 1) * (actual - np.asarray(f, float))),
                                  axis=0) for q, f in quantiles.items())

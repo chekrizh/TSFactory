@@ -109,7 +109,7 @@ Take everything the request states. For the rest use these defaults and say so i
 - seasonality by frequency: hourly 24, daily 7, weekly 52, monthly 12, quarterly 4; another value only if the data
   clearly shows it (say why) or the check rejects the default (see Check);
 - metric: MASE. The others, when the request names one: RMSSE (large misses cost more), MAE, RMSE, WAPE, MAPE,
-  sMAPE, WQL (scores the quantile_levels; needs them). If the request asks for MAPE, use it, note in PREP.md that
+  sMAPE, WQL or SQL (score the quantile_levels; need them; SQL is fev's scaled quantile loss). If the request asks for MAPE, use it, note in PREP.md that
   MAPE rewards forecasting low (the training then pulls forecasts down) and leaves out points whose actual is 0, and
   offer MASE or WAPE as the safer choice under "Questions for the person";
 - the request's own measures go to `extra_metrics` (reported, never trained on): TheilU (error against no change),

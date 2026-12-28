@@ -33,7 +33,7 @@ line each here:
 | ensemble | 2-5 members, each close to the best, erring differently; mean, median or trimmed mean | ensemble |
 | ensemble select | drop members worse than a simple baseline (screen) or after an error jump (islands) | ensemble_select |
 | ensemble by_horizon, by_calendar | members lead on different steps (near / far) or days (weekday / weekend) | ensemble_segments |
-| ensemble quantiles | quantile metric (WQL): how member quantiles combine; median per level first | ensemble_quantiles |
+| ensemble quantiles | quantile metric (WQL, SQL): how member quantiles combine; median per level first | ensemble_quantiles |
 | ensemble learned weights | worth considering: weights learned on inner windows (inverse error, stacking, ...), bias correction | ensemble_learned |
 | post clip_nonneg | counts, sales, volumes (the default) | clip_nonneg |
 | post shrink_to_last | near random walk, model drifts from the last value early; not with a short season | shrink_to_last |
@@ -263,7 +263,7 @@ Darts ones on the window's past is possible (see the reference).
 - Each series' target ends at its own last observed value (tail gaps are never filled; inner gaps are, by
   `series.fill`); a series that ends before the others is forecast from its own end and the forecast steps are kept. Each window's methods.csv says which model made each series' forecast and why.
 - A covariate column with no values is not used; a column empty in one series takes the column's median.
-- The task metric is `metric` in data/task.json (MASE, RMSSE, MAE, RMSE, WAPE, MAPE, sMAPE or WQL; default MASE). Series where it is undefined
+- The task metric is `metric` in data/task.json (MASE, RMSSE, MAE, RMSE, WAPE, MAPE, sMAPE, WQL or SQL; default MASE). Series where it is undefined
   (MASE on a constant or very short history) are scored with a fallback error and reported apart in valid_results.json.
 - The point forecast is the median of the samples; ensembles combine point forecasts.
 - `tune` runs the whole recipe, and a learned ensemble (cards ensemble_*) each member's pipeline, on the history

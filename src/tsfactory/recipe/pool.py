@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-from metrics import MOVE_MIN, mase_move, series_error
+from metrics import MOVE_MIN, QUANTILE_METRICS, mase_move, series_error
 
 PICKS, MAX_MEMBERS = 10, 5
 KEYS = ["window", "id", "timestamp", "target"]
@@ -93,7 +93,7 @@ class Pool:
     def __init__(self, root: Path, cands: list):
         meta = json.loads((root / "data/task.json").read_text())
         self.metric, self.s = meta.get("metric") or "MASE", max(1, meta["seasonality"])
-        qs = [str(q) for q in meta.get("quantile_levels") or []] if self.metric == "WQL" else []
+        qs = [str(q) for q in meta.get("quantile_levels") or []] if self.metric in QUANTILE_METRICS else []
         cols = ["forecast"] + [f"forecast|{q}" for q in qs]
         frames = {}
         for name, _, p, _ in cands:

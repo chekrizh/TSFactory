@@ -50,14 +50,14 @@ import settings
 import validation_windows
 import yaml
 from baselines import BASELINES, seasonal_naive, simple_forecasts
-from metrics import MOVE_MIN, fallback_error, series_error
+from metrics import MOVE_MIN, QUANTILE_METRICS, fallback_error, series_error
 from pandas.tseries.frequencies import to_offset
 
 meta = json.loads(Path("data/task.json").read_text())
 idc, tsc, h, s = meta["id_column"], meta["timestamp_column"], meta["horizon"], max(1, meta["seasonality"])
 targets, known = meta["target_columns"], meta["known_dynamic_columns"]
 metric = meta.get("metric") or "MASE"
-qlevels = list(meta.get("quantile_levels") or [])  # WQL scores these columns (`T|q`) of forecast.csv
+qlevels = list(meta.get("quantile_levels") or [])  # WQL and SQL score these columns (`T|q`) of forecast.csv
 ap = argparse.ArgumentParser()
 if os.environ.get("TSF_AGENT_SHELL"):  # set in the agent's sandboxed shell (cli.sandbox_settings): no workers, no GPU
     sys.exit("validate.py does not run in your shell (its sandbox has no worker processes and no GPU, so a try would "
@@ -192,9 +192,9 @@ def score_window(w):
             a, f = g[t].to_numpy(float), g[col].to_numpy(float)
             scales[(f"w{k}", str(i), t)] = float(np.nanmean(np.abs(y[s:] - y[:-s]))) if len(y) > s else float("nan")
             qf = None
-            if metric == "WQL":
+            if metric in QUANTILE_METRICS:
                 if missing := [q for q in qlevels if f"{t}|{q}" not in g]:
-                    sys.exit(f"w{k}: WQL needs the quantile columns {[f'{t}|{q}' for q in missing]} in forecast.csv: "
+                    sys.exit(f"w{k}: {metric} needs the quantile columns {[f'{t}|{q}' for q in missing]} in forecast.csv: "
                              "use a probabilistic recipe (MENU.md) or another metric")
                 qf = {q: g[f"{t}|{q}"].to_numpy(float) for q in qlevels}
             e = series_error(metric, a, f, y, s, qf)
@@ -228,7 +228,7 @@ def score_window(w):
     for b in BASELINES:
         base_scores[b].append(float(np.nanmean(berrs[b])))
     mem = wd / "members.csv"
-    if mem.exists() and metric != "WQL":  # an ensemble: each member's own score on this window, for the anomaly check
+    if mem.exists() and metric not in QUANTILE_METRICS:  # an ensemble: each member's own score on this window, for the anomaly check
         mem = pd.read_csv(mem).astype({"id": str})
         for (name_, t), g in mem.groupby(["member", "target"], sort=False):
             g = g.sort_values("step")

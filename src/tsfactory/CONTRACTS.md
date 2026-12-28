@@ -9,7 +9,7 @@ The prep stage writes a task folder `data/`:
   series. With no known covariates there is none (the forecast step makes the future timestamps itself).
 - `static.csv` (optional): id and per-series attributes.
 - `task.json`, the passport: task_name, id_column, timestamp_column, target_columns, freq, horizon, seasonality,
-  metric (MASE | RMSSE | MAE | RMSE | WAPE | MAPE | sMAPE | WQL, default MASE; WQL needs quantile_levels),
+  metric (MASE | RMSSE | MAE | RMSE | WAPE | MAPE | sMAPE | WQL | SQL, default MASE; WQL and SQL need quantile_levels),
   known_dynamic_columns, past_dynamic_columns, static_columns,
   quantile_levels, history_end, known_future_source (file | at_forecast_time), known_dynamic_kind ({column:
   deterministic | forecast | as_of}, one per known column; validation gives a forecast column its seasonal-naive

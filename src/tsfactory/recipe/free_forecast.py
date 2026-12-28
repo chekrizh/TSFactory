@@ -1,6 +1,6 @@
 """This free branch's forecasting code (TSFactory). The contract, as kit/forecast.py's: `python <this file> WINDOW_DIR`
 reads past.csv, future.csv, static.csv (when there is one) and task.json in WINDOW_DIR and writes WINDOW_DIR/forecast.csv:
-the id and timestamp columns, one column per target (and `<target>|<q>` quantile columns when the metric is WQL), one
+the id and timestamp columns, one column per target (and `<target>|<q>` quantile columns when the metric is WQL or SQL), one
 row per series and future step of future.csv. kit/validate.py runs it on each window ($FORECAST).
 As first written it runs the kit (kit/forecast.py) with recipe.yaml beside this file, so step 0 equals the start.
 Everything in this folder may change: the recipe, this file, new files of your own."""
