@@ -56,3 +56,24 @@ def test_empty_estimate_cells_refused(tmp_path):
     (tmp_path / "out").mkdir()
     with pytest.raises(SystemExit, match=r"empty values in \['promo'\]"):
         inputs(tmp_path / "src", tmp_path / "out", m)
+
+
+@pytest.mark.parametrize("kind, hist_gaps, refused", [
+    ("forecast", [5, 17], True), ("as_of", [5, 17], True),  # an estimate: validation never had a gap there
+    ("deterministic", [5, 17], False), ("deterministic", [], True)])  # gaps as in the history pass; new ones do not
+def test_prep_check_and_forecast_share_the_empty_future_rule(tmp_path, kind, hist_gaps, refused):
+    """check_passport.py (at prep) and forecast_new.py (at the forecast) apply one function, so they agree."""
+    import check_passport
+    import forecast_new
+    assert check_passport.empty_future is forecast_new.empty_future
+    m = task(tmp_path / "src", hist_gaps=hist_gaps, fut_gaps=[2])
+    m["known_dynamic_kind"] = {"promo": kind}
+    (tmp_path / "src" / "task.json").write_text(json.dumps(m))
+    at_prep = any("future.csv has empty values in ['promo']" in e for e in check_passport.check(tmp_path / "src")[0])
+    (tmp_path / "out").mkdir()
+    try:
+        inputs(tmp_path / "src", tmp_path / "out", m)
+        at_forecast = False
+    except SystemExit as e:
+        at_forecast = "empty values in ['promo']" in str(e)
+    assert at_prep == at_forecast == refused

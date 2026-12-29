@@ -20,6 +20,16 @@ SAME = ["freq", "horizon", "seasonality", "id_column", "timestamp_column", "targ
         "past_dynamic_columns", "static_columns", "metric"]
 
 
+def empty_future(known, fut, hist, kind):
+    """Known columns whose empty values in fut (the horizon's rows) stop the forecast; check_passport.py says the same
+    at prep. validate.py hands a window's future a known column as the history has it, gaps included, unless it is an
+    estimate (as_of, forecast: replaced there). Refused: those, and columns never empty in the history (no validation
+    window had such a gap: likely an accident, e.g. a broken join, not an "unknown")."""
+    kind = kind or {}
+    return [c for c in known if fut[c].isna().any() and (kind.get(c) in ("as_of", "forecast")
+                                                         or not hist[c].isna().any())]
+
+
 def run(*cmd, cwd=None):
     """A step; on failure its own message is already printed: stop with which step it was."""
     r = subprocess.run([str(c) for c in cmd], cwd=cwd)
@@ -44,12 +54,8 @@ def inputs(src: Path, out: Path, trained: dict) -> dict:
         f = f[f[tsc].isin(ts)]  # exactly the horizon after history_end, for every series
         n = f.groupby(f[idc].astype(str)).size()
         gaps = [c for c in m["known_dynamic_columns"] if c in f and f[c].isna().any()]
-        kind = m.get("known_dynamic_kind") or {}
         h = pd.read_csv(src / "history.csv", usecols=lambda c: c in gaps) if gaps else None
-        # validate.py hands a window's future a known column as the history has it, gaps included, unless it is an
-        # estimate (as_of, forecast: replaced there). Refused: those, and columns never empty in the history (no
-        # validation window had such a gap: likely an accident, e.g. a broken join, not an "unknown")
-        if empty := [c for c in gaps if kind.get(c) in ("as_of", "forecast") or not h[c].isna().any()]:
+        if empty := empty_future(gaps, f, h, m.get("known_dynamic_kind")):
             sys.exit(f"future.csv has empty values in {empty}: supply them in the raw files (rows after the last target)")
         if gaps:  # empty in the history too: validation's windows handed forecast.py such gaps and it filled them;
             # the same here (what a recipe was validated on, it can forecast on)

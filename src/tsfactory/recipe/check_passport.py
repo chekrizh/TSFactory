@@ -26,6 +26,7 @@ REQUIRED = ("task_name", "id_column", "timestamp_column", "target_columns", "fre
             "known_dynamic_columns", "past_dynamic_columns", "static_columns", "history_end")
 import validation_windows
 from metrics import METRICS, QUANTILE_METRICS, custom
+from forecast_new import empty_future
 USUAL_SEASON = {"h": (24, 168), "D": (7, 365), "B": (5,), "W": (52,), "M": (12,), "Q": (4,), "Y": (1,), "min": (60, 1440)}
 
 
@@ -280,11 +281,8 @@ def check_future(d, m, hist):
         return [f"future.csv must hold {', '.join(known)} for {h} steps after history_end for every series "
                 f"(missing columns {lack}, series short of {h} steps: {len(short)}); or move the column to "
                 f"past_dynamic_columns"]
-    # forecast_new.py's own rule, said at prep instead of at the first real forecast: empty future values of a
-    # forecast / as_of column, or of one with no gap in its history, stop the forecast
-    kind, f = m.get("known_dynamic_kind") or {}, fut[fut[tsc] > end]
-    if empty := [c for c in known if f[c].isna().any() and (kind.get(c) in ("as_of", "forecast")
-                                                             or not hist[c].isna().any())]:
+    # forecast_new.py's own rule (empty_future), said at prep instead of at the first real forecast
+    if empty := empty_future(known, fut[fut[tsc] > end], hist, m.get("known_dynamic_kind")):
         return [f"future.csv has empty values in {empty}: the forecast stops on them. Supply them in the raw files "
                 f"(rows after the last target), or set known_future_source: at_forecast_time if they come with each "
                 f"forecast"]
