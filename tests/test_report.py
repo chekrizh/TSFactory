@@ -135,3 +135,16 @@ def test_train_flag_keeps_the_foundation_context_for_the_task(tmp_path, monkeypa
     assert cli.settings_from_flags(t, A())["foundation_context"] == "long"
     assert yaml.safe_load((t / "settings.yaml").read_text())["foundation_context"] == "long"
     assert cli.task_settings.load(tmp_path)["foundation_context"] == "auto"  # the default
+
+
+def test_status_says_how_far_a_stopped_zero_run_got_and_that_it_is_not_done(tmp_path, capsys):
+    # trees' zero run was stopped after 2 of its 5 models (kit/zero_run.py progress.json, no results.json)
+    t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.29)}, {}, {"seasonal_naive": 1.68})
+    (t / "zero/trees").mkdir(parents=True)
+    (t / "zero/trees/progress.json").write_text(json.dumps({"done": 2, "of": 5, "models": []}))
+    cli.cmd_status(type("A", (), {"dir": str(t)}))
+    out = capsys.readouterr().out
+    assert "trees: zero run not done (2 of 5 models done); branch" in out
+    assert "neural: zero run not done; branch" in out  # never started: as before
+    assert "statistical: zero best AutoTheta 1.29" in out
+    assert cli.zero_best(t, "trees") is None  # not done: `tsf train` runs it again

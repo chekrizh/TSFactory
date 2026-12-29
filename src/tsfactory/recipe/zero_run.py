@@ -12,7 +12,10 @@ Writes zero/FAMILY/: RESULTS.md (the table the branch's agent reads), results.js
 runs/<model>.json (validate.py's valid_results.json), runs/<model>.pool.csv (its forecasts, for kit/pool.py),
 logs/<model>.txt; and recipes/FAMILY.yaml = the best model's
 recipe, the branch's starting point (the family's first model when none was scored: `tsf train` then runs the
-family's zero run again rather than start a branch from an unscored recipe)."""
+family's zero run again rather than start a branch from an unscored recipe).
+  results.json is written last, once every model is done: tsf, pool.py and D-wabi read it as "the family is done".
+  Until then progress.json (rows so far, done k of n zero_models.yaml entries) and RESULTS.md marked "In progress"
+  keep the finished models of a run that stops part way; it is not done, and a restart runs every model again."""
 import argparse
 import json
 import os
@@ -381,11 +384,27 @@ def write_table(out, res):
     if ctx:  # foundation models: how much history each one sees, and why (context_for)
         md += ["Context (how much history each model sees; settings.yaml foundation_context, kit/MENU.md):"]
         md += [f"- {r['model']}: context {r['context']}, because {r['context_why']}" for r in ctx] + [""]
-    md += [f"| model | class | {metric} | spread over windows | minutes (clock) | status |", "|---|---|---|---|---|---|"]
-    for r in rows:
-        md.append(f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
-                  f"{'' if r['spread'] is None else r['spread']} | {r['minutes']} | {r['status']} |")
-    (out / "RESULTS.md").write_text("\n".join(md) + "\n")
+    (out / "RESULTS.md").write_text("\n".join(md + table(rows, metric)) + "\n")
+
+
+def table(rows, metric):
+    """The models' rows of RESULTS.md, in the given order."""
+    return [f"| model | class | {metric} | spread over windows | minutes (clock) | status |", "|---|---|---|---|---|---|"] + [
+        f"| {r['model']} | {r['class']} | {'' if r['score'] is None else r['score']} | "
+        f"{'' if r['spread'] is None else r['spread']} | {r['minutes']} | {r['status']} |" for r in rows]
+
+
+def progress(out, family, rows, done, of, n_win, metric):
+    """After each model: progress.json and RESULTS.md, "In progress: done of of", so a run stopped part way keeps
+    its finished models' table. No results.json: the family is not done, so no best model, pool or D-wabi members."""
+    (out / "progress.json").write_text(json.dumps({"family": family, "done": done, "of": of, "models": rows},
+                                                  indent=2) + "\n")
+    rows = sorted(rows, key=lambda r: (r["score"] is None, r["score"] or 0))  # as write_table
+    md = [f"# Zero run: {family}", "",
+          f"In progress: {done} of {of} models done (zero_models.yaml). Not done until all are: no best model yet, "
+          f"and a restart runs every model again. {metric}, lower is better" + (f", on {n_win} validation windows."
+                                                                                if n_win else "."), ""]
+    (out / "RESULTS.md").write_text("\n".join(md + table(rows, metric)) + "\n")
 
 
 def custom():
@@ -455,11 +474,16 @@ def main():
     way, probe = None, None  # lag models' horizon_models, chosen on the family's first lag model (pick_way)
     chosen = settings.load(ROOT)
     longest = None  # points of the longest series, read once for the first foundation model
-    for name, entry in models.items():
+
+    def note(k):  # after the k-th entry of zero_models.yaml
+        progress(out, a.family, rows, k, len(models), n_win, (baselines or {}).get("metric", meta.get("metric") or "MASE"))
+
+    for k, (name, entry) in enumerate(models.items(), 1):
         if why := settings.why_not(name, entry, chosen):  # the task's settings.yaml: see the header of zero_models.yaml
             rows.append({"model": name, "class": entry["model"]["class"], "score": None, "spread": None, "minutes": 0.0,
                          "status": f"not run: {why}"})
             print(f"{a.family} {name}: skipped, {why}", flush=True)
+            note(k)
             continue
         r = recipe_for(entry, base, meta, a.family)
         ways = ["one", "groups"] if way is None and "lags" in r["model"]["params"] else [way or "one"]
@@ -478,6 +502,7 @@ def main():
                   flush=True)
         if len(ways) == 2:
             way, probe = pick_way(rows[-2], rows[-1])
+        note(k)
     done = sorted([r for r in rows if r["score"] is not None], key=lambda r: r["score"])
     best = done[0]["model"] if done else None
     off = None
@@ -528,6 +553,7 @@ def main():
            **({"horizon_models_probe": {**probe, "way": way}} if probe else {})}
     (out / "results.json").write_text(json.dumps(res, indent=2) + "\n")
     write_table(out, res)
+    (out / "progress.json").unlink(missing_ok=True)  # done: results.json is the record
     print(f"{a.family}: best {best}; table in {out / 'RESULTS.md'}")
 
 

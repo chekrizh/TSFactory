@@ -867,6 +867,15 @@ def zero_best(t: Path, family: str):
         return None
 
 
+def zero_progress(t: Path, family: str):
+    """How far the family's unfinished zero run got ("k of n models done", kit/zero_run.py progress.json), or None."""
+    try:
+        p = json.loads((t / "zero" / family / "progress.json").read_text())
+        return f"{p['done']} of {p['of']} models done"
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def settings_from_flags(t: Path, a) -> dict:
     """settings.yaml updated by this command's flags (a flag not given keeps the task's earlier choice); committed,
     since AutoHelix runs refuse uncommitted changes."""
@@ -1160,7 +1169,8 @@ def cmd_status(a):
     for p in branch_runs(t).get("prep", []):
         print(f"  prep run {p['id']}: {p['iterations']} iterations")
     for r in families(t):
-        z = f"zero best {r['zero']['best']} {r['zero_best']}" if r["zero"] else "zero run not done"
+        z = f"zero best {r['zero']['best']} {r['zero_best']}" if r["zero"] else "zero run not done" + (
+            f" ({p})" if (p := zero_progress(t, r["family"])) else "")
         print(f"  {r['family']}: {z}; branch: {branch_note(r)}" + (f"; now {r['score']} from the {r['where']}"
                                                                      if r["score"] is not None else ""))
     for r in free_rows(t) + [x for x in [ensemble_row(t)] if x]:
