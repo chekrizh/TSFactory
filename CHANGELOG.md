@@ -2,6 +2,13 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.7 — Short history for zero-shot models (2026-12-29)
+
+- A foundation model is not trained on the task, so a series needs only the model's shortest context
+  (darts' min_input_chunk_length), not darts' min_train_series_length (context + horizon, which is for training).
+  Trained models keep the old rule. Before, a series of 29 weekly points with horizon 13 fell back to seasonal naive
+  for all 12 foundation models (Chronos-2 needs 16 + 13); now none does (recipe/test_forecast.py).
+
 ## 0.11.6 — SQL metric (2026-12-28)
 
 - SQL, fev's scaled quantile loss (mean over steps and levels of 2|(y - f_q)((y <= f_q) - q)|, scaled by the series'
