@@ -64,15 +64,20 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   - `forecast`: the history holds what happened, but for the horizon there will only be someone's forecast of it
     (weather: temperature, rain, wind, sun; a sales or promo plan that may change; a forward price; another party's
     forecast of a quantity whose history is the actual one). Validation gives each window the column's seasonal-naive
-    forecast from its cut (its last season repeated), the lower bound of a real forecast of it; the zero run also
-    reports the best model with the actual values (the upper bound).
-    Ask the person where the horizon's values of each such column will come from, and write the answer to
-    `known_forecast_source` ({column: naive | archive | actual}; say it in PREP.md):
+    forecast from its cut (its last season repeated), the lower bound of a real forecast of it (with settings.yaml
+    known_bounds: true the zero run also reports the best model with the actual values, the upper bound).
+    Ask the person, under "Questions for the person", per such column: do they have, or could they find, a forecast
+    of it for the horizon (their own, another model's, a supplier's or a service's, one published for a
+    competition), and are past forecasts of it kept with the dates they were issued? A better forecast of a factor
+    than its seasonal repeat is a way to a better forecast of the target; trying to forecast the factor is later
+    work, not prep's. Write the answer to `known_forecast_source` ({column: naive | archive | actual}; say it in
+    PREP.md):
     - `archive`: they have past forecasts of it, each with the date it was issued (a weather service's archive,
       futures prices on each date): write them to vintages.csv; validation gives each window what was issued by its cut.
-    - `actual`: only on their explicit choice, e.g. a benchmark whose rule hands the models the actual future, or
-      "show me the best case, if our forecast of it were perfect". Models are then chosen as if the column's
-      forecast were perfect, and the report says so: a real forecast is never this good.
+    - `actual`: only when the person or the request says so in plain words (the request states that the actual
+      future is given at forecast time, or the person asks for the best case "if our forecast of it were perfect");
+      never inferred from a benchmark's name. Models are then chosen as if the column's forecast were perfect, and
+      the report says so: a real forecast is never this good.
     - `naive` (default, also when they do not know): the seasonal repeat above.
   - `as_of`: known only as of the forecast date (a column computed from the target, below; an estimate with no
     seasonal shape): each window gets its value at the cut, held flat.

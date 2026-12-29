@@ -21,7 +21,7 @@ VALIDATION = {  # validation_windows.py explains each key; a task's settings.yam
               "function": None}}
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
            "parallel_windows": None, "foundation_context": "auto", "foundation_context_cost": 4,
-           "foundation_context_cheap_seconds": 60,
+           "foundation_context_cheap_seconds": 60, "known_bounds": False,
            "validation": VALIDATION}
 CONTEXTS = ("auto", "long", "short", "choose")  # foundation_context (HEADER)
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
@@ -39,6 +39,9 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   as with 512 on this machine and more than foundation_context_cheap_seconds longer. long: the same without that cost limit and up to the model's own limit.
 #   short: 512 (TSFactory 0.10 and earlier). choose: both 512 and the long context on every validation window, the
 #   better score wins: sound only when the validation windows score as the forecast will be judged.
+# known_bounds: for forecast known columns (weather, a plan), the zero run also scores its best model with the other
+#   bound of their future (actual if the task's source is naive, else naive) and reports both: one more validation run.
+#   false (default): not run; the choice never depends on it.
 # validation: where the validation windows lie (kit/validation_windows.py explains each key). checks: the windows of
 #   the checks after each iteration, the zero run, the champion and the pool (default the last 13, one horizon apart);
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).

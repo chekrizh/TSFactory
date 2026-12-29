@@ -280,6 +280,14 @@ def check_future(d, m, hist):
         return [f"future.csv must hold {', '.join(known)} for {h} steps after history_end for every series "
                 f"(missing columns {lack}, series short of {h} steps: {len(short)}); or move the column to "
                 f"past_dynamic_columns"]
+    # forecast_new.py's own rule, said at prep instead of at the first real forecast: empty future values of a
+    # forecast / as_of column, or of one with no gap in its history, stop the forecast
+    kind, f = m.get("known_dynamic_kind") or {}, fut[fut[tsc] > end]
+    if empty := [c for c in known if f[c].isna().any() and (kind.get(c) in ("as_of", "forecast")
+                                                             or not hist[c].isna().any())]:
+        return [f"future.csv has empty values in {empty}: the forecast stops on them. Supply them in the raw files "
+                f"(rows after the last target), or set known_future_source: at_forecast_time if they come with each "
+                f"forecast"]
     return []
 
 

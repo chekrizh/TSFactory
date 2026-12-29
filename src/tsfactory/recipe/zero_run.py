@@ -119,12 +119,12 @@ def calendar(freq):
     return None
 
 
-def known_bounds(out, best, meta):
-    """Forecast columns: the zero run's scores gave them their known_forecast_source (task.json, default naive); the
-    best model again with the other bound, so both are reported: naive (a poor forecast of them) and actual (a perfect
-    one). The choice stays on the task's own source."""
+def known_bounds(out, best, meta, chosen):
+    """Forecast columns: the zero run's scores gave them their known_forecast_source (task.json, default naive); with
+    settings.yaml known_bounds: true, the best model again with the other bound, so both are reported: naive (a poor
+    forecast of them) and actual (a perfect one). The choice stays on the task's own source."""
     fcols = [c for c, k in (meta.get("known_dynamic_kind") or {}).items() if k == "forecast"]
-    if not (best and fcols):
+    if not (best and fcols and chosen.get("known_bounds")):
         return None
     src = {c: (meta.get("known_forecast_source") or {}).get(c, "naive") for c in fcols}
     other = "naive" if "actual" in src.values() else "actual"
@@ -540,7 +540,7 @@ def main():
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{best}-level-off.txt")
         lvl = {"model": best, "score": json.loads((ROOT / "output/valid_results.json").read_text())["valid_score"]
                if st == "ok" else None, "status": st}
-    bounds = known_bounds(out, best, meta)
+    bounds = known_bounds(out, best, meta, chosen)
     (ROOT / "recipes").mkdir(exist_ok=True)
     start = best or next(r["model"] for r in rows if not r["status"].startswith("not run"))  # none scored: the family's first (cheapest) model that ran, unscored
     (ROOT / "recipes" / f"{a.family}.yaml").write_text(  # the one way to change it, said where it is changed

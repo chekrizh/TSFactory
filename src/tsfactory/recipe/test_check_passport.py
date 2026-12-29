@@ -61,6 +61,8 @@ def test_windows_of_the_task_named(tmp_path):
     ({"hist": lambda h: h.assign(hol=np.where(h.index % 30 == 0, "New Year", "0"))}, "text, not numbers"),
     ({"fut": lambda f: None}, "need data/future.csv"),
     ({"fut": lambda f: f.iloc[:10]}, "for 7 steps after history_end"),
+    ({"fut": lambda f: f.assign(hol=np.nan), "known_dynamic_kind": {"hol": "forecast"}}, "future.csv has empty values"),
+    ({"fut": lambda f: f.assign(hol=np.nan)}, "future.csv has empty values"),  # empty only in the future: an accident
     ({"history_end": "2025-04-01"}, "rows after history_end"),
     ({"known_dynamic_kind": {}}, "known_dynamic_kind must say"),
     ({"known_dynamic_kind": {"hol": "estimate"}}, "missing or wrong for: hol"),

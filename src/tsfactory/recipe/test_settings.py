@@ -43,3 +43,14 @@ def test_stop_at_target(tmp_path):
     assert stop(None) == 1
     assert stop(0.7) == 1
     assert stop(0.85) == 0
+
+
+def test_known_bounds_is_off_by_default(monkeypatch):
+    """The zero run's second bound for forecast columns (its best model again with the other known_forecast_source)
+    costs a validation run: only when settings.yaml asks for it (known_bounds: true)."""
+    import zero_run
+    meta = {"known_dynamic_kind": {"temp": "forecast"}}
+    called = []
+    monkeypatch.setattr(zero_run, "run", lambda *a, **k: called.append(a) or ("ok", None))
+    assert settings.DEFAULT["known_bounds"] is False
+    assert zero_run.known_bounds(Path("/nonexistent"), "M", meta, settings.DEFAULT) is None and called == []
