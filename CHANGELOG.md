@@ -2,6 +2,15 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.8 — A stopped zero run keeps its table (2026-12-29)
+
+- A family's zero run stopped part way (Ctrl-C, a killed `tsf train`) no longer leaves nothing behind its finished
+  models: after each model, zero/<family>/progress.json (the rows so far, done k of n zero_models.yaml entries) and
+  RESULTS.md marked "In progress: k of n models done". The family is done only when all n are: results.json is still
+  written last, so a partial family gets no best model and no branch, gives the pool and D-wabi no members, and a
+  restart runs every model again, as before. `tsf status` says how far it got ("zero run not done (2 of 5 models
+  done)"). A complete run writes the same files as before; progress.json is removed when results.json is written.
+
 ## 0.11.7 — Short history for zero-shot models (2026-12-29)
 
 - A foundation model is not trained on the task, so a series needs only the model's shortest context

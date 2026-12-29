@@ -21,7 +21,7 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
-RELEASE = "Short history for zero-shot models"  # this version's short name (CHANGELOG.md heading); changes with every release
+RELEASE = "A stopped zero run keeps its table"  # this version's short name (CHANGELOG.md heading); changes with every release
 
 
 def release() -> str:
