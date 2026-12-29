@@ -639,7 +639,7 @@ def cmd_prep(a):
             sys.exit("prep.py is still the stub: the prep run did not land it (see `tsf status`, `autohelix view`)")
     with tempfile.TemporaryDirectory() as tmp:  # prep.py into a fresh folder, checked, then it becomes data/
         sh("python", "prep.py", Path(tmp) / "task", cwd=t, env=in_env(env))
-        sh("python", f"{KIT}/check_passport.py", Path(tmp) / "task", ".", cwd=t, env=in_env(env))
+        sh("python", f"{KIT}/check_passport.py", Path(tmp) / "task", ".", "--prep", cwd=t, env=in_env(env))
         shutil.rmtree(t / "data", ignore_errors=True)
         shutil.copytree(Path(tmp) / "task", t / "data")
     commit(t, "Prepared data: prep.py -> data/ (passport OK)", "data", "prep.py", "PREP.md")  # a prep.py written by
@@ -1166,6 +1166,8 @@ def cmd_status(a):
     data = "ready" if (t / "data/task.json").exists() else "not built"
     print(f"{t}\nprep.py: {'written' if prep_written(t) else 'stub'}; data/: {data}")
     print(windows_line(t))
+    if kl := known_lines(t):
+        print("\n".join(kl))
     for p in branch_runs(t).get("prep", []):
         print(f"  prep run {p['id']}: {p['iterations']} iterations")
     for r in families(t):
@@ -1184,6 +1186,27 @@ def cmd_status(a):
         name = min(bases, key=bases.get)
         print(f"  best simple baseline (a bar; the champion only when nothing beats it): {name} {bases[name]}")
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
+
+
+def known_lines(t: Path) -> list:
+    """One plain line per known column: what each validation window gets for its horizon (validate.py), so the
+    hand-off shows the consequence of the prep stage's kind and source. Empty before data/task.json exists."""
+    p = t / "data/task.json"
+    if not p.exists():
+        return []
+    m = json.loads(p.read_text())
+    kind, src, s = m.get("known_dynamic_kind") or {}, m.get("known_forecast_source") or {}, m.get("seasonality") or 1
+    say = {"deterministic": "deterministic -> its actual future",
+           "as_of": "as_of -> its value at the cut, held flat over the horizon"}
+    fc = {"naive": f"its seasonal-naive forecast from the cut (the last {s} steps repeated), the lower bound of a "
+                   f"real forecast",
+          "archive": "its latest past forecast issued by the cut (data/vintages.csv), else seasonal-naive",
+          "actual": "its actual future (the best case: scores are optimistic)"}
+    rows = [f"  {c}: " + (f"forecast, source {src.get(c, 'naive')} -> {fc.get(src.get(c, 'naive'), '?')}"
+                          if kind.get(c) == "forecast" else say.get(kind.get(c), f"{kind.get(c)} -> ?"))
+            for c in m.get("known_dynamic_columns") or []]
+    return ["known columns (what each validation window gets for the horizon):"] + rows if rows else [
+        "known columns: none"]
 
 
 def windows_line(t: Path) -> str:

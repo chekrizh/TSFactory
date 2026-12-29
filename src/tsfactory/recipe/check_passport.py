@@ -1,7 +1,8 @@
 """Gate on the data-prep stage: does data/task.json (the task passport) match the data? No LLM.
 
 Exit 0 = training may start; exit 1 = errors, each saying what is wrong and how to fix it (the prep agent gets them).
-Warnings are printed and do not block.  Usage: python check_passport.py [DATA_DIR]   (default: data)
+Warnings are printed and do not block.  Usage: python check_passport.py [DATA_DIR [TASK]] [--prep]   (default: data)
+--prep (the prep stage: kit/check_prep.sh, tsf prep): also TASK/PREP.md says how each known column's future arrives.
 
 Passport fields (CONTRACTS.md): task_name, id_column, timestamp_column, target_columns, freq, horizon, seasonality,
 metric, known_dynamic_columns, past_dynamic_columns, static_columns, quantile_levels, history_end,
@@ -10,10 +11,11 @@ validation (optional): {cutoffs: [...], why: "..."} only when the request fixes 
 known_future_source: file (data/future.csv, default) | at_forecast_time (the caller supplies it with each forecast),
 known_dynamic_kind: {column: deterministic | forecast | as_of} for each known column,
 availability: {past column: {lag: k}} (optional: published k steps late),
-data/vintages.csv (optional): past issues of as_of columns (check_vintages),
+data/vintages.csv (optional): past issues of as_of and forecast columns (check_vintages),
 target_tail_gaps: allowed (optional: some series' target ends before a cut, on purpose).
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -158,8 +160,10 @@ def check_forecast_source(d, m):
 
 def check_known_kind(m):
     """Each known column says how its future is known. validate.py gives a validation window the actual future values
-    of deterministic columns (calendar, holidays, a price fixed in advance) and, for as_of columns (an estimate known
-    only as of the forecast date: weather forecast, futures price, a revised plan), their value at the cut held flat."""
+    of deterministic columns (calendar, holidays, a price fixed in advance), for forecast columns (the history holds
+    what happened, the horizon only someone's forecast of it: weather, a plan, a forward price) their seasonal-naive
+    forecast from the cut (or their past issues, vintages.csv), and for as_of columns (known only as of the forecast
+    date with no seasonal shape, or read off the target: closed) their value at the cut held flat."""
     kind = m.get("known_dynamic_kind") or {}
     miss = [c for c in m["known_dynamic_columns"] if kind.get(c) not in ("deterministic", "forecast", "as_of")]
     return [f"known_dynamic_kind must say for each known column how its future is known at forecast time: "
@@ -169,6 +173,37 @@ def check_known_kind(m):
             f"wrong for: {', '.join(miss)}. Validation gives deterministic columns their actual future, forecast "
             f"columns their seasonal-naive forecast from the cut (or vintages.csv), as_of columns their value at the "
             f"cut held flat"] if miss else []
+
+
+PREP_LINE = re.compile(r"^- known `(?P<c>[^`]+)`: on the horizon: (?P<what>\S.*?); from: (?P<who>\S.*?); "
+                       r"kind: (?P<k>[a-z_]+)(?:; source: (?P<s>[a-z]+))?\s*$")
+
+
+def check_prep_md(m, task):
+    """The prep stage writes in PREP.md, per known column, one line saying what will arrive for the horizon's dates at
+    forecast time, from whom, and so its kind (and, for a forecast column, its source), e.g.
+    - known `temperature`: on the horizon: the weather service's forecast; from: the person; kind: forecast; source: naive
+    Only the line's presence and its agreement with task.json are checked, not its meaning."""
+    p = Path(task) / "PREP.md"
+    lines = {}
+    for x in (p.read_text().splitlines() if p.exists() else []):
+        if (g := PREP_LINE.match(x.strip())):
+            lines[g["c"]] = g
+    kind, src, err = m.get("known_dynamic_kind") or {}, m.get("known_forecast_source") or {}, []
+    for c in m["known_dynamic_columns"]:
+        g = lines.get(c)
+        if g is None:
+            err.append(f"PREP.md has no line for known column {c}: add \"- known `{c}`: on the horizon: <what will "
+                       f"exist for the horizon's dates at forecast time>; from: <who supplies it>; kind: <deterministic | "
+                       f"forecast | as_of>\" (a forecast column adds \"; source: <naive | archive | actual>\")")
+            continue
+        if g["k"] != kind.get(c):
+            err.append(f"{c}: PREP.md says kind {g['k']}, task.json {kind.get(c)}: make them agree")
+        want = src.get(c, "naive") if kind.get(c) == "forecast" else None
+        if g["s"] != want:
+            err.append(f"{c}: PREP.md says source {g['s']}, task.json {want}: make them agree (a source only for a "
+                       f"forecast column)")
+    return err
 
 
 def check_known_from_target(m, hist):
@@ -267,8 +302,9 @@ def check_tail(m, hist):
             f"why in PREP.md; if prep lost the rows, fix prep.py"] if bad else []
 
 
-def check(d, task=None):
-    """(errors, warnings) for the data folder d; the windows by the settings.yaml of `task` (default: d's parent)."""
+def check(d, task=None, prep=False):
+    """(errors, warnings) for the data folder d; the windows by the settings.yaml of `task` (default: d's parent);
+    prep: also task/PREP.md's line per known column (check_prep_md)."""
     global TASK
     d = Path(d)
     TASK = Path(task).resolve() if task else d.resolve().parent
@@ -277,7 +313,8 @@ def check(d, task=None):
         return err, []
     e_s, w_s = check_season(m, hist)
     e_w, w_w = check_windows(m, hist)
-    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_forecast_source(d, m) + check_known_from_target(m, hist) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist),
+    return (check_values(m, hist) + e_s + e_w + check_known_kind(m) + check_forecast_source(d, m) + check_known_from_target(m, hist) + check_vintages(d, m) + check_availability(m) + check_future(d, m, hist) + check_tail(m, hist)
+            + (check_prep_md(m, TASK) if prep else []),
             w_s + w_w)
 
 
@@ -289,7 +326,8 @@ if __name__ == "__main__":
         m, hist, errors = load(Path("data"))
         errors, warnings = (errors, []) if errors else check_windows(m, hist)
     else:
-        errors, warnings = check(*(sys.argv[1:3] or ["data"]))
+        args = [x for x in sys.argv[1:] if x != "--prep"]
+        errors, warnings = check(*(args[:2] or ["data"]), prep="--prep" in sys.argv[1:])
     for w in warnings:
         print("warning:", w)
     for e in errors:

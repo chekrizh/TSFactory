@@ -52,7 +52,12 @@ It must be deterministic and offline: same raw files, same output. Use pandas, n
   end. If the data really ends there (late publication, a store closed), set `target_tail_gaps: allowed` and say
   why in PREP.md; never fill such a tail forward or interpolate it, and add no rows after the series' last raw row
   (nothing tells what happened there, so no column can be filled on them). If prep lost the rows, fix prep.py.
-- For each known covariate say in `known_dynamic_kind` what will exist for the horizon's dates at forecast time:
+- For each known covariate first find out what will exist for the horizon's dates at forecast time, and from whom: the
+  request, else the data's source, else ask the person (under "Questions for the person"). Write the answer as one
+  line in PREP.md (below); the kind follows from it. When nobody answers (a run without the person, a benchmark),
+  the default rule: a quantity someone forecasts (weather, a plan, a forward price) is `forecast` with source
+  `naive`; `as_of` only for an estimate with no seasonal shape or a column read off the target. Then say in
+  `known_dynamic_kind` what will exist for the horizon's dates at forecast time:
   - `deterministic`: the value itself, fixed in advance and never revised (calendar, holidays, a price or closure set
     before the forecast), or a forecast that the history also keeps as it was issued (a published day-ahead load or
     wind forecast): history and future are the same kind of value. Validation gives these their actual future.
@@ -126,8 +131,15 @@ Take everything the request states. For the rest use these defaults and say so i
   history is shorter than a year or holds fewer windows than asked.
 
 ## PREP.md
-One line per decision: what you decided, why, and where it came from (request / default rule / seen in the data). Then
-"Questions for the person" (or "none").
+One line per decision: what you decided, why, and where it came from (request / default rule / seen in the data).
+For each known covariate exactly one line of this form, on one line (`bash kit/check_prep.sh` checks that it is there
+and agrees with task.json; a forecast column adds the source):
+
+    - known `<column>`: on the horizon: <what will exist for those dates at forecast time>; from: <who supplies it>; kind: <deterministic | forecast | as_of>; source: <naive | archive | actual>
+    - known `temperature`: on the horizon: a weather service's forecast; from: the person; kind: forecast; source: naive
+    - known `holiday`: on the horizon: the public holiday calendar; from: the holidays package; kind: deterministic
+
+Then "Questions for the person" (or "none").
 
 ## A second run
 If REQUEST.md has "Answers to the prep questions", this is a new run after the person answered PREP.md's questions:

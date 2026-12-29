@@ -230,6 +230,10 @@ later as something the user decided. Explain the new passport the same way, so
 the user sees what the answers changed, and end with the hand-off below: the
 task is now ready to train.
 
+**The known columns** (how each one's future arrives decides what the models
+are chosen on): one line from `tsf status` per known column, what validation
+gives its future, with PREP.md's line on what will arrive and from whom.
+
 **The validation windows** (they order models the way the future will; the
 factory chose them, so the person is not asked how many):
 
@@ -298,7 +302,13 @@ after a yes (see "Training"):
    as it is: you decide".
 7. The windows line: count, length, dates from `tsf status` (e.g. "the last
    year, 13 periods of 4 weeks, 2024-01-03 .. 2024-12-31"), plus any shortfall.
-8. The own-test line if not yet answered. Before the yes, ask: "testing on a
+8. The known-columns line, when the task has known columns: from `tsf status`,
+   per column what validation gives its future, in plain words (e.g.
+   "temperature: on validation its last day repeated, a real forecast does
+   better; closed: its value at the cut, held flat"). A column whose kind
+   looks wrong for what will really arrive (a weather forecast held flat):
+   say so, it is the prep stage's answer to fix with `--redo`.
+9. The own-test line if not yet answered. Before the yes, ask: "testing on a
    period of your own? say so now: it must be cut off first". Started under
    "no questions": "a test period of your own now needs a new task with an
    earlier last date, or that test is unfair".

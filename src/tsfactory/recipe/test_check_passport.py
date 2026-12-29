@@ -117,3 +117,38 @@ def test_forecast_kind_is_accepted(tmp_path):
     assert any("not a forecast known" in e for e in make(tmp_path, known_forecast_source={"hol": "actual"})[0])
     (tmp_path / "vintages.csv").unlink()
     assert any("archive needs" in e for e in make(tmp_path, **fc, known_forecast_source={"hol": "archive"})[0])
+
+
+def prep_md(d, *lines):
+    (d / "PREP.md").write_text("# Data preparation decisions\n- metric MASE (request)\n" + "".join(l + "\n" for l in lines))
+
+
+def test_prep_md_says_how_each_known_column_arrives(tmp_path):
+    """With --prep (the prep stage's check), PREP.md has one line per known column: what arrives for the horizon,
+    from whom, the kind (and, for a forecast column, the source); it must agree with task.json."""
+    fc = {"known_dynamic_kind": {"hol": "forecast"}}
+    make(tmp_path, **fc)
+    assert check(tmp_path, tmp_path)[0] == []  # without --prep (forecast on new data, tsf train): no PREP.md check
+    prep_md(tmp_path)
+    assert any("PREP.md has no line for known column hol" in e for e in check(tmp_path, tmp_path, prep=True)[0])
+    prep_md(tmp_path, "- known `hol`: on the horizon: the weather service's forecast; from: the person; kind: forecast; "
+                      "source: naive")
+    assert check(tmp_path, tmp_path, prep=True)[0] == []
+    prep_md(tmp_path, "- known `hol`: on the horizon: the weather service's forecast; from: the person; kind: as_of")
+    assert any("hol: PREP.md says kind as_of, task.json forecast" in e for e in check(tmp_path, tmp_path, prep=True)[0])
+    prep_md(tmp_path, "- known `hol`: on the horizon: the weather service's forecast; from: the person; kind: forecast; "
+                      "source: actual")
+    assert any("hol: PREP.md says source actual, task.json naive" in e
+               for e in check(tmp_path, tmp_path, prep=True)[0])
+    prep_md(tmp_path, "- known `hol`: on the horizon: ; from: the person; kind: forecast; source: naive")
+    assert any("PREP.md has no line for known column hol" in e for e in check(tmp_path, tmp_path, prep=True)[0])
+    make(tmp_path)  # a deterministic column: no source in its line
+    prep_md(tmp_path, "- known `hol`: on the horizon: the holiday calendar; from: the holidays package; kind: deterministic")
+    assert check(tmp_path, tmp_path, prep=True)[0] == []
+
+
+def test_known_kind_doc_names_weather_as_forecast():
+    """The kit the prep agent reads must not call a weather forecast an as_of column (PREP_TASK.md: forecast)."""
+    import check_passport
+    doc = check_passport.check_known_kind.__doc__
+    assert "weather" not in doc.split("as_of")[1].split(")")[0]
