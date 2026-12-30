@@ -2,6 +2,17 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.11 — Local models on every series (2026-12-30)
+
+- AutoCES on a constant series: statsforecast fits it as Naive and returns that model from `fit`; Darts'
+  `StatsForecastModel` dropped it and predicted with the unfitted AutoCES (`'AutoCES' object has no attribute
+  'model_'`), which lost the forecast of every series of the run. forecast.py now has Darts predict with the model
+  `fit` returned; on any other series `fit` returns the model itself and nothing changes.
+- Theta and FourTheta on a series with a zero or negative value: Darts' default multiplicative seasonality refuses it,
+  which lost the run's every forecast. Such a series takes the additive mode (as statsforecast's Theta and Darts' own
+  FourTheta search do) unless the recipe sets `season_mode`; every other series keeps the multiplicative one.
+- Forecasts of series that worked before are byte-identical (ice cream, 11 models).
+
 ## 0.11.10 — Agents set in one place (2026-12-30)
 
 - Every agent tsf starts (prep, the family branches, the free branches, the ensemble branch) takes its model and
