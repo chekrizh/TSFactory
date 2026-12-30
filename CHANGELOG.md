@@ -2,6 +2,21 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.10 — Agents set in one place (2026-12-30)
+
+- Every agent tsf starts (prep, the family branches, the free branches, the ensemble branch) takes its model and
+  reasoning effort from one place, settings.yaml `agents`: `default`, then an entry per role that differs (for
+  example `free-par: {model: claude-opus-5-5}`); a role takes what its entry leaves out from `default`. Before, the
+  model was written into each config at `tsf init`, and the free and ensemble branches copied a family's.
+- Claude Code agents now run with reasoning effort `high` by default (before: the CLI's own default). Models are as
+  before: Sonnet for the agents, Opus for prep. `tsf init --effort` sets another effort; `--model` and `--prep-model`
+  now write settings.yaml `agents`. Codex and OpenCode keep their own defaults.
+- Each AutoHelix run writes the role's model and effort from settings.yaml into its `autohelix/<role>/config.yaml`
+  (committed), so a change there reaches a task made earlier; a hand edit of the config's model does not last.
+- A task made before 0.11.10 gets `agents` once, at its next `tsf prep` or `tsf train`, from its configs: the first
+  family's model as `default`, an entry for each role whose model differs (a hand-changed one kept), effort `high`.
+- The README says which models and effort run the agents by default, and how to change them.
+
 ## 0.11.9 — Known columns: what arrives on the horizon (2026-12-30)
 
 - The prep stage now finds out, for each known column, what will exist for the horizon's dates at forecast time and

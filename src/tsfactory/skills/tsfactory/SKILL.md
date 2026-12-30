@@ -134,7 +134,7 @@ Before `tsf init`, one message, in this order:
    and why, one short clause each (slow models; TimesFM-3 for its licence; the
    person turns them on by saying so, the licence one only if their use is
    non-commercial); who runs the agents (this session's agent CLI with its
-   default model: Claude Code runs Sonnet for the agents, Opus for prep; Codex
+   default model: Claude Code runs Sonnet with effort high for the agents, Opus for prep; Codex
    or OpenCode, also with a local model, can run them instead).
 
 No commands and no flags in this message: nothing runs before the answer. It
@@ -198,8 +198,9 @@ runs, `--cost` = 5 / 30 = 0.16 (rounded down), total 30 x $0.16 = $4.80.
    repository clean). Put the request in the user's terms plus what you learned:
    target, horizon, what the other files are, and the last history date when
    the person keeps a test period of their own. Pass `--agent` for the CLI this
-   session runs in, since the user is logged in to it (`--model` sets another
-   agent model, as the person chose in the starting answers).
+   session runs in, since the user is logged in to it (`--model` and `--effort`
+   set another agent model or effort, as the person chose in the starting answers;
+   one role on another model: settings.yaml `agents`, see the README).
 2. `tsf prep DIR`: the preparation agent writes `prep.py` and `PREP.md`, then
    `prep.py` builds `data/` and the passport is checked against the data. The
    first `prep` or `train` on a machine builds the shared environment (about 5

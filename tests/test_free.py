@@ -15,8 +15,10 @@ ZERO = {"foundation": ("Chronos-2", 1.4), "trees": ("RF", 1.71), "statistical": 
 def family_config(t):
     (t / "autohelix/trees").mkdir()
     (t / "autohelix/trees/config.yaml").write_text(cli.render(
-        cli.RECIPE / "config.yaml.tmpl", family="trees", agent="claude-code", agent_timeout="2h", model="m",
+        cli.RECIPE / "config.yaml.tmpl", family="trees", agent="claude-code", agent_timeout="2h",
         pipeline_timeout="12h", extra_args='  extra_args: ["--settings", "{}"]\n'))
+    cli.task_settings.save(t, {**cli.task_settings.DEFAULT, "agents": {"default": {"model": "m"}}})  # as tsf init
+    cli.set_agent(t, "trees")
 
 
 def add_run(t, name, scores, k=9):
