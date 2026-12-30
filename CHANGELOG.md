@@ -2,6 +2,24 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.11.9 — Known columns: what arrives on the horizon (2026-12-30)
+
+- The prep stage now finds out, for each known column, what will exist for the horizon's dates at forecast time and
+  who supplies it, and writes one PREP.md line per column ("- known `temperature`: on the horizon: ...; from: ...;
+  kind: forecast; source: naive"). `tsf prep` (and kit/check_prep.sh) runs `check_passport.py --prep`, which
+  requires that line for every known column and its agreement with task.json's known_dynamic_kind and
+  known_forecast_source. Without `--prep` (training, a forecast on new data) the passport check is unchanged.
+- With nobody to ask, a quantity someone forecasts (weather, a plan, a forward price) is kind forecast, source naive;
+  actual only when the person or the request says the real future arrives with each forecast. The default for a
+  forecast column on validation is unchanged: its seasonal-naive forecast from the cut. The kit's docstring no longer
+  gives a weather forecast as an as_of example.
+- `tsf status` and the hand-off say, per known column, what each validation window gets for its horizon.
+- Empty future values that would stop `tsf forecast` (forecast_new.py) are now an error at prep already: one shared
+  rule (forecast_new.empty_future) in both places, with the same verdicts as before.
+- settings.yaml `known_bounds` (default false): the zero run's second score of its best model with the other bound of
+  the forecast columns' future (actual if the source is naive, else naive) runs only when it is true; before, it ran
+  on every task with forecast columns (one more validation run). The choice never depended on it.
+
 ## 0.11.8 — A stopped zero run keeps its table (2026-12-29)
 
 - A family's zero run stopped part way (Ctrl-C, a killed `tsf train`) no longer leaves nothing behind its finished
