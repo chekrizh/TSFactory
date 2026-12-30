@@ -352,7 +352,62 @@ def render(tmpl: Path, **values) -> str:
     s = tmpl.read_text()
     for k, v in values.items():
         s = s.replace("{" + k + "}", v)
-    return s.replace("  model: \n", "")  # no model: the agent CLI's default
+    return s
+
+
+AGENT_KEYS = ("model", "effort")  # the agent settings settings.yaml `agents` sets (AutoHelix agent.model, agent.effort)
+
+
+def agents_for(t: Path, role: str) -> dict:
+    """The model and effort of ROLE's agent from settings.yaml `agents`: its default, then the role's own entry
+    (a key neither gives: none, the agent CLI's own)."""
+    ag = task_settings.load(t).get("agents") or {}
+    out = {}
+    for layer in (ag.get("default"), ag.get(role)):
+        out.update({k: str(v) for k, v in (layer or {}).items() if k in AGENT_KEYS and v not in (None, "")})
+    return out
+
+
+def set_agent(t: Path, role: str) -> bool:
+    """autohelix/ROLE/config.yaml's agent model and effort set from settings.yaml `agents` (the rest of the file as
+    it was); True if it changed. Without the config: False."""
+    c = t / "autohelix" / role / "config.yaml"
+    if not c.exists():
+        return False
+    lines = c.read_text().splitlines(keepends=True)
+    if "agent:\n" not in lines:
+        return False
+    i = lines.index("agent:\n") + 1
+    j = next((k for k in range(i, len(lines)) if not lines[k].startswith("  ")), len(lines))
+    block = [ln for ln in lines[i:j] if not ln.startswith(tuple(f"  {k}:" for k in AGENT_KEYS))]
+    at = next((k + 1 for k, ln in enumerate(block) if ln.startswith("  cli:")), 0)
+    block[at:at] = [f"  {k}: {v}\n" for k, v in agents_for(t, role).items()]
+    new = "".join(lines[:i] + block + lines[j:])
+    if new == c.read_text():
+        return False
+    c.write_text(new)
+    return True
+
+
+def migrate_agents(t: Path) -> None:
+    """A task made before settings.yaml `agents` (TSFactory 0.11.9 and earlier): its configs' models, a changed one
+    included, become `agents` (default: the first family's; a role whose model differs gets its own entry), written
+    once. Effort from then on: the default's, high for Claude Code."""
+    s = task_settings.load(t)
+    if s.get("agents") is not None:
+        return
+    cfgs = {c.parent.name: yaml.safe_load(c.read_text()).get("agent") or {}
+            for c in sorted((t / "autohelix").glob("*/config.yaml"))}
+    fam = next((cfgs[f] for f in FAMILIES if f in cfgs), next(iter(cfgs.values()), {}))
+    default = ({"model": fam["model"]} if fam.get("model") else {}) | (
+        {"effort": "high"} if fam.get("cli") == "claude-code" else {})
+    ag = {"default": default}
+    for role, c in cfgs.items():
+        if c.get("model") and c["model"] != default.get("model"):
+            ag[role] = {"model": c["model"]}
+    s["agents"] = ag
+    task_settings.save(t, s)
+    commit(t, "Settings: agents (each agent's model and effort, from the task's configs)", "settings.yaml")
 
 
 def prep_written(t: Path) -> bool:
@@ -381,6 +436,8 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
         return next(iter(set(runs.glob("[!.]*")) - before), None)
 
     with lock or contextlib.nullcontext():
+        if set_agent(t, config):  # settings.yaml agents changed since the config was written
+            commit(t, f"{config}: agent from settings.yaml agents", f"autohelix/{config}", "settings.yaml")
         before = set(runs.glob("[!.]*"))
         p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env), stdout=log, stderr=log)
         while lock and p.poll() is None and not mine():
@@ -602,29 +659,35 @@ def make_task(t: Path, a):
     shutil.copy(PREP / "prep.py", t / "prep.py")  # the task's own code (the agent writes it): top level, with its data
     (t / "README.md").write_text(TASK_README)
     (t / "PREP.md").write_text("# Data preparation decisions\n")
-    task_settings.save(t, dict(task_settings.DEFAULT))
-    shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     claude = a.agent == "claude-code"
+    default = {"model": a.model or ("claude-sonnet-5-5" if claude else ""),
+               "effort": a.effort or ("high" if claude else "")}
+    prep = a.prep_model or ("claude-opus-5-5" if claude and not a.model else "")  # prep errors are about meaning, silent
+    agents = {"default": {k: v for k, v in default.items() if v}} | ({"prep": {"model": prep}} if prep else {})
+    task_settings.save(t, {**task_settings.DEFAULT, "agents": agents})
+    shutil.copy(RECIPE / "gitignore.txt", t / ".gitignore")
     # --strict-mcp-config: none of the person's own MCP servers (mail, calendar, ...) reach the agents
     args = ["--settings", json.dumps(sandbox_settings(t)), "--strict-mcp-config"]
     extra = f"  extra_args: {json.dumps(args)}\n" if claude else ""  # prep: no scoring tool
     recipe_extra = f"  extra_args: {json.dumps(args + ['--mcp-config', score_mcp(a.agent_timeout)])}\n" if claude else ""
     (t / "autohelix/prep").mkdir(parents=True)
     (t / "autohelix/prep/config.yaml").write_text(render(
-        PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra,
-        model=a.prep_model or a.model or ("claude-opus-5-5" if claude else "")))  # prep errors are about meaning, silent
+        PREP / "config.yaml.tmpl", agent=a.agent, agent_timeout=a.agent_timeout, extra_args=extra))
+    set_agent(t, "prep")
     for family in FAMILIES:
         (t / "autohelix" / family).mkdir()
         (t / "autohelix" / family / "config.yaml").write_text(render(
             RECIPE / "config.yaml.tmpl", family=family, agent=a.agent, agent_timeout=a.agent_timeout,
             extra_args=recipe_extra,
-            pipeline_timeout=a.pipeline_timeout, model=a.model or ("claude-sonnet-5-5" if claude else "")))
+            pipeline_timeout=a.pipeline_timeout))
+        set_agent(t, family)
     sh(*GIT, "-C", t, "init", "-q", "-b", "main")
     commit(t, f"Task: raw files, request, TSFactory kit (AutoHelix {autohelix_spec()})")
 
 
 def cmd_prep(a):
     t, env = task(a.dir), ensure_env()
+    migrate_agents(t)
     if a.request and not a.redo:
         sys.exit("-m goes with --redo: the answers are for a new prep run")
     if a.redo:  # the agent writes prep.py again; the earlier one stays in git history, PREP.md keeps its questions
@@ -810,17 +873,18 @@ def free_start(t: Path, branch: str, metric: str) -> bool:
     (t / "autohelix" / branch / "config.yaml").write_text(render(
         RECIPE / "config.free.yaml.tmpl", start=start, branch=branch, folder=FREE[branch], metric=metric,
         **agent_settings(t)))
+    set_agent(t, branch)
     commit(t, f"Free branch {branch}: its folder and config", FREE[branch], "autohelix")
     return True
 
 
 def agent_settings(t: Path) -> dict:
-    """The agent settings and time limits of a family's config (as `tsf init` wrote them from its flags), for the
-    configs written later (free and ensemble branches)."""
+    """The agent CLI, time limits and extra arguments of a family's config (as `tsf init` wrote them from its flags),
+    for the configs written later (free and ensemble branches); model and effort: set_agent."""
     fc = yaml.safe_load(next((t / "autohelix" / f / "config.yaml") for f in FAMILIES
                              if (t / "autohelix" / f / "config.yaml").exists()).read_text())
     ag = fc["agent"]
-    return {"agent": ag["cli"], "model": ag.get("model") or "", "agent_timeout": str(ag["timeout"]),
+    return {"agent": ag["cli"], "agent_timeout": str(ag["timeout"]),
             "pipeline_timeout": str(next(o["timeout"] for o in fc["observe"] if o["name"] == "pipeline")),
             "extra_args": f"  extra_args: {json.dumps(ag['extra_args'])}\n" if ag.get("extra_args") else ""}
 
@@ -855,6 +919,7 @@ def ensemble_start(t: Path, metric: str) -> bool:
     (t / "autohelix" / ENSEMBLE).mkdir(exist_ok=True)
     (t / "autohelix" / ENSEMBLE / "config.yaml").write_text(render(
         RECIPE / "config.ensemble.yaml.tmpl", start=start, metric=metric, **agent_settings(t)))
+    set_agent(t, ENSEMBLE)
     commit(t, f"Ensemble branch: starts from {b['name']}", "recipes", "autohelix")
     return True
 
@@ -879,6 +944,7 @@ def zero_progress(t: Path, family: str):
 def settings_from_flags(t: Path, a) -> dict:
     """settings.yaml updated by this command's flags (a flag not given keeps the task's earlier choice); committed,
     since AutoHelix runs refuse uncommitted changes."""
+    migrate_agents(t)
     s = task_settings.load(t)
     new = dict(s)
     if getattr(a, "allow_noncommercial", False):
@@ -1516,8 +1582,10 @@ def main():
     g.add_argument("-m", "--request", help="what to forecast, in your words")
     g.add_argument("-f", "--request-file")
     p.add_argument("--agent", default="claude-code", choices=["claude-code", "codex", "opencode"])
-    p.add_argument("--model", help="agent model [claude-sonnet-5-5 for claude-code, else the CLI's default]")
+    p.add_argument("--model", help="agent model [claude-sonnet-5-5 for claude-code, else the CLI's default]; "
+                   "settings.yaml agents.default (one role's: agents.<role>)")
     p.add_argument("--prep-model", help="model for the prep agent [claude-opus-5-5 for claude-code, else --model]")
+    p.add_argument("--effort", help="agent reasoning effort [high for claude-code, else the CLI's default]")
     # Time limits only catch a hang; they must not cut a slow hypothesis (a tuned ensemble can take hours). Cost is
     # limited by -n and --cost, not by time.
     p.add_argument("--agent-timeout", default="2h", help="one agent turn, a hang guard [2h]")

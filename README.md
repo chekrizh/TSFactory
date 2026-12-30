@@ -51,7 +51,7 @@ agent skill for every coding agent CLI it finds):
 Building the environment takes about 5 minutes and 2 GB on a Mac, up to 45 minutes and 7 GB on Linux (PyTorch's CUDA
 libraries). By hand, the same steps:
 
-    uv tool install git+https://github.com/chekrizh/TSFactory@v0.11.9  # a release tag; without @tag: main
+    uv tool install git+https://github.com/chekrizh/TSFactory@v0.11.10  # a release tag; without @tag: main
     tsf setup        # the shared environment: Darts, torch, AutoHelix, exact versions from the lock
     tsf skill install --agent claude-code --scope user   # or codex / opencode: lets your agent drive tsf
 
@@ -139,7 +139,24 @@ sandbox needs `bubblewrap` and `socat` (`tsf setup` warns when they are missing)
 stops after that iteration, and `tsf status` and RESULT.md say so.
 
 Options of `tsf init`: `-f FILE` (the request from a file instead of `-m`), `--agent claude-code|codex|opencode`,
-`--model`, `--prep-model`, `--agent-timeout`, `--pipeline-timeout`. Model weights go to the usual Hugging Face cache. `autohelix view` (from the shared
+`--model`, `--prep-model`, `--effort`, `--agent-timeout`, `--pipeline-timeout`.
+
+Which model runs the agents: with Claude Code, every agent tsf starts runs on Sonnet (`claude-sonnet-5-5`) with
+reasoning effort `high`, and the prep agent on Opus (`claude-opus-5-5`), whatever model your own session uses. Codex
+and OpenCode use their own defaults. All of it is in one place, the task's settings.yaml `agents`: `default` for
+every agent, then an entry for a role that differs, for example a free branch on Opus:
+
+```yaml
+agents:
+  default: {model: claude-sonnet-5-5, effort: high}
+  prep: {model: claude-opus-5-5}
+  free-par: {model: claude-opus-5-5}
+```
+
+A role takes what its entry leaves out from `default`. `--model`, `--prep-model` and `--effort` write it at `tsf init`;
+each run writes it into that role's `autohelix/<role>/config.yaml`, so an edit there by hand does not last. A task made
+before 0.11.10 gets `agents` from its configs at its next `tsf prep` or `tsf train` (each config's model kept), and
+effort `high`. Model weights go to the usual Hugging Face cache. `autohelix view` (from the shared
 environment) shows the runs live.
 
 ## Not a production system

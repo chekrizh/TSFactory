@@ -21,7 +21,7 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
-RELEASE = "Known columns: what arrives on the horizon"  # this version's short name (CHANGELOG.md heading); changes with every release
+RELEASE = "Agents set in one place"  # this version's short name (CHANGELOG.md heading); changes with every release
 
 
 def release() -> str:
