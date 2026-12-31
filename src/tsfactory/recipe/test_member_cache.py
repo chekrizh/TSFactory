@@ -143,8 +143,41 @@ def test_a_model_that_failed_in_the_zero_run_is_refused_although_cached(w, tmp_p
     assert r.returncode and "failed in this family's zero run" in r.stderr
 
 
+def test_a_script_that_runs_the_kit_in_its_own_process_gets_no_cache(w, tmp_path):
+    """A free branch's script may import the kit and change its data or functions before forecast.main(): its code is
+    not in the key, so only the kit's own forecast.py uses the cache (a script calling it as a subprocess still does)."""
+    script = tmp_path / "free.py"
+    c = tmp_path / "c"
+
+    def go(shift):
+        script.write_text(f"import sys\nsys.path.insert(0, {str(HERE)!r})\nimport forecast\norig = forecast.load\n"
+                          "def load(wdir, meta, cfg):\n    data = orig(wdir, meta, cfg)\n"
+                          "    for d in data.values():\n        if d['y'] is not None:\n"
+                          f"            d['y'] = d['y'] + {shift}\n    return data\n"
+                          "forecast.load = load\nforecast.main()\n")
+        (tmp_path / "recipe.yaml").write_text(yaml.safe_dump({"model": MODELS[1]}))
+        r = subprocess.run([sys.executable, str(script), str(w)], capture_output=True, text=True,
+                           env={**os.environ, "RECIPE": str(tmp_path / "recipe.yaml"), "TSF_MEMBER_CACHE": str(c)})
+        assert r.returncode == 0, r.stderr[-1500:]
+        return pd.read_csv(w / "forecast.csv").y.iloc[0]
+    assert go(100.0) - go(0.0) == 100.0
+    assert not c.exists()
+
+
+def test_a_tune_time_limit_reads_no_entry(w, tmp_path):
+    """tune.timeout: a cached candidate is instant, so more candidates would fit in the limit than in a cold run (and
+    in tsf reproduce): the choice would depend on the cache. Such a recipe is not cached."""
+    c = tmp_path / "c"
+    rec = {**ENS, "tune": {"space": {"post.0.shrink_to_last.k": [0.0, 0.5]}, "windows": 2, "timeout": 3600},
+           "post": [{"shrink_to_last": {"k": 0.0}}]}
+    run(w, rec, c)
+    log, _ = run(w, rec, c)
+    assert hits(log) == 0
+
+
 def test_a_member_naming_a_file_is_not_cached(tmp_path, monkeypatch):
     import forecast
+    monkeypatch.setattr(forecast, "KIT_MAIN", True)
     monkeypatch.setenv("TSF_MEMBER_CACHE", str(tmp_path / "c"))
     (tmp_path / "ckpt").write_text("")
     spec = {"class": "NaiveMean", "params": {"work_dir": str(tmp_path / "ckpt")}}
@@ -191,7 +224,7 @@ def test_prune_keeps_the_newest_under_the_cap(tmp_path):
     sys.path.insert(0, str(HERE))
     src = (HERE / "validate.py").read_text()
     code = src[src.index("def prune("):src.index("def launch(")]
-    ns = {"Path": Path, "contextlib": __import__("contextlib")}
+    ns = {"Path": Path, "contextlib": __import__("contextlib"), "time": __import__("time")}
     exec(code, ns)  # noqa: S102 - validate.py runs as a script; its prune alone
     for i in range(10):
         p = tmp_path / f"{i}.pkl"

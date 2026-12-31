@@ -194,7 +194,7 @@ def backend_for(cls, hub, device):
     CPU when the device is mps (float64, or no mps in the package). The load runs on its own random state, so a
     forecast does not depend on whether its backend was loaded in this fit or an earlier one. At most $TSF_BACKEND_KEEP
     (default 4) backends stay loaded, the least recently used dropped first. TSF_BACKEND_CACHE=off, or share = False on
-    a backend, loads one per model, as before 0.12."""
+    a backend, loads one per model, as before 0.13."""
     dev = "cpu" if device == "mps" and not cls.mps else device
     key, share = (cls, hub, dev), getattr(cls, "share", True) and os.environ.get("TSF_BACKEND_CACHE") != "off"
     if share and key in BACKENDS:

@@ -305,7 +305,15 @@ MEMBER_CACHE = ("off" if os.environ.get("AUTOHELIX_CALL") == "tsf-reproduce" els
 
 def prune(root, gb):
     """Oldest-used entries out until the folder is under 80 % of gb, once it is over gb."""
-    files = sorted((p.stat().st_mtime, p.stat().st_size, p) for p in Path(root).glob("*.pkl"))
+    files = []
+    for p in Path(root).glob("*.*"):  # entries, and a .tmp an interrupted write left
+        with contextlib.suppress(OSError):  # another check prunes the same folder
+            st = p.stat()
+            if p.suffix == ".tmp" and time.time() - st.st_mtime > 3600:
+                p.unlink()
+            elif p.suffix == ".pkl":
+                files.append((st.st_mtime, st.st_size, p))
+    files.sort()
     total = sum(sz for _, sz, _ in files)
     if total <= gb * 2**30:
         return

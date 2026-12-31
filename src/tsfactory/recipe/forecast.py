@@ -792,11 +792,17 @@ MEMBER_HITS = []  # members of this process answered from the disk cache (main's
 DIGESTS = {}  # what the disk key hashes once per process: the environment, the kit, each window's input files
 
 
+# the kit's own forecast.py is this process: a script that imports the kit (a free branch's) may change its data or
+# functions before forecast.main(), and its code is not in the key, so it gets no disk cache
+KIT_MAIN = Path(getattr(sys.modules["__main__"], "__file__", None) or "-").resolve() == Path(__file__).resolve()
+
+
 def member_cache():
     """The member cache folder, or None: $TSF_MEMBER_CACHE (validate.py sets <tsf home>/cache/members for the windows
-    it runs; unset or `off`: no disk cache, as forecast.py by hand and `tsf forecast` on new data)."""
+    it runs; unset or `off`: no disk cache, as forecast.py by hand and `tsf forecast` on new data), for the kit's own
+    forecast.py only (KIT_MAIN)."""
     v = os.environ.get("TSF_MEMBER_CACHE")
-    return Path(v) if v and v != "off" else None
+    return Path(v) if KIT_MAIN and v and v != "off" else None
 
 
 def once(name, make):
@@ -809,8 +815,14 @@ def env_digest():
     """Python, the platform and every installed package with its version: a library upgrade refits."""
     import platform
     from importlib import metadata
-    pk = sorted(f"{d.metadata['Name']}=={d.version}" for d in metadata.distributions() if d.metadata["Name"])
-    return hashlib.sha256("\n".join([sys.version, platform.platform(), *pk]).encode()).hexdigest()
+
+    import torch
+    pk = sorted(f"{d.metadata['Name']}=={d.version} {d.read_text('direct_url.json') or ''}"  # a git or local install
+                for d in metadata.distributions() if d.metadata["Name"])
+    threads = [f"{v}={os.environ.get(v, '')}" for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                       "VECLIB_MAXIMUM_THREADS")] + [str(torch.get_num_threads())]
+    return hashlib.sha256("\n".join([sys.version, platform.platform(), platform.processor(), *threads, *pk]).encode()
+                          ).hexdigest()
 
 
 def kit_digest():
@@ -858,8 +870,8 @@ def member_disk_key(spec, cfg, origin, wdir):
     model, the Hugging Face refs. Not the member's position, post, tune, the combine or the other members, and no path:
     a reweighted, re-tuned or recombined ensemble, a later iteration and another copy of the task reuse it."""
     root = member_cache()
-    if root is None or names_a_path(spec):
-        return None
+    if root is None or names_a_path(spec) or (cfg.get("tune") or {}).get("timeout"):  # tune.timeout: an instant
+        return None  # cached candidate lets more candidates into the limit, so the choice would follow the cache
     cls = find_class(spec["class"])
     from darts.models.forecasting.foundation_model import FoundationModel
     h = hashlib.sha256(b"members-v1\0")
@@ -869,6 +881,16 @@ def member_disk_key(spec, cfg, origin, wdir):
                  once("hub", hub_digest) if isinstance(cls, type) and issubclass(cls, FoundationModel) else ""):
         h.update(str(part).encode() + b"\0")
     return root / f"{h.hexdigest()}.pkl"
+
+
+def room(folder):
+    """Whether the disk holds another entry: at least $TSF_CACHE_FREE_GB (default 10) stay free, since validate.py
+    trims the cache to TSF_CACHE_GB only after a run, and a run with many tune candidates may write a lot."""
+    try:
+        free_b = shutil.disk_usage(folder if folder.exists() else folder.parent).free
+    except OSError:
+        return True  # blend_cache_put finds out
+    return free_b > float(os.environ.get("TSF_CACHE_FREE_GB") or 10) * 2**30
 
 
 def cache_get(path):
@@ -891,6 +913,8 @@ def same(a, b):
     if isinstance(a, (list, tuple)):
         return isinstance(b, type(a)) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
     if isinstance(a, np.ndarray):
+        if a.dtype.kind in "mM":  # NaT equal to NaT
+            a, b = a.view("i8"), b.view("i8") if isinstance(b, np.ndarray) and b.dtype == a.dtype else b
         return isinstance(b, np.ndarray) and a.dtype == b.dtype and np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
     return bool(a == b)
 
@@ -923,7 +947,7 @@ def cached_member(n, spec, data, meta, ctx, wdir):
     MEMBER_CACHE[slot] = (key, run_grouped(spec, data, meta, ctx, wdir))
     if hit is not None and not same(hit, MEMBER_CACHE[slot][1]):
         sys.exit(f"member cache: {spec['class']} refit differs from its entry {path} (TSF_MEMBER_CACHE_VERIFY)")
-    if path is not None and hit is None and not path.exists():
+    if path is not None and hit is None and not path.exists() and room(path.parent):
         blend_cache_put(path, (path.name, MEMBER_CACHE[slot][1]))
     return MEMBER_CACHE[slot][1]
 
@@ -1147,13 +1171,14 @@ def blend_cache_put(key, value):
     no cache, no error."""
     if key is None:
         return
+    tmp = key.with_suffix(f".{os.getpid()}.tmp")
     try:
         key.parent.mkdir(parents=True, exist_ok=True)
-        tmp = key.with_suffix(f".{os.getpid()}.tmp")
         pd.to_pickle(value, tmp)
         os.replace(tmp, key)
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # a full disk leaves no half file
 
 
 def blend_member(m, meta, wdir, base):
