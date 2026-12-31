@@ -10,7 +10,7 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
 3. The skill's deterministic report (forecast-error-analysis, pinned in FEA_VERSION) on it, with the history and the
    champion's stated score: a score that does not reproduce stops that champion's analysis.
 4. One analyst agent per champion (an AutoHelix run, autohelix/error-analyst-<champion>/; settings.yaml agents role
-   error-analyst), alone, at once with --parallel: it writes errors/<champion>/ (ANALYSIS.md, zones.csv, forms.json).
+   error-analyst), all at once (--one-by-one: one after another): it writes errors/<champion>/ (ANALYSIS.md, zones.csv, forms.json).
 5. A check by code (errors_check.py) after its turn; failed, the agent gets the check's text and one more turn; failed
    again, the analysis is not accepted (the step goes on).
 6. A summary agent (autohelix/error-summary/, role error-summary) arranges the accepted zones into errors shared by
@@ -533,7 +533,7 @@ def context(t: Path, chs: list) -> dict:
     return {"meta": meta, "metric": meta.get("metric") or "MASE", "windows": line, "not_covered": gap}
 
 
-def run(t: Path, env: Path, parallel: bool = False) -> bool:
+def run(t: Path, env: Path, parallel: bool = True) -> bool:
     """The step on task t; False when settings.yaml switches it off or there is nothing to analyse."""
     names = settings_champions(t)
     if names is None:

@@ -21,7 +21,7 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   downloads exactly that into tsfactory's cache and refuses another archive. Updating it is one line and a release.
 - Per champion, code runs the skill's report (fea_report.py) with the history and the champion's stated score; a score
   that does not reproduce stops that champion's analysis, and ERRORS.md says so. Then one analyst agent per champion
-  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; `--parallel`: all at once) writes ANALYSIS.md, zones.csv
+  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; all at once, `--one-by-one`: one after another) writes ANALYSIS.md, zones.csv
   and forms.json, which code checks (3 forms of 3 kinds per idea, the two null forms, oracle and not_checked_on on
   every form); a failed check gives the agent its text and one more turn, then the analysis is "not accepted" and the
   step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks

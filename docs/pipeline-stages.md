@@ -43,8 +43,8 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    each champion (each family's result, the free branches' best accepted step, the ensemble branch's result, the final
    champion) its own validation forecasts go into `errors/<champion>/pool.csv` (a blend without them: its members'
    own, combined by its rule; a simple baseline: validated once); code runs the pinned skill's report (`fea_report.py`, `src/tsfactory/FEA_VERSION`) with the history and the
-   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, runs no
-   model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
+   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, all at once,
+   `--one-by-one` one after another; runs no model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
    summary agent sorts the accepted zones into common errors and each champion's own (`errors/summary.json`, checked:
    no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number.
 

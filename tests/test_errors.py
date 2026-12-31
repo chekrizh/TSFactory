@@ -7,6 +7,8 @@ import io
 import json
 import re
 import tarfile
+import threading
+import time
 
 import pytest
 import yaml
@@ -250,11 +252,23 @@ def test_a_champion_whose_score_does_not_reproduce_or_whose_analysis_fails_twice
 def test_report_runs_the_step_also_when_not_accepted_and_still_fails(tmp_path, monkeypatch):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.9)}, {}, {"seasonal_naive": 1.68})
     ran = []
-    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append(t_))
+    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append((t_, parallel)))
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
     with pytest.raises(cli.NotAccepted):
-        cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True, parallel=False))
-    assert ran == [t]
+        cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True, one_by_one=False))
+    assert ran == [(t, True)]  # the analysts run all at once unless --one-by-one
+
+
+def test_the_analysts_run_all_at_once_by_default_and_one_by_one_on_request(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "autohelix_run", lambda t_, env, config, a, **k: seen.append(threading.get_ident())
+                        or time.sleep(0.2))
+    monkeypatch.setattr(cli, "merge_run", lambda *a: None)
+    configs = ["a", "b", "c"]
+    for parallel, threads in ((True, 3), (False, 1)):
+        seen.clear()
+        errors.run_agents(tmp_path, None, configs, dict.fromkeys(configs, "error-analyst"), parallel)
+        assert len(set(seen)) == threads
 
 
 def test_a_blend_champion_is_rebuilt_from_its_members_own_forecasts(tmp_path):

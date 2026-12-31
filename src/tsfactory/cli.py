@@ -1336,10 +1336,10 @@ def errors_after_report(t: Path, a):
         return
     try:
         if getattr(a, "foreground", True):
-            errors.run(t, ensure_env(), getattr(a, "parallel", False))
+            errors.run(t, ensure_env(), not getattr(a, "one_by_one", False))
         else:
             start_background(argparse.Namespace(command="errors", dir=a.dir), t,
-                             ["errors", a.dir] + (["--parallel"] if a.parallel else []))
+                             ["errors", a.dir] + (["--one-by-one"] if a.one_by_one else []))
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
 
@@ -1350,7 +1350,7 @@ def cmd_errors(a):
     t = task(a.dir)
     if not (t / "champion/score.json").exists():
         raise Failed(f"{t}: no champion yet: run `tsf report {a.dir}` first")
-    errors.run(t, ensure_env(), a.parallel)
+    errors.run(t, ensure_env(), not a.one_by_one)
 
 
 def classes(v) -> set:
@@ -1692,7 +1692,8 @@ def main():
                       ("errors", "error analysis of the champions (errors/ERRORS.md); also run by `tsf report`")):
         p = sub.add_parser(name, help=hlp)
         p.add_argument("dir")
-        p.add_argument("--parallel", action="store_true", help="the error analysts at once instead of one after another")
+        p.add_argument("--one-by-one", action="store_true",
+                       help="the error analysts one after another instead of all at once (as the branches without --parallel)")
         p.add_argument("--foreground", action="store_true",
                        help="stay attached to the terminal" + (" until the error analysis ends" if name == "report"
                                                                 else " (default: in the background, see `tsf status`)"))
