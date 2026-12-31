@@ -207,7 +207,12 @@ def test_the_step_writes_errors_and_leaves_the_report_as_it_was(tmp_path, monkey
     assert md.startswith("# Error analysis: x\n\nChampions analysed: 2 of 2, every stated score reproduced.\n"
                          "Zones: 4 (common 2, own 2). Forms: 12 + 4 null.\n"
                          "Validation: 2 windows of 2 steps (freq D), 2020-01-11 .. 2020-01-22.\n"
-                         "Not checked on: 2020-02-01..2020-02-02.\n")
+                         "Not checked on: the windows span 2020-01-11 .. 2020-01-22; no validation window has dates "
+                         "in Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec, so events of those months are not "
+                         "seen in them; the forecast itself lies after 2020-01-22. 2 of 16 forms name dates outside "
+                         "the windows (by form at the end).\n")
+    assert md.endswith("## Not checked on (by form)\n- trees NULL-2: 2020-02-01..2020-02-02\n"
+                       "- statistical NULL-2: 2020-02-01..2020-02-02\n")
     assert "| trees (final champion) | 1.2 | yes | 1 | 1 | 6 + 2 null | accepted |" in md
     assert "| 1 | paydays | statistical 40%, trees 40% | statistical 1.5, trees 1.5 | statistical 6, trees 6 | after " \
            "payday under |" in md

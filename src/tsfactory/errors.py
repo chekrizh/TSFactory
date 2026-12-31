@@ -405,14 +405,16 @@ def header(task_name: str, chs: list, data: dict, ctx: dict) -> list:
     common = sum(len(g[2]) for g in ctx["groups"][0])
     nf = sum(len(d["forms"]) for d in data.values())
     nn = sum(1 for d in data.values() for f in d["forms"] if f["id"] in check.NULLS)
-    nco = sorted({f["not_checked_on"] for d in data.values() for f in d["forms"] if f.get("not_checked_on")})
+    nco = sum(1 for d in data.values() for f in d["forms"] if f.get("not_checked_on"))
     return [f"# Error analysis: {task_name}", "",
             f"Champions analysed: {len(data)} of {len(chs)}, " + (
                 "every stated score reproduced." if rep == len(chs) else f"stated score reproduced for {rep} of "
                                                                           f"{len(chs)}."),
             f"Zones: {nz} (common {common}, own {nz - common}). Forms: {nf - nn} + {nn} null.",
             f"Validation: {ctx['windows']}.",
-            "Not checked on: " + ("; ".join(nco) if nco else "no form names dates outside the validation windows") + ".",
+            f"Not checked on: {ctx['not_covered']} " + (
+                f"{nco} of {nf} forms name dates outside the windows (by form at the end)." if nco else
+                "No form names dates outside them."),
             "Hypotheses for phase 2: errors/hypotheses.json. Each champion's full analysis: errors/<champion>/.", ""]
 
 
@@ -468,6 +470,9 @@ def render(t: Path, chs: list, data: dict, ctx: dict) -> str:
                *null_row(data), ""]
     for c in chs:
         md += champion_section(t, c, data, ctx)
+    nco = [f"- {ch} {f['id']}: {f['not_checked_on']}" for ch, d in data.items() for f in d["forms"]
+           if f.get("not_checked_on")]
+    md += ["## Not checked on (by form)", *nco, ""] if nco else []
     return "\n".join(md).rstrip() + "\n"
 
 
