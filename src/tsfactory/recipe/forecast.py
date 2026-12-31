@@ -762,16 +762,27 @@ MEMBER_CACHE = {}  # (member position, origin) -> (what determines it, run_group
 # memory stays at members x origins
 
 
+def member_key(spec, cfg):
+    """What determines one member's forecast on a given origin, as JSON: its spec and every recipe section but tune,
+    post, model, ensemble and blend (a section added later counts until it is excluded here). Of `ensemble` only what
+    run_member reads: whether the member keeps its inner-window store (combine.needs_store: a learned combine, select,
+    by_calendar, bias_correction) and that store's windows and step; not the combine itself (mean and median reuse one
+    member, stacking does not reuse mean's, which has no store)."""
+    ens = cfg.get("ensemble") or {}
+    rest = {k: v for k, v in cfg.items() if k not in ("tune", "post", "model", "ensemble", "blend")}
+    rest["ensemble"] = ({"store": True, "windows": ens.get("windows"), "step": ens.get("step")}
+                        if combine_stage.needs_store(ens) else {"store": False})
+    return json.dumps([spec, rest], sort_keys=True, default=str)
+
+
 def cached_member(n, spec, data, meta, ctx, wdir):
     """run_grouped, reused within this process when nothing that determines member n's forecast changed: its spec,
-    the recipe sections it reads (all but tune, post and the other members) and the origin (each series' cut). A tune
+    the recipe sections it reads (member_key) and the origin (each series' cut). A tune
     candidate that changes one member refits only that one. Each fit starts from the recipe's seed, so a reused
     forecast equals a refitted one."""
     cfg = ctx["cfg"]
-    rest = {k: v for k, v in cfg.items() if k not in ("tune", "post", "model", "ensemble")}
-    rest["ensemble"] = {k: v for k, v in (cfg.get("ensemble") or {}).items() if k != "models"}
     origin = tuple((i, None if d["y"] is None else (len(d["y"]), str(d["y"].end_time()))) for i, d in data.items())
-    key, slot = json.dumps([spec, rest], sort_keys=True, default=str), (n, origin, str(wdir))
+    key, slot = member_key(spec, cfg), (n, origin, str(wdir))
     if slot in MEMBER_CACHE and MEMBER_CACHE[slot][0] == key:
         return MEMBER_CACHE[slot][1]
     seed_all(int(cfg.get("seed", 0)))
