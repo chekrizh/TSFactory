@@ -6,6 +6,10 @@ A model is a small backend (load the package's model on a device; forecast one b
 shared Darts module. A new package model is one more backend and one zero_models.yaml line.
 Zero-shot only: enable_finetuning is refused (none of these packages fine-tunes through Darts' trainer).
 Backends import their package when they load, so the kit imports this file without them."""
+import gc
+import os
+from collections import OrderedDict
+
 import torch
 from darts.models.forecasting.foundation_model import FoundationModel
 from darts.models.forecasting.pl_forecasting_module import PLForecastingModule
@@ -172,25 +176,57 @@ class Simons:
         return pick(torch.as_tensor(q).float(), [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], levels)
 
 
+BACKENDS = OrderedDict()  # (backend class, hub, device it loaded on) -> loaded backend, least recently used first
+
+
+def free():
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
+def backend_for(cls, hub, device):
+    """A loaded backend of cls for hub on device, loaded once per process: every fit builds a new model (tune
+    candidates, inner windows, members), and fit() trains nothing here (enable_finetuning is refused) and forward()
+    runs without gradients, so one loaded backend forecasts for all of them. Timestral, Simons and ci-proto load on the
+    CPU when the device is mps (float64, or no mps in the package). The load runs on its own random state, so a
+    forecast does not depend on whether its backend was loaded in this fit or an earlier one. At most $TSF_BACKEND_KEEP
+    (default 4) backends stay loaded, the least recently used dropped first. TSF_BACKEND_CACHE=off, or share = False on
+    a backend, loads one per model, as before 0.12."""
+    dev = "cpu" if device == "mps" and not cls.mps else device
+    key, share = (cls, hub, dev), getattr(cls, "share", True) and os.environ.get("TSF_BACKEND_CACHE") != "off"
+    if share and key in BACKENDS:
+        BACKENDS.move_to_end(key)
+        return BACKENDS[key]
+    b = cls()
+    gpus = list(range(torch.cuda.device_count())) if dev == "cuda" else []
+    with torch.random.fork_rng(devices=gpus), torch.device(dev):  # configure_model runs under the trainer's device
+        b.load(hub, dev)
+    if share:
+        BACKENDS[key] = b
+        if len(BACKENDS) > max(1, int(os.environ.get("TSF_BACKEND_KEEP") or 4)):
+            BACKENDS.popitem(last=False)
+            free()
+    return b
+
+
 class _Module(PLForecastingModule):
     def __init__(self, backend, hub, **kwargs):
         super().__init__(**kwargs)
-        self.backend, self.hub, self.device_type = backend, hub, None
-        self._load("cpu")  # the trainer, and so the device, comes later (configure_model)
+        self.backend_cls, self.hub, self.backend, self.device_type = backend, hub, None, None  # loaded in
+        # configure_model, when the trainer has named the device: once, on it (no CPU copy first)
         self._levels = self.likelihood.quantiles if self.likelihood else [0.5]
         self._h = (self.output_chunk_length or 0) + self.output_chunk_shift
 
     def _load(self, device):
-        # ponytail: Timestral and Simons compute in float64, which Apple's GPU lacks, and ci-proto takes cpu or cuda
-        # only: on mps they run on the CPU; a backend with mps = True (Chronos-3 via chronos3_float32) uses the GPU
-        dev = "cpu" if device == "mps" and not self.backend.mps else device
-        with torch.device(dev):  # configure_model runs under Lightning's default device (the trainer's)
-            self.backend.load(self.hub, dev)
-        self.device_type = device
+        self.backend, self.device_type = backend_for(self.backend_cls, self.hub, device), device
 
     def configure_model(self):
-        if self._trainer is not None and self.trainer.strategy.root_device.type != self.device_type:
-            self._load(self.trainer.strategy.root_device.type)
+        dev = self.trainer.strategy.root_device.type if self._trainer is not None else "cpu"
+        if dev != self.device_type:
+            self._load(dev)
 
     @torch.no_grad()
     def forward(self, x_in: PLModuleInput) -> PLModuleOutput:
@@ -200,6 +236,8 @@ class _Module(PLForecastingModule):
             gap = torch.full((target.shape[0], self.output_chunk_shift, x_in.future_covariates.shape[-1]), float("nan"),
                              device=target.device, dtype=target.dtype)
             fut = torch.cat((x_in.historic_future_covariates, gap, x_in.future_covariates), dim=1)
+        if self.backend is None:  # no trainer configured it
+            self._load("cpu")
         cpu = (lambda x: None if x is None else x.detach().float().cpu())  # packages move inputs to their device
         q = self.backend.predict(cpu(target), cpu(past), cpu(fut), self._h, self._levels)  # (B, C, S + T, N)
         q = torch.as_tensor(q).to(device=target.device, dtype=target.dtype).permute(0, 2, 1, 3)
@@ -227,7 +265,7 @@ class _Model(FoundationModel):
         return self.covariates
 
     def _create_model(self, train_sample: TorchTrainingSample) -> PLForecastingModule:
-        return _Module(self.backend(), self._hub, **self.pl_module_params)
+        return _Module(self.backend, self._hub, **self.pl_module_params)
 
 
 class Chronos3Model(_Model):

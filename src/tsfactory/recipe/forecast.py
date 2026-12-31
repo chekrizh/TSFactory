@@ -545,7 +545,20 @@ def fit_predict(spec, units, ys, ctx):
         preds = predict(ys)
         if spec.get("flip"):  # the forecast of -x, mirrored and averaged with that of x (flip_mean)
             preds = [flip_mean(p, q) for p, q in zip(preds, predict([-y for y in ys]))]
-        return preds
+    drop(model)
+    return preds
+
+
+def drop(model):
+    """Free a torch model's module and trainer now: model, trainer and module hold each other, so without this every
+    fit's copy of the weights (a pretrained model's: up to gigabytes) waits for the garbage collector (issue #25).
+    Collected at once for a pretrained model only (a small trained net is not worth a collection per fit).
+    foundation_models' backends stay loaded for the next fit (backend_for)."""
+    if isinstance(model, TorchForecastingModel):
+        model.model, model.trainer = None, None
+        if foundation(model):
+            import foundation_models
+            foundation_models.free()
 
 
 def flip_mean(p, q):
