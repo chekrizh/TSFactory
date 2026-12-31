@@ -2,6 +2,30 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.12.0 — Error analysis (2026-12-31)
+
+- New step at the end of a run, error analysis: where each champion errs and what it may lack. `tsf report` starts
+  it in the background (`--foreground` waits for it); `tsf batch` runs it after each report; `tsf errors DIR` runs it
+  alone. It runs also when the report is NOT ACCEPTED (the report still fails). Output: `errors/ERRORS.md` (one
+  line in RESULT.md points to it), `errors/hypotheses.json` (every hypothesis, with the champions it belongs to) and
+  `errors/<champion>/` (each champion's forecasts, the skill's report and its analyst's files).
+- Champions: each family's result, the free branches' best accepted step, the ensemble branch's result and the final
+  champion, without repeats, each on its own forecasts on the validation windows (never the task's output/pool.csv);
+  one without forecasts of its own (a blend start, a baseline) is validated once. settings.yaml
+  `error_analysis: {champions: all}` (default), a list such as `{champions: [ensemble, trees]}`, or `false`.
+- The skill is [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis), pinned like AutoHelix:
+  `src/tsfactory/FEA_VERSION` names its tag (v0.2.1) and its archive's sha256; `tsf setup` (or the first `tsf errors`)
+  downloads exactly that into tsfactory's cache and refuses another archive. Updating it is one line and a release.
+- Per champion, code runs the skill's report (fea_report.py) with the history and the champion's stated score; a score
+  that does not reproduce stops that champion's analysis, and ERRORS.md says so. Then one analyst agent per champion
+  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; `--parallel`: all at once) writes ANALYSIS.md, zones.csv
+  and forms.json, which code checks (3 forms of 3 kinds per idea, the two null forms, oracle and not_checked_on on
+  every form); a failed check gives the agent its text and one more turn, then the analysis is "not accepted" and the
+  step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks
+  that no zone is lost and builds ERRORS.md and hypotheses.json from that and the analysts' files: every number is
+  copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
+- Nothing that `tsf report` writes changes (RESULT.md gets one line at its end).
+
 ## 0.11.11 — Local models on every series (2026-12-30)
 
 - AutoCES on a constant series: statsforecast fits it as Naive and returns that model from `fit`; Darts'

@@ -1,0 +1,6 @@
+v0.2.1 06791e261a101155893f1f0df7a9bb6f241894820fcf376e9ffef4a8cd2bbb68
+https://github.com/chekrizh/forecast-error-analysis
+forecast-error-analysis 0.2.1 (tag v0.2.1 @ a692f04), the skill of `tsf errors` (the error analysis), no fork.
+Line 1: the tag and the sha256 of GitHub's archive of it (<repository>/archive/refs/tags/<tag>.tar.gz); line 2: the
+repository. `tsf setup` (or the first `tsf errors`) downloads exactly that archive into tsfactory's cache and refuses it
+when its sha256 differs. To update the skill: change line 1 (a new tag and its archive's sha256), then a new release.

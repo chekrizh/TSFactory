@@ -39,6 +39,14 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    ensemble branch (its best accepted step, else the better blend's leave-one-window-out score). It is accepted only
    if it beats the best simple baseline. `champion/` gets its recipe (with blend members) or the free branch's folder;
    `RESULT.md` says where it came from.
+9. **Error analysis** (`tsf errors`; also after `tsf report` and in `tsf batch`; settings.yaml `error_analysis`): for
+   each champion (each family's result, the free branches' best accepted step, the ensemble branch's result, the final
+   champion) its own validation forecasts go into `errors/<champion>/pool.csv` (a champion without them is validated
+   once); code runs the pinned skill's report (`fea_report.py`, `src/tsfactory/FEA_VERSION`) with the history and the
+   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, runs no
+   model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
+   summary agent sorts the accepted zones into common errors and each champion's own (`errors/summary.json`, checked:
+   no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number.
 
 ### One step of a branch
 

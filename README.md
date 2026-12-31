@@ -70,7 +70,9 @@ One task = one folder (its own git repository, so AutoHelix's iteration commits 
     tsf train forecast/sales     # zero run, family and free branches, pool, ensemble branch (-n, --time, --cost)
     tsf train forecast/sales --zero-only   # only the zero run: every model with defaults, no agent
     tsf status forecast/sales    # running / finished / stopped, the log, and the scores so far
-    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json; or the free branch's code)
+    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json; or the free branch's code),
+                                 # then the error analysis in the background
+    tsf errors forecast/sales    # error analysis: where each champion errs, hypotheses (errors/ERRORS.md)
     tsf reproduce forecast/sales # validation of the champion again: the same score
     tsf forecast forecast/sales new_raw/ out.csv   # the champion's forecast on fresh raw files (same names as raw/)
     tsf batch forecast/ -n 10    # train and report every prepared task under forecast/, then a summary
@@ -125,7 +127,15 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
 - When no result beats the best simple baseline and the custom baseline, champion/ is the better of those two (so
   `tsf forecast` delivers it), RESULT.md says NOT ACCEPTED: nothing better was found, and `tsf report` fails.
 
-`prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
+Error analysis (`tsf errors`, also after `tsf report` and in `tsf batch`): for each champion (each family's result,
+the free and ensemble branches', the final one; settings.yaml `error_analysis` narrows them or turns it off) code runs
+the [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis) skill's report on its own
+validation forecasts, checking that its score reproduces; an agent per champion finds the zones where it errs and,
+per zone, what the model does not know and three ways to give it; a summary agent sorts the zones into errors the
+champions share and their own. `errors/ERRORS.md` is the report, `errors/hypotheses.json` the list of hypotheses.
+The skill's version is pinned in `src/tsfactory/FEA_VERSION`.
+
+`prep`, `train`, `batch` and `errors` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add
 `--foreground` to watch one in the terminal.
 
@@ -177,6 +187,7 @@ Known limits:
   the branch configs (*.tmpl), STRATEGY.md, MENU.md, tricks/ (one card per option), DARTS_REFERENCE.md, passport
   check, tests, lock files
 - `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)
+- `src/tsfactory/errors.py`, `errors_check.py`: the error-analysis step and its checks; `FEA_VERSION`: the skill's pin
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
 - `docs/pipeline-stages.md`: how a run and a recipe are built
 - `docs/map.html`: the interactive map of the repository (generated with Interactive Map Builder)
