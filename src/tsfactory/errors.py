@@ -471,13 +471,16 @@ def brief(t: Path, c: dict, ctx: dict) -> str:
     return "\n".join(f"  {x}" if x else "" for x in text.splitlines())
 
 
-def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values):
+def write_config(t: Path, config: str, tmpl: str, others=None, text="", role=None, **values):
+    """autohelix/CONFIG/config.yaml, final: its agent's model and effort from settings.yaml for ROLE set here (the
+    runs start all at once; one that still wrote and committed its config would move the others' checkout)."""
     d = t / "autohelix" / config
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
     out = cli.render(cli.RECIPE / tmpl, **values, **agent_block(t, others))
     (d / "config.yaml").write_text(out.replace("{brief}", text))  # last: the brief's own braces stay as they are
     shutil.copy(Path(check.__file__), d / "check.py")  # $AUTOHELIX_EXPERIMENT/check.py
+    cli.set_agent(t, config, role)
 
 
 GIT_LOCK = threading.Lock()  # held by whoever commits to the task while the agents run (and by a stop: restore)
@@ -730,7 +733,8 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
         c["analysis"], c["why"] = ("skipped", c["status"]["why"]) if c not in todo else ("not accepted", "")
     for c in todo:
         write_config(t, f"{ANALYST}-{c['name']}", "config.error-analyst.yaml.tmpl",
-                     others=[o["name"] for o in chs if o is not c], text=brief(t, c, ctx), champion=label(c),
+                     others=[o["name"] for o in chs if o is not c], text=brief(t, c, ctx), role=ANALYST,
+                     champion=label(c),
                      where=c["where"], metric=ctx["metric"], score=str(c["score"]), name=c["name"], code=c["code"],
                      history_end=ctx["meta"]["history_end"], windows=ctx["windows"], not_covered=ctx["not_covered"])
     was = guard_kit(t)  # a kit made before the guard: refuses under the analysts too (their copies come from git)
@@ -756,7 +760,8 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
 def summarise(t: Path, env: Path, data: dict) -> tuple:
     """(summary, the reason it was not accepted or ''): the summary agent's errors/summary.json, checked."""
     names = sorted(data)
-    write_config(t, SUMMARY, "config.error-summary.yaml.tmpl", champions=", ".join(names), names=" ".join(names))
+    write_config(t, SUMMARY, "config.error-summary.yaml.tmpl", role=SUMMARY, champions=", ".join(names),
+                 names=" ".join(names))
     cli.commit(t, "Error analysis: the summary agent's config", "autohelix")
     runs = run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY})
     if bad := checked(check.summary, t / "errors", names):

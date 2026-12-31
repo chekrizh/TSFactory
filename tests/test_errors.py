@@ -1021,3 +1021,22 @@ def test_a_blend_champion_shows_both_its_scores_labelled(tmp_path):
     trees = next(c for c in errors.champions(t) if c["name"] == "trees")
     assert trees["held_out"] is None and "held out" not in errors.champion_section(t, {
         **trees, "analysis": "skipped", "why": "x"}, {}, {"metric": "MASE"})[1]
+
+
+def test_the_agents_configs_are_final_and_committed_before_any_run_starts(tmp_path, monkeypatch):
+    # runs start all at once: a config one of them still had to write and commit would move the others' checkout
+    t = finished(tmp_path)
+    (t / "settings.yaml").write_text("agents: {default: {model: some-model, effort: high}}\n")
+    cli.commit(t, "agents", "settings.yaml")
+    calls = stand_ins(monkeypatch, t)
+    real = calls.copy
+
+    def check_then(t_, env, configs, roles):
+        for c in configs:
+            assert not cli.set_agent(t_, c, roles[c]), c  # nothing left for autohelix_run to write
+        return stand(t_, env, configs, roles)
+
+    stand = errors.run_agents
+    monkeypatch.setattr(errors, "run_agents", check_then)
+    assert errors.run(t, None) is True and real
+    assert "model: some-model" in (t / "autohelix/error-analyst-trees/config.yaml").read_text()
