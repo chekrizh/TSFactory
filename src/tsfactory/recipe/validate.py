@@ -291,11 +291,41 @@ def stop_all():
         proc.wait()
 
 
+# Member cache (forecast.py cached_member): every window's member forecasts are kept in <tsf home>/cache/members, so
+# a check after a step that left the members as they were (post, combine, their tuning), the gate's window, the
+# agent's tries and the zero run's models are not refitted. Outside the task and its agent copies, which the agent's
+# sandbox cannot read: an entry is a validation window's forecast. $TSF_MEMBER_CACHE: another folder, or `off`.
+# `tsf reproduce` never reads it (it must refit to prove anything). TSF_CACHE_GB (default 20): the oldest-used entries
+# go when it is larger.
+TSF_HOME = Path(os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+                / "tsfactory")
+MEMBER_CACHE = ("off" if os.environ.get("AUTOHELIX_CALL") == "tsf-reproduce" else
+                os.environ.get("TSF_MEMBER_CACHE") or str(TSF_HOME / "cache" / "members"))
+
+
+def prune(root, gb):
+    """Oldest-used entries out until the folder is under 80 % of gb, once it is over gb."""
+    files = sorted((p.stat().st_mtime, p.stat().st_size, p) for p in Path(root).glob("*.pkl"))
+    total = sum(sz for _, sz, _ in files)
+    if total <= gb * 2**30:
+        return
+    for _, sz, p in files:
+        if total <= 0.8 * gb * 2**30:
+            break
+        with contextlib.suppress(OSError):
+            p.unlink()
+            total -= sz
+
+
 def launch(i):
     w = prepare(n_win - i, cuts[i])
     # one window at a time: its output goes straight to ours, as before; side by side: kept apart, shown in order
     log = tempfile.TemporaryFile() if workers > 1 else None  # noqa: SIM115 - closed by show()
-    env = {**os.environ, "TSF_CORES": str(max(1, cores // workers))} if workers > 1 else None
+    env = {**os.environ, "TSF_MEMBER_CACHE": MEMBER_CACHE}
+    if workers > 1:
+        env["TSF_CORES"] = str(max(1, cores // workers))
+    if i == 0 and not fixed and n_win > 1:  # its peak memory sets the windows at once (fit_workers): computed, not read
+        env["TSF_MEMBER_CACHE_READ"] = "0"
     proc = subprocess.Popen([sys.executable, os.environ.get("FORECAST") or str(HERE / "forecast.py"), str(w["wd"])],
                             env=env, stdout=log, stderr=subprocess.STDOUT if log else None)
     running[i] = (proc, log, time.time())
@@ -339,6 +369,8 @@ try:
 finally:
     stop_all()  # a window that failed to score leaves no forecast.py running
 t_clock = time.time() - t_clock
+if MEMBER_CACHE != "off":
+    prune(MEMBER_CACHE, float(os.environ.get("TSF_CACHE_GB") or 20))
 
 score = wmean(scores)
 
