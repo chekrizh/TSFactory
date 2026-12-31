@@ -641,7 +641,11 @@ def test_a_step_that_fails_half_way_leaves_the_previous_analysis(tmp_path, monke
     monkeypatch.setattr(errors, "render", boom)
     with pytest.raises(RuntimeError):
         errors.run(t, None)
-    assert {p: (t / p).read_bytes() for p in before} == before
+    assert (t / "errors/ERRORS.md").read_bytes() == before["errors/ERRORS.md"]
+    res = (t / "RESULT.md").read_bytes()
+    kept = before["RESULT.md"][:before["RESULT.md"].rindex(b"Error analysis:")]
+    assert res.startswith(kept) and res.count(b"\n", len(kept)) == 1  # still one line of ours: the failure
+    assert b"Error analysis: failed (RuntimeError: half way)" in res and b"the previous one is kept" in res
     st = errors.subprocess.run(cli.GIT + ["-C", str(t), "status", "--porcelain", "--", "errors", "RESULT.md"],
                                capture_output=True, text=True, check=True).stdout
     assert st == ""  # and committed so
@@ -688,3 +692,55 @@ def test_an_agents_failed_run_or_merge_is_named(tmp_path, monkeypatch):
     got = errors.run_agents(tmp_path, None, ["error-analyst-trees"], {"error-analyst-trees": "error-analyst"})
     assert got == {"error-analyst-trees": "its run ended with exit 3 and its files could not be merged "
                                           "(.tsf/error-analyst-trees.log)"}
+
+
+# ---- interim choice (coordinator, 31.12 18:44): one lock per task, the state in RESULT.md
+
+
+def hold(t, command):
+    """Another tsf command holding the task's lock (as a second process would)."""
+    (t / ".tsf").mkdir(exist_ok=True)
+    lk = open(t / cli.TASK_LOCK, "a+")  # noqa: SIM115 -- held until the test closes it
+    errors.fcntl.flock(lk, errors.fcntl.LOCK_EX | errors.fcntl.LOCK_NB)
+    lk.truncate(0)
+    lk.write(command)
+    lk.flush()
+    return lk
+
+
+def test_while_the_error_analysis_runs_train_report_and_errors_refuse(tmp_path, monkeypatch, capsys):
+    t = finished(tmp_path)
+    was = (t / "RESULT.md").read_bytes()
+    lk = hold(t, "errors")
+    for call in (lambda: cli.train(t, None, argparse.Namespace()), lambda: errors.run(t, None),
+                 lambda: cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True))):
+        with pytest.raises(cli.Failed, match="`tsf errors` is already running in .*; follow it with `tsf status"):
+            call()
+    assert (t / "RESULT.md").read_bytes() == was
+    started = []
+    monkeypatch.setattr(cli, "start_background", lambda *a, **k: started.append(a))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False))
+    assert started == [] and "`tsf errors` is already running" in capsys.readouterr().err  # said here, not in a log
+    lk.close()
+    hold(t, "train").close()  # free again once it ends
+    assert errors.plan(t)
+
+
+def test_report_refuses_while_train_runs(tmp_path):
+    t = finished(tmp_path)
+    lk = hold(t, "train")
+    with pytest.raises(cli.Failed, match="`tsf train` is already running"):
+        cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True))
+    lk.close()
+
+
+def test_result_md_says_running_then_the_result(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    seen = []
+    real = errors.render
+    monkeypatch.setattr(errors, "render", lambda *a: seen.append((t / "RESULT.md").read_text()) or real(*a))
+    errors.run(t, None)
+    assert seen[0].rstrip("\n").splitlines()[-1].startswith("Error analysis: running (started ")
+    last = (t / "RESULT.md").read_text().rstrip("\n").splitlines()
+    assert last[-1].startswith(errors.RESULT_LINE) and not any("running" in x for x in last)

@@ -44,7 +44,8 @@ BRIEF_IN_REPO, BRIEF = "docs/stage/ANALYST.md", "ANALYST.md"  # the analyst's br
 SKILL_IN_TASK = f"{cli.KIT}/forecast-error-analysis"  # where the agents read it (their sandbox reads only the task)
 ANALYST, SUMMARY = "error-analyst", "error-summary"  # settings.yaml agents roles
 METRICS = {"mase", "mae", "rmse", "mape", "smape", "wape"}  # what fea_report.py recomputes (--stated-metric)
-RESULT_LINE = "Error analysis: errors/ERRORS.md"
+LINE_START = "Error analysis:"  # RESULT.md's line of this step: the result, or running, or failed
+RESULT_LINE = f"{LINE_START} errors/ERRORS.md"
 HISTORY = "errors/history_long.csv"  # data/history.csv in the pool's long form (id, target, timestamp, actual)
 
 
@@ -662,20 +663,21 @@ def summarise(t: Path, env: Path, data: dict) -> tuple:
             "own": {ch: [{**z, "zone": check.zone_of(z)} for z in zs or []] for ch, zs in s["own"].items()}}, ""
 
 
-def add_result_line(t: Path):
-    """RESULT.md as `tsf report` wrote it, byte for byte, then one line; a second run replaces the line it added itself
-    (the last one, and only that)."""
+def add_result_line(t: Path, state: str = ""):
+    """RESULT.md as `tsf report` wrote it, byte for byte, then one line: the analysis, or its `state` (running,
+    failed); a later call replaces the line it added itself (the last one, and only that)."""
     res = t / "RESULT.md"
     if not res.exists():
         return
     with open(res, newline="") as f:
         text = f.read()
-    if (i := text.rfind(f"\n{RESULT_LINE}")) >= 0 and "\n" not in text[i + 1:-1]:  # our own line, the last one
+    if (i := text.rfind(f"\n{LINE_START}")) >= 0 and "\n" not in text[i + 1:-1]:  # our own line, the last one
         text = text[:i + 1]
     text += "" if text.endswith("\n") or not text else "\n"
+    line = f"{LINE_START} {state}" if state else (f"{RESULT_LINE} (where each champion errs and what it may lack; "
+                                                  "hypotheses: errors/hypotheses.json).")
     with open(res, "w", newline="") as f:
-        f.write(f"{text}{RESULT_LINE} (where each champion errs and what it may lack; hypotheses: "
-                "errors/hypotheses.json).\n")
+        f.write(f"{text}{line}\n")
 
 
 def context(t: Path, chs: list) -> dict:
@@ -701,9 +703,9 @@ def plan(t: Path):
     return chs
 
 
-def restore(t: Path, start: str):
+def restore(t: Path, start: str, why: str):
     """errors/, the skill's copy and RESULT.md as they were at commit `start` (a step that failed half way leaves the
-    previous analysis, and RESULT.md never points to an ERRORS.md that is gone)."""
+    previous analysis, and RESULT.md never points to an ERRORS.md that is gone), RESULT.md's line saying `why`."""
     paths = [p for p in ("errors", SKILL_IN_TASK, "RESULT.md") if (t / p).exists() or not subprocess.run(
         cli.GIT + ["-C", str(t), "cat-file", "-e", f"HEAD:{p}"], check=False, capture_output=True).returncode]
     for p in paths:
@@ -711,6 +713,8 @@ def restore(t: Path, start: str):
         if not subprocess.run(cli.GIT + ["-C", str(t), "cat-file", "-e", f"{start}:{p}"], check=False,
                               capture_output=True).returncode:
             subprocess.run(cli.GIT + ["-C", str(t), "checkout", start, "--", p], check=True, capture_output=True)
+    kept = "the previous one is kept: errors/ERRORS.md" if (t / "errors/ERRORS.md").exists() else "none before it"
+    add_result_line(t, f"failed ({why}); {kept}; the log: `tsf status {t}`")
     if staged := [p for p in paths if (t / p).exists() or not subprocess.run(
             cli.GIT + ["-C", str(t), "ls-files", "--error-unmatch", p], check=False, capture_output=True).returncode]:
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
@@ -725,13 +729,16 @@ def run(t: Path, env: Path) -> bool:
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
     cli.migrate_agents(t)  # a task made before settings.yaml agents
     skill = skill_dir()
-    start = subprocess.run(cli.GIT + ["-C", str(t), "rev-parse", "HEAD"], capture_output=True, text=True,
-                           check=True).stdout.strip()
-    try:
-        work(t, env, chs, skill)
-    except BaseException:
-        restore(t, start)
-        raise
+    with cli.task_lock(t, "errors"):
+        start = subprocess.run(cli.GIT + ["-C", str(t), "rev-parse", "HEAD"], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M}; `tsf status {t}`)")
+        try:
+            work(t, env, chs, skill)
+        except BaseException as e:
+            restore(t, start, "stopped" if isinstance(e, KeyboardInterrupt | SystemExit) else
+                    " ".join(f"{type(e).__name__}: {e}".split())[:300])  # one line; the full text is in the log
+            raise
     return True
 
 

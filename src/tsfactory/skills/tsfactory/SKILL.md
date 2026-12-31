@@ -449,7 +449,8 @@ better than the simple forecasts, and how much the factory's best result is
 better than it (and, for an earlier task, whether its score reproduced).
 
 After the report, `tsf report` starts the error analysis in the background
-(`tsf errors DIR` runs it alone; `tsf status DIR` shows it running): an agent
+(`tsf errors DIR` runs it alone; `tsf status DIR` shows it running; while it
+runs, `tsf train` and `tsf report` on that task refuse, so wait for it): an agent
 per champion finds where it errs and what it may lack, and `errors/ERRORS.md`
 sums them up (`errors/hypotheses.json`: the hypotheses). It takes minutes and
 some agent spend per champion; settings.yaml `error_analysis` narrows the

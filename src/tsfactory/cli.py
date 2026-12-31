@@ -794,16 +794,38 @@ def cmd_train(a):
     sys.exit(1 if failed else 0)
 
 
+TASK_LOCK = ".tsf/train.lock"  # one of tsf train, report, errors at a time per task (its name: kept from before)
+
+
+@contextlib.contextmanager
+def task_lock(t: Path, command: str):
+    """Held while `command` changes the task (its git included); another one refuses, naming who holds it."""
+    (t / ".tsf").mkdir(exist_ok=True)
+    with open(t / TASK_LOCK, "a+") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lk.seek(0)
+            who = lk.read().strip() or "train"  # a lock of a tsf before this one: only train took it
+            raise Failed(f"`tsf {who}` is already running in {t}; follow it with `tsf status {t}`, then run "
+                         f"`tsf {command}` again") from None
+        lk.truncate(0)
+        lk.write(command)
+        lk.flush()
+        yield
+
+
+def lock_free(t: Path, command: str):
+    """Refuses (Failed) now if another command holds the task, before a background job is started for `command`."""
+    with task_lock(t, command):
+        pass
+
+
 def train(t: Path, env: Path, a) -> list:
     """Zero run of each family not run yet and one AutoHelix run per family, each starting once its zero run is done;
     returns the families whose run failed. One train at a time per task, in the background or not."""
     print(f"tsf {skill.release()}", flush=True)  # the version in the run's log: what a result was made with
-    (t / ".tsf").mkdir(exist_ok=True)
-    with open(t / ".tsf" / "train.lock", "w") as lk:
-        try:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Failed(f"`tsf train` is already running in {t}; follow it with `tsf status {t}`") from None
+    with task_lock(t, "train"):
         return train_locked(t, env, a)
 
 
@@ -1321,7 +1343,8 @@ def plan_of(results) -> tuple | None:
 def cmd_report(a):
     t = task(a.dir)
     try:
-        print(report(t))
+        with task_lock(t, "report"):
+            print(report(t))
     except NotAccepted:  # the error analysis runs then too: where the models err matters most
         errors_after_report(t, a)
         raise
@@ -1339,6 +1362,7 @@ def errors_after_report(t: Path, a):
         if getattr(a, "foreground", True):
             errors.run(t, ensure_env())
         else:
+            lock_free(t, "errors")
             start_background(argparse.Namespace(command="errors", dir=a.dir), t, ["errors", a.dir])
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
@@ -1732,6 +1756,7 @@ def main():
         if a.command == "errors" and not a.foreground:  # nothing to analyse: said here, not in a background log
             from tsfactory import errors
             errors.plan(task(a.dir))
+            lock_free(task(a.dir), "errors")
         if a.command in LONG and not a.foreground:
             start_background(a, Path(a.dir).resolve())
         else:

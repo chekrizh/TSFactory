@@ -33,6 +33,9 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks
   that no zone is lost and builds ERRORS.md and hypotheses.json from that and the analysts' files: every number is
   copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
+- One of `tsf train`, `tsf report`, `tsf errors` at a time per task (the lock `tsf train` already took,
+  .tsf/train.lock): another one refuses at once, naming the one that runs. RESULT.md's line of the step says
+  `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
 - Nothing that `tsf report` writes changes (RESULT.md gets one line at its end, its bytes kept). Nothing to analyse is
   said before the step goes to the background; a step that fails half way leaves the previous analysis and RESULT.md
   as they were. The analysts run no model (kit/forecast.py, validate.py, zero_run.py, forecast_new.py refuse to start
