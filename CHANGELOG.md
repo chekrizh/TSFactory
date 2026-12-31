@@ -10,8 +10,11 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   line in RESULT.md points to it), `errors/hypotheses.json` (every hypothesis, with the champions it belongs to) and
   `errors/<champion>/` (each champion's forecasts, the skill's report and its analyst's files).
 - Champions: each family's result, the free branches' best accepted step, the ensemble branch's result and the final
-  champion, without repeats, each on its own forecasts on the validation windows (never the task's output/pool.csv);
-  one without forecasts of its own (a blend start, a baseline) is validated once. settings.yaml
+  champion, without repeats, each on its own forecasts on the validation windows (never the task's output/pool.csv).
+  A blend without forecasts of its own (the pool's or D-wabi-TSF's blend, the ensemble branch's start) gets them from
+  its members' own, by its own rule (weights, mean or median, per step range), in seconds: validating it again would
+  refit every member (2-3 hours on favorita for its neural members). The stated-score check verifies it. A simple
+  baseline champion is validated once. settings.yaml
   `error_analysis: {champions: all}` (default), a list such as `{champions: [ensemble, trees]}`, or `false`.
 - The skill is [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis), pinned like AutoHelix:
   `src/tsfactory/FEA_VERSION` names its tag (v0.2.1) and its archive's sha256; `tsf setup` (or the first `tsf errors`)

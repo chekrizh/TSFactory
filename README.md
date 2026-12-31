@@ -187,7 +187,8 @@ Known limits:
   the branch configs (*.tmpl), STRATEGY.md, MENU.md, tricks/ (one card per option), DARTS_REFERENCE.md, passport
   check, tests, lock files
 - `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)
-- `src/tsfactory/errors.py`, `errors_check.py`: the error-analysis step and its checks; `FEA_VERSION`: the skill's pin
+- `src/tsfactory/errors.py`, `errors_check.py`, `errors_blend.py`: the error-analysis step, its checks, a blend's
+  validation forecasts from its members'; `FEA_VERSION`: the skill's pin
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
 - `docs/pipeline-stages.md`: how a run and a recipe are built
 - `docs/map.html`: the interactive map of the repository (generated with Interactive Map Builder)

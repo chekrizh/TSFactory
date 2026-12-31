@@ -250,3 +250,30 @@ def test_report_runs_the_step_also_when_not_accepted_and_still_fails(tmp_path, m
     with pytest.raises(cli.NotAccepted):
         cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True, parallel=False))
     assert ran == [t]
+
+
+def test_a_blend_champion_is_rebuilt_from_its_members_own_forecasts(tmp_path):
+    t = finished(tmp_path)
+    run = t / ".autohelix/runs/20261212-0404-trees-abcd"
+    pool(run / "iterations/007/observe/pipeline/output/pool.csv", level=5.0)
+    (t / "pool/members").mkdir(parents=True)
+    (t / "recipes/pool.yaml").write_text(yaml.safe_dump({"blend": [
+        {"recipe": "../pool/members/zero-trees-RF.yaml", "weight": 0.25},
+        {"recipe": "../pool/members/trees-abcd-i7.yaml", "weight": 0.75},
+        {"script": "../free_par/forecast.py", "weight": 0.5}]}))
+    own = {"free_par/forecast.py": t / "zero/statistical/runs/AutoTheta.pool.csv"}
+    spec = errors.blend_spec(t, {"recipe": t / "recipes/pool.yaml"}, own)
+    it7 = ".autohelix/runs/20261212-0404-trees-abcd/iterations/007/observe/pipeline/output/pool.csv"
+    assert spec["members"] == [["zero/trees/runs/RF.pool.csv", 0.25], [it7, 0.75],
+                               ["zero/statistical/runs/AutoTheta.pool.csv", 0.5]]
+    assert "has no forecasts of its own" in errors.blend_spec(t, {"recipe": t / "recipes/pool.yaml"}, {})
+    pd = pytest.importorskip("pandas")  # errors_blend.py runs in the task's environment
+    from tsfactory import errors_blend
+
+    two = {"members": [[str(t / "zero/trees/runs/RF.pool.csv"), 1], [str(t / it7), 3]]}
+    mean = errors_blend.blend(two)
+    assert list(mean.columns) == list(pd.read_csv(t / "zero/trees/runs/RF.pool.csv").columns)
+    assert mean["forecast"].tolist() == [4.0] * 4  # (1 * 1 + 3 * 5) / 4
+    assert errors_blend.blend({**two, "combine": "median"})["forecast"].tolist() == [5.0] * 4
+    seg = errors_blend.blend({**two, "by_horizon": [{"steps": [2, 2], "weights": [1, 0]}]})
+    assert seg.sort_values(["window", "step"])["forecast"].tolist() == [4.0, 1.0, 4.0, 1.0]

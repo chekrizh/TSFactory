@@ -4,7 +4,9 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
 1. Champions: each family's result, the free branches' best accepted steps, the ensemble branch's result and the final
    champion (champion/score.json), without repeats; settings.yaml `error_analysis: {champions: ...}` narrows them.
 2. Each champion's own forecasts on the validation windows (its pool.csv, kit/pool.py's members; never the task's
-   output/pool.csv, which holds the last validated recipe); a champion without one is validated once (kit/validate.py).
+   output/pool.csv, which holds the last validated recipe). A blend without one (a blend's start) is rebuilt from its
+   members' own by its rule (errors_blend.py: validating it would refit every member); another champion without one
+   (a baseline) is validated once (kit/validate.py).
 3. The skill's deterministic report (forecast-error-analysis, pinned in FEA_VERSION) on it, with the history and the
    champion's stated score: a score that does not reproduce stops that champion's analysis.
 4. One analyst agent per champion (an AutoHelix run, autohelix/error-analyst-<champion>/; settings.yaml agents role
@@ -20,6 +22,7 @@ import csv
 import fcntl
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -126,6 +129,41 @@ def code_of(t: Path, r: dict) -> dict:
     return {"RECIPE": str(rel), "code": f"its recipe {rel} (run by kit/forecast.py; kit/MENU.md explains it)"}
 
 
+def member_pool(t: Path, path: Path, own: dict) -> Path | None:
+    """A blend member's own pool.csv: a pool member by its name (kit/pool.py candidates: zero-<family>-<model>,
+    <run name>-<run id's last 4>-i<iteration>), a zero-run model's recipe, or a branch's result (its recipe or the
+    free branch's folder: `own`, its row's pool.csv)."""
+    rel = path.resolve().relative_to(t.resolve())
+    if rel.parts[:2] == ("pool", "members"):
+        name = rel.stem if rel.suffix == ".yaml" else rel.parent.name
+        if z := re.fullmatch(r"zero-([a-z]+)-(.+)", name):
+            p = t / "zero" / z[1] / "runs" / f"{z[2]}.pool.csv"
+        elif r := re.fullmatch(r"(.+)-([^-]{4})-i(\d+)", name):
+            p = next((d / "iterations" / f"{int(r[3]):03d}" / "observe/pipeline/output/pool.csv"
+                      for d in t.glob(f".autohelix/runs/*-{r[1]}-{r[2]}")), None)
+        else:
+            p = None
+        return p if p and p.exists() else None
+    if rel.parts[0] == "zero" and rel.parts[2:3] == ("recipes",):
+        p = t / "zero" / rel.parts[1] / "runs" / f"{rel.stem}.pool.csv"
+        return p if p.exists() else None
+    return own.get(str(rel))
+
+
+def blend_spec(t: Path, r: dict, own: dict):
+    """A blend champion's members' own pool.csv and its rule (errors_blend.py), or the reason it cannot be built."""
+    rec = yaml.safe_load(Path(r["recipe"]).read_text()) if r.get("recipe") else None
+    if not isinstance(rec, dict) or "blend" not in rec:
+        return None
+    members = []
+    for m in rec["blend"]:
+        path = Path(r["recipe"]).parent / (m.get("script") or m["recipe"])
+        if (p := member_pool(t, path, own)) is None:
+            return f"its blend member {m.get('script') or m['recipe']} has no forecasts of its own on the windows"
+        members.append([str(p.resolve().relative_to(t.resolve())), m["weight"]])  # run from the task folder
+    return {"members": members, "combine": rec.get("combine"), "by_horizon": rec.get("by_horizon")}
+
+
 def final_row(t: Path, rows: list):
     """The final champion (champion/score.json) as a row: one of `rows`, or the bar it fell back to."""
     try:
@@ -149,6 +187,11 @@ def champions(t: Path, names="all") -> list:
     fin = final_row(t, rows)
     if fin is not None and fin not in rows:
         rows.append(fin)
+    own = {}  # a branch's result by its code's path from the task folder: what a blend member names
+    for r in rows:
+        if (p := own_pool(r.get("results"))) and (r.get("recipe") or r.get("folder")):
+            own[str(Path(r["recipe"]).relative_to(t)) if r.get("recipe") else
+                f"{Path(r['folder']).relative_to(t)}/forecast.py"] = p
     out, seen = [], set()
     for r in rows:
         pool = own_pool(r.get("results"))
@@ -157,7 +200,8 @@ def champions(t: Path, names="all") -> list:
             continue
         seen.add(key)
         out.append({"name": r["family"], "where": r["where"], "score": r.get("in_sample", r["score"]),
-                    "final": r is fin, "pool": pool, **code_of(t, r)})
+                    "final": r is fin, "pool": pool, "blend": None if pool else blend_spec(t, r, own),
+                    **code_of(t, r)})
     return out
 
 
@@ -175,8 +219,16 @@ def long_history(t: Path, meta: dict, out: Path):
                 w.writerow([row[meta["id_column"]], c, row[meta["timestamp_column"]], row[c]])
 
 
+def blended_pool(t: Path, env: Path, c: dict, out: Path):
+    """A blend champion's pool.csv from its members' (errors_blend.py), in the task's environment."""
+    spec = out.parent / "blend.json"
+    spec.write_text(json.dumps(c["blend"], indent=1) + "\n")  # kept: which forecasts were blended, how
+    cli.sh("python", "-I", Path(__file__).with_name("errors_blend.py"), spec, out, cwd=t, env=cli.in_env(env))
+
+
 def validated_pool(t: Path, env: Path, c: dict) -> Path:
-    """kit/validate.py once on a champion that has no pool.csv of its own (a blend without an accepted step, a baseline)."""
+    """kit/validate.py once on a champion that has no pool.csv of its own and is no blend (a simple baseline, a
+    custom baseline without one)."""
     print(f"errors: {c['name']} has no forecasts of its own on the validation windows; validating it once", flush=True)
     cli.sh("python", f"{cli.KIT}/validate.py", cwd=t, env={
         **cli.in_env(env), "RECIPE": c.get("RECIPE", ""), **({"FORECAST": c["FORECAST"]} if "FORECAST" in c else {}),
@@ -188,7 +240,12 @@ def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
     """errors/<champion>/pool.csv and fea/ (the skill's report); the champion's status: reproduced or why not."""
     d = t / "errors" / c["name"]
     d.mkdir(parents=True)
-    shutil.copy(c["pool"] or validated_pool(t, env, c), d / "pool.csv")
+    if isinstance(c["blend"], str):
+        return {"reproduced": False, "why": f"no forecasts to analyse: {c['blend']}"}
+    if c["blend"]:
+        blended_pool(t, env, c, d / "pool.csv")
+    else:
+        shutil.copy(c["pool"] or validated_pool(t, env, c), d / "pool.csv")
     meta, metric = ctx["meta"], ctx["metric"]
     if metric.lower() not in METRICS:
         return {"reproduced": False, "why": f"the skill's report cannot recompute {metric}"}
@@ -463,7 +520,10 @@ def add_result_line(t: Path):
 
 def context(t: Path, chs: list) -> dict:
     meta = json.loads((t / "data/task.json").read_text())
-    w = windows(t / "errors" / chs[0]["name"] / "pool.csv")
+    pools = [p for c in chs if (p := t / "errors" / c["name"] / "pool.csv").exists()]
+    if not pools:
+        raise cli.Failed(f"{t}: no champion has forecasts to analyse (see above)")
+    w = windows(pools[0])
     line, gap = windows_text(w, meta)
     return {"meta": meta, "metric": meta.get("metric") or "MASE", "windows": line, "not_covered": gap}
 
