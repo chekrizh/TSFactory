@@ -187,6 +187,7 @@ def stand_ins(monkeypatch, t, broken=()):
 
     def run_agents(t_, env, configs, roles):
         calls.append((configs, roles))
+        assert errors.git(t_, "status", "--porcelain", "--untracked-files=no").stdout == ""  # AutoHelix refuses else
         for cfg in configs:
             if cfg == errors.SUMMARY:
                 names = sorted(p.parent.name for p in (t_ / "errors").glob("*/zones.csv")
@@ -791,6 +792,7 @@ def test_a_forms_own_champion_key_does_not_move_it(tmp_path, monkeypatch):
         fs = json.loads(f.read_text())
         fs[0]["champion"] = "LightGBM branch"  # an agent's extra key
         f.write_text(json.dumps(fs))
+        cli.commit(t, "the agent's files", "errors")  # as its run's merge would
         data["trees"]["forms"][0]["champion"] = "LightGBM branch"
         return data
 

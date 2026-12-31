@@ -847,6 +847,8 @@ def run(t: Path, env: Path) -> bool:
         start = git(t, "rev-parse", "HEAD").stdout.strip()
         also = tuple(p for p in ("pool", "recipes") if not git(t, "status", "--porcelain", "--", p).stdout)
         add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M}; `tsf status {t}`)")
+        if (t / "RESULT.md").exists():  # committed: AutoHelix starts no run on uncommitted tracked files
+            cli.commit(t, "Error analysis: running", "RESULT.md")
         done = []
 
         def put_back(why):
