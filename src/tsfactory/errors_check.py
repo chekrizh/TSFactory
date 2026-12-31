@@ -10,6 +10,7 @@ The rules are the stage brief's (forecast-error-analysis docs/stage/ANALYST.md):
 idea 3 forms of 3 different kinds (A-E), the two null forms, and on every form the oracle flag and "not checked on"."""
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -50,11 +51,11 @@ def zone_rows(zs: list) -> list:
 
 
 def number(v) -> bool:
+    """A finite number (nan and inf are not measurements)."""
     try:
-        float(v)
+        return math.isfinite(float(v))
     except (TypeError, ValueError):
         return False
-    return True
 
 
 def form_fields(x: dict) -> list:

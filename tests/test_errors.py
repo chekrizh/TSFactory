@@ -2,11 +2,8 @@
 and the summary's files, and ERRORS.md; the agents and the skill's report are stood in for (no model, no network)."""
 import argparse
 import csv
-import hashlib
-import io
 import json
 import re
-import tarfile
 import threading
 import time
 
@@ -56,37 +53,52 @@ def finished(tmp_path):
     return t
 
 
-def test_the_pin_is_a_tag_and_a_sha256_of_its_archive():
+def test_the_pin_is_a_tag_and_the_commit_it_names():
     tag, sha, repo = errors.pin()
     assert re.fullmatch(r"v\d+\.\d+\.\d+", tag)
-    assert re.fullmatch(r"[0-9a-f]{64}", sha)
+    assert re.fullmatch(r"[0-9a-f]{40}", sha)
     assert repo == "https://github.com/chekrizh/forecast-error-analysis"
 
 
-def archive(tmp_path, tag):
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, text in (("SKILL.md", "# the skill\n"), ("scripts/fea_report.py", "print(1)\n")):
-            data = text.encode()
-            info = tarfile.TarInfo(f"forecast-error-analysis-{tag[1:]}/skills/forecast-error-analysis/{name}")
-            info.size = len(data)
-            tf.addfile(info, io.BytesIO(data))
-    p = tmp_path / "a.tar.gz"
-    p.write_bytes(buf.getvalue())
-    return p, hashlib.sha256(buf.getvalue()).hexdigest()
+BRIEF_TEXT = ("# Analyst brief\nIn `<STAGE_DIR>`, to `<HISTORY_END>`: `<CHAMPION_DESCRIPTION>`, `<N_WINDOWS>` windows of "
+              "`<HORIZON>`, cuts `<CUTS>`.\n6. Budget: at most `<BUDGET>` forms.\n7. Known limit: "
+              "`<WHAT_THE_WINDOWS_DO_NOT_COVER>`.\nids: <ZONE>-F<n>, {\"id\": ...}\n")
 
 
-def test_the_skill_is_downloaded_once_and_only_with_the_pinned_sha256(tmp_path):
+def skill_repo(d):
+    """A repository laid out as forecast-error-analysis: the skill folder and its stage brief; its commit's sha."""
+    for name, text in (("skills/forecast-error-analysis/SKILL.md", "# the skill\n"),
+                       ("skills/forecast-error-analysis/scripts/fea_report.py", "print(1)\n"),
+                       ("docs/stage/ANALYST.md", BRIEF_TEXT)):
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(text)
+    git = [*cli.GIT, "-C", str(d)]
+    for step in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "skill"],
+                 ["config", "uploadpack.allowAnySHA1InWant", "true"]):  # GitHub serves any commit by its sha
+        errors.subprocess.run(git + step, check=True)
+    return errors.subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_the_skill_is_fetched_once_at_exactly_the_pinned_commit(tmp_path, monkeypatch):
+    sha = skill_repo(tmp_path / "repo")
     tag = errors.pin()[0]
-    arc, sha = archive(tmp_path, tag)
-    with pytest.raises(cli.Failed, match="sha256"):
-        errors.skill_dir(url=arc.as_uri(), sha="0" * 64, root=tmp_path / "cache")
+    monkeypatch.setattr(errors, "pin", lambda: (tag, "0" * 40, "unused"))
+    with pytest.raises(cli.Failed, match="could not be fetched"):
+        errors.skill_dir(repo=str(tmp_path / "repo"), root=tmp_path / "cache")
     assert not (tmp_path / "cache/skills" / f"forecast-error-analysis-{tag}").exists()
-    d = errors.skill_dir(url=arc.as_uri(), sha=sha, root=tmp_path / "cache")
+    monkeypatch.setattr(errors, "pin", lambda: (tag, sha, "unused"))
+    d = errors.skill_dir(repo=str(tmp_path / "repo"), root=tmp_path / "cache")
     assert d == tmp_path / "cache/skills" / f"forecast-error-analysis-{tag}"
     assert (d / "SKILL.md").read_text() == "# the skill\n" and (d / "scripts/fea_report.py").exists()
-    arc.unlink()  # a second call reuses it
-    assert errors.skill_dir(url=arc.as_uri(), sha=sha, root=tmp_path / "cache") == d
+    assert (d / "ANALYST.md").read_text() == BRIEF_TEXT and not (d / ".git").exists()
+    errors.shutil.rmtree(tmp_path / "repo")  # a second call reuses it
+    assert errors.skill_dir(repo=str(tmp_path / "repo"), root=tmp_path / "cache") == d
+
+
+def test_an_unreachable_host_is_said_plainly(tmp_path, monkeypatch):
+    monkeypatch.setattr(errors, "pin", lambda: ("v0.0.1", "0" * 40, "unused"))
+    with pytest.raises(cli.Failed, match="is the network up, is the host reachable"):
+        errors.skill_dir(repo="https://localhost:1/none.git", root=tmp_path / "cache")
 
 
 def test_champions_are_every_result_on_its_own_forecasts(tmp_path):
@@ -185,10 +197,15 @@ def stand_ins(monkeypatch, t, broken=()):
                 name = cfg[len(errors.ANALYST) + 1:]
                 analysis(t_ / "errors" / name, kinds="AAB" if name in broken else "ABD")
         cli.commit(t_, "agents", "errors")
+        return {}  # every run ended cleanly
 
     monkeypatch.setattr(errors, "fea", fea)
     monkeypatch.setattr(errors, "run_agents", run_agents)
-    monkeypatch.setattr(errors, "skill_dir", lambda: t / "kit")  # any folder: copied into the task
+    skill = t / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("# the skill\n")
+    (skill / "ANALYST.md").write_text(BRIEF_TEXT)
+    monkeypatch.setattr(errors, "skill_dir", lambda: skill)  # copied into the task
     return calls
 
 
@@ -206,8 +223,8 @@ def test_the_step_writes_errors_and_leaves_the_report_as_it_was(tmp_path, monkey
     after = frozen(t)
     res = after.pop(errors.Path("RESULT.md")).decode()
     was = before.pop(errors.Path("RESULT.md")).decode()
-    assert was.endswith("\n") and res.startswith(was + "\n" + errors.RESULT_LINE)  # its bytes, then the line
-    assert res.count("\n", len(was)) == 2
+    assert was.endswith("\n") and res.startswith(was + errors.RESULT_LINE)  # its bytes, then one line
+    assert res.count("\n", len(was)) == 1
     assert after == before  # champion/ and score.json byte for byte
     assert calls[0][1] == {"error-analyst-statistical": "error-analyst", "error-analyst-trees": "error-analyst"}
     md = (t / "errors/ERRORS.md").read_text()
@@ -380,6 +397,13 @@ def test_the_score_is_checked_by_the_factorys_metric_code_with_its_window_weight
     assert st["reproduced"] is False and "its pool.csv gives 2.5" in st["why"]  # no tolerance beyond 6 decimals
 
 
+def test_a_task_trained_with_an_older_kit_is_scored_by_the_factorys_code(tmp_path, python_here):
+    p = scored_task(tmp_path)
+    (tmp_path / "kit").mkdir(exist_ok=True)
+    (tmp_path / "kit/pool.py").write_text("class Pool:\n    pass\n")  # a kit from before Pool.mean (favorita, 13.12)
+    assert errors.factory_score(tmp_path, None, p) == 2.0
+
+
 def test_a_metric_the_skill_cannot_recompute_is_checked_by_the_factory_alone(tmp_path, python_here):
     t = tmp_path / "t"
     p = scored_task(t, metric="RMSSE")
@@ -398,6 +422,7 @@ def test_the_skill_checks_the_score_second_where_it_can_with_six_decimals(tmp_pa
     argv = json.loads((t / "errors/trees/argv.json").read_text())
     assert argv[argv.index("--stated-score") + 1] == "2.000000" and argv[argv.index("--stated-metric") + 1] == "mae"
     assert argv[argv.index("--history") + 1].endswith("h.csv") and "--quiet" in argv
+    assert "--model-inputs" not in argv  # pool.csv has no input columns: the flag had no effect
 
 
 def test_no_champion_reproduced_is_a_report_not_a_crash(tmp_path, monkeypatch):
@@ -538,7 +563,7 @@ def test_result_md_keeps_its_bytes_and_a_rerun_replaces_only_its_own_line(tmp_pa
     (tmp_path / "RESULT.md").write_bytes(b"# R\r\nline\x0cform \xe2\x80\xa8 sep\n")
     errors.add_result_line(tmp_path)
     once = (tmp_path / "RESULT.md").read_bytes()
-    assert once.startswith(b"# R\r\nline\x0cform \xe2\x80\xa8 sep\n\n" + errors.RESULT_LINE.encode())
+    assert once.startswith(b"# R\r\nline\x0cform \xe2\x80\xa8 sep\n" + errors.RESULT_LINE.encode())
     errors.add_result_line(tmp_path)
     assert (tmp_path / "RESULT.md").read_bytes() == once
 
@@ -577,3 +602,82 @@ def test_report_lines_come_from_report_json_and_skip_what_it_lacks(tmp_path):
         {"origin": "2020-01-11", "mase": 0.5}]}}))
     assert errors.report_lines(tmp_path / "report.json") == ["MASE per validation window: 2020-01-11 0.50."]
     assert errors.report_lines(tmp_path / "missing.json") == []
+
+
+# ---- the review's deviations and risks Vlad approved (31.12 18:03)
+
+
+def test_the_analysts_brief_is_the_pinned_skills_own_filled_in(tmp_path):
+    t = tmp_path
+    (t / errors.SKILL_IN_TASK).mkdir(parents=True)
+    (t / errors.SKILL_IN_TASK / errors.BRIEF).write_text(BRIEF_TEXT)
+    ctx = {"meta": {"history_end": "2020-01-22", "horizon": 2}, "not_covered": "no window covers Dec.",
+           "w": {"n": 2, "cuts": ["2020-01-10", "2020-01-20"]}}
+    b = errors.brief(t, {"code": "its recipe recipes/trees.yaml"}, ctx)
+    assert "  In `this task folder`, to `2020-01-22`: `its recipe recipes/trees.yaml`, `2` windows of `2`, cuts " \
+           "`2020-01-10, 2020-01-20`." in b and "no window covers Dec." in b and '{"id": ...}' in b
+    assert "<BUDGET>" not in b and "no budget is set here" in b
+    (t / errors.SKILL_IN_TASK / errors.BRIEF).write_text(BRIEF_TEXT + "8. <NEW_THING>\n")
+    with pytest.raises(cli.Failed, match="<NEW_THING>"):
+        errors.brief(t, {"code": "x"}, ctx)
+
+
+def test_a_step_that_fails_half_way_leaves_the_previous_analysis(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    errors.run(t, None)
+    before = {p: (t / p).read_bytes() for p in ("errors/ERRORS.md", "RESULT.md")}
+
+    def boom(*a):
+        raise RuntimeError("half way")
+
+    monkeypatch.setattr(errors, "render", boom)
+    with pytest.raises(RuntimeError):
+        errors.run(t, None)
+    assert {p: (t / p).read_bytes() for p in before} == before
+    st = errors.subprocess.run(cli.GIT + ["-C", str(t), "status", "--porcelain", "--", "errors", "RESULT.md"],
+                               capture_output=True, text=True, check=True).stdout
+    assert st == ""  # and committed so
+
+
+def test_the_long_history_stays_for_the_analysts(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    errors.run(t, None)
+    assert (t / errors.HISTORY).read_text().startswith("id,target,timestamp,actual\n")
+    assert "errors/history_long.csv" in (cli.RECIPE / "config.error-analyst.yaml.tmpl").read_text()
+
+
+def test_agent_text_cannot_break_the_tables_and_nan_is_no_number():
+    assert errors.cell("a | b\nc") == "a \\| b c"
+    assert not check.number("nan") and not check.number("inf") and check.number("0.3")
+
+
+def test_the_final_champion_is_found_by_family_and_source_and_a_stale_report_is_refused(tmp_path):
+    t = finished(tmp_path)
+    s = json.loads((t / "champion/score.json").read_text())
+    rows = [{"family": s["family"], "source": s["source"], "score": s["valid_score"], "where": "renamed"}]
+    assert errors.final_row(t, rows) is rows[0]  # not by its text
+    rows[0]["score"] = s["valid_score"] / 2  # trained again after the report
+    with pytest.raises(cli.Failed, match="run `tsf report` again first"):
+        errors.final_row(t, rows)
+
+
+def test_nothing_to_analyse_is_said_here_before_the_background(tmp_path, monkeypatch, capsys):
+    t = finished(tmp_path)
+    monkeypatch.setattr(errors.task_settings, "load", lambda t_: {"error_analysis": {"champions": ["neural"]}})
+    started = []
+    monkeypatch.setattr(cli, "start_background", lambda *a, **k: started.append(a))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, one_by_one=False))
+    assert started == [] and "no champion to analyse" in capsys.readouterr().err
+    (t / "champion/score.json").unlink()
+    with pytest.raises(cli.Failed, match="no champion yet"):
+        errors.plan(t)
+
+
+def test_an_agents_failed_run_or_merge_is_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "autohelix_run", lambda *a, **k: 3)
+    monkeypatch.setattr(cli, "merge_run", lambda *a: 1)
+    got = errors.run_agents(tmp_path, None, ["error-analyst-trees"], {"error-analyst-trees": "error-analyst"}, True)
+    assert got == {"error-analyst-trees": "its run ended with exit 3 and its files could not be merged "
+                                          "(.tsf/error-analyst-trees.log)"}

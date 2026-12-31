@@ -1,52 +1,29 @@
 goal: |
   Error analysis of one champion of this forecasting task: {champion} ({where}), {metric} {score} on the
   validation windows (lower is better). Where and why is it wrong, and what could the model be given that it lacks?
-  Read kit/forecast-error-analysis/SKILL.md first and follow it (its examples are in the same folder).
-  Work alone: do not read other champions' folders in errors/, other runs or notes. Nothing after {history_end} (the end
-  of the history) exists here: the forecast that matters lies after it.
+  Your brief is the skill's own stage brief below (forecast-error-analysis, the pinned version), filled in for this
+  task. Its folders are here: the stage folder and `task/` are this task folder (REQUEST.md, PREP.md, data/, kit/);
+  `inputs/champion.valid.pool.csv` is errors/{name}/pool.csv; `inputs/champion.valid.json` is the score above;
+  `skill/` is kit/forecast-error-analysis/; `analysis/` is errors/{name}/, the only folder you may write.
 
-  Inputs
-  - REQUEST.md (what was asked), PREP.md (data decisions), data/ (task.json: the columns and which are known ahead;
-    history.csv to {history_end}).
-  - The champion: {code}.
-  - errors/{name}/pool.csv: its forecast and actual for every window, series and step: {windows}.
-  - errors/{name}/fea/ (report.md, report.json, worst_points.csv): the skill's report on that file, already run with
-    the history; it reproduced the stated score. Its script is kit/forecast-error-analysis/scripts/fea_report.py
-    (`python -I <script> ...`) if you need other options; write its output only under errors/{name}/.
+  ----- the skill's brief (docs/stage/ANALYST.md) -----
+{brief}
+  ----- end of the brief -----
 
-  The stage (rules fixed in advance by the task's owner)
-  1. Measure: read the report above (beat 1 of the skill).
-  2. Find zones: conditions computable from data known at forecast time (plus public calendars and knowledge) where
-     the champion errs. Two sources: from the errors (cases you see) and from knowledge (an event or link the model
-     does not get). You may look at the actuals in the validation windows, e.g. to notice an event, and search open
-     sources on the web; leakage is guarded at the forms.
-  3. Measure each zone: share of rows, share of scaled error, lift, direction, per window, against random sets of the
-     same size. No cut-off by share: every zone goes on, ordered by its share of the error.
-  4. One idea per zone in the form "the model does not know X". A fitted multiplier or shift is tuning, not an idea.
-  5. Forms: per idea 3 forms of 3 different kinds. Kinds: A a new known-ahead column fed to the model; B a
-     post-correction of the forecast, keyed to the event; C a history change (cleaning or marking); D external data;
-     E model structure. Prefer A as one form of each idea (a dense numeric column rather than many sparse flags). Each
-     form is a precise spec an executor can implement without guessing. For external data say whether it is known at
-     the forecast date; a form that uses realised values where the real thing would be a forecast is an oracle
-     (oracle: true) and cannot pass. Plus two null forms: NULL-1 = a random noise column (kind A); NULL-2 = the
-     strongest calendar column of your forms on shuffled dates (kind A); their zone is "NULL".
-  6. Known limit of the windows: {not_covered} For every form that touches dates outside the validation span, write
-     the dates in its not_checked_on. Do not change the windows.
-
-  Output: exactly these files in errors/{name}/ (nothing else is kept)
-  - ANALYSIS.md: what you did, the zones with their numbers, the ideas, the predictions (written before any run), the
-    choices you made alone.
-  - zones.csv: one row per zone with the measured numbers. Columns at least: zone (a short upper-case name, used in
-    the form ids), condition, idea, direction, share_rows, share_scaled_err, lift, n_windows (shares as fractions,
-    0.29 for 29%); more columns are welcome (rows, zone_mase, lift_by_window, ...).
-  - forms.json: a list of forms, each {"id": "<ZONE>-F<n>" | "NULL-1" | "NULL-2", "zone", "kind" (A-E), "idea",
-    "spec" (precise), "external_data" (null or what and from where), "oracle" (true/false), "not_checked_on" (dates,
-    or null)}.
-  After your turn a check (code) reads these files: if it fails, you get its text and one more turn to fix them.
-
-  Do not run any forecasting model (no kit/validate.py, no forecast.py, no training). Do not install packages: the
-  environment is prebuilt. Put multi-statement Python in a file and run one command per shell call (no `;` or `&&`
-  chains): your commands run in a sandbox that asks approval for compound commands, and nobody answers.
+  What this task adds to the brief
+  - Step 1 is done: errors/{name}/fea/ (report.md, report.json, worst_points.csv) is the skill's report on the pool,
+    run with the history (errors/history_long.csv: the task's history in the pool's long form, id, target,
+    timestamp, actual) and its stated score reproduced. Rerun the script (`python -I <script> ...`) only if you need
+    other options, and write its output only under errors/{name}/.
+  - The champion's code: {code}.
+  - zones.csv columns at least: zone (a short upper-case name, used in the form ids), condition, idea, direction,
+    share_rows, share_scaled_err, lift, n_windows (shares as fractions, 0.29 for 29%); more columns are welcome. The
+    two null forms' zone is "NULL". not_checked_on is a field of the form (dates, or null).
+  - After your turn a check (code) reads these files: if it fails, you get its text and one more turn to fix them.
+  - Your shell runs no model (kit/forecast.py, validate.py and the like refuse to start) and cannot read the other
+    champions' folders in errors/. Do not install packages: the environment is prebuilt. Put multi-statement Python
+    in a file and run one command per shell call (no `;` or `&&` chains): your commands run in a sandbox that asks
+    approval for compound commands, and nobody answers.
 
 scope:
   editable: [errors/{name}/]

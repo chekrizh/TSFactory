@@ -24,12 +24,11 @@ import datetime
 import fcntl
 import hashlib
 import json
+import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import threading
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,61 +39,59 @@ from tsfactory import errors_check as check
 from tsfactory.recipe import settings as task_settings
 
 PIN = cli.PKG / "FEA_VERSION"
-SKILL_IN_ARCHIVE = "skills/forecast-error-analysis"  # the skill's folder in the repository
+SKILL_IN_REPO = "skills/forecast-error-analysis"  # the skill's folder in its repository
+BRIEF_IN_REPO, BRIEF = "docs/stage/ANALYST.md", "ANALYST.md"  # the analyst's brief there; beside SKILL.md here
 SKILL_IN_TASK = f"{cli.KIT}/forecast-error-analysis"  # where the agents read it (their sandbox reads only the task)
 ANALYST, SUMMARY = "error-analyst", "error-summary"  # settings.yaml agents roles
 METRICS = {"mase", "mae", "rmse", "mape", "smape", "wape"}  # what fea_report.py recomputes (--stated-metric)
 RESULT_LINE = "Error analysis: errors/ERRORS.md"
+HISTORY = "errors/history_long.csv"  # data/history.csv in the pool's long form (id, target, timestamp, actual)
 
 
 # ---- the skill, pinned
 
 
 def pin() -> tuple:
-    """(tag, sha256 of GitHub's archive of it, repository URL) from FEA_VERSION's first two lines."""
+    """(tag, the commit it names, repository URL) from FEA_VERSION's first two lines."""
     lines = PIN.read_text().splitlines()
     tag, sha = lines[0].split()
     return tag, sha, lines[1].strip()
 
 
-def skill_dir(url: str | None = None, sha: str | None = None, root: Path | None = None) -> Path:
-    """The pinned skill's folder in the tsfactory cache, downloaded once from its GitHub archive (or `url`) and
-    refused when the archive's sha256 is not the pinned one."""
-    tag, want, repo = pin()
-    want = sha or want
+def skill_dir(repo: str | None = None, root: Path | None = None) -> Path:
+    """The pinned skill's folder in the tsfactory cache (SKILL.md, scripts/, ...; its stage brief as ANALYST.md),
+    fetched once by git at exactly the pinned commit (git checks every object against its hash)."""
+    tag, sha, url = pin()
     root = root or cli.cache_root()
     d = root / "skills" / f"forecast-error-analysis-{tag}"
-    if (d / "SKILL.md").exists():
+    if (d / "SKILL.md").exists() and (d / BRIEF).exists():
         return d
     d.parent.mkdir(parents=True, exist_ok=True)
     with open(d.parent / f"{d.name}.lock", "w") as lk:  # two tsf commands at once: the second waits, then reuses
         fcntl.flock(lk, fcntl.LOCK_EX)
-        if not (d / "SKILL.md").exists():
-            fetch(url or f"{repo}/archive/refs/tags/{tag}.tar.gz", want, d)
+        if not ((d / "SKILL.md").exists() and (d / BRIEF).exists()):
+            fetch(repo or url, sha, d)
     return d
 
 
-def fetch(url: str, sha: str, d: Path):
+def fetch(repo: str, sha: str, d: Path):
     with tempfile.TemporaryDirectory() as tmp:
-        arc = Path(tmp) / "skill.tar.gz"
-        try:
-            # timeout: seconds with no byte from the server (a stalled network), not the whole download: a stall fails
-            # `tsf setup` with this message instead of hanging it; two minutes is long for one ~1 MB archive's packets
-            with urllib.request.urlopen(url, timeout=120) as r:  # the pinned archive (a test: a file)
-                arc.write_bytes(r.read())
-        except OSError as e:
-            raise cli.Failed(f"the error-analysis skill could not be downloaded from {url}: {e}") from None
-        got = hashlib.sha256(arc.read_bytes()).hexdigest()
-        if got != sha:
-            raise cli.Failed(f"the error-analysis skill's archive {url} has sha256 {got}, FEA_VERSION pins {sha}: "
-                             "not installed")
-        with tarfile.open(arc) as tf:
-            tf.extractall(Path(tmp) / "x", filter="data")
-        src = next((Path(tmp) / "x").glob(f"*/{SKILL_IN_ARCHIVE}"), None)
-        if src is None or not (src / "SKILL.md").exists():
-            raise cli.Failed(f"the archive {url} has no {SKILL_IN_ARCHIVE}/SKILL.md")
+        # http.lowSpeed*: a stalled network (under 1 byte/s for two minutes) fails with the message below instead of
+        # hanging `tsf setup`; a working one sends this ~1 MB repository in seconds
+        git = [*cli.GIT, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", "-C", tmp]
+        steps = (["init", "-q"], ["fetch", "-q", "--depth", "1", repo, sha], ["checkout", "-q", "FETCH_HEAD"])
+        for step in steps:
+            r = subprocess.run(git + step, capture_output=True, text=True, check=False)
+            if r.returncode:
+                raise cli.Failed(f"the error-analysis skill could not be fetched from {repo} at {sha} (is the network "
+                                 f"up, is the host reachable?): git {step[0]}: {r.stderr.strip()}")
+        got = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        src, brief = Path(tmp) / SKILL_IN_REPO, Path(tmp) / BRIEF_IN_REPO
+        if got != sha or not (src / "SKILL.md").exists() or not brief.exists():
+            raise cli.Failed(f"{repo} at {sha} has no {SKILL_IN_REPO}/SKILL.md or {BRIEF_IN_REPO}: not installed")
         shutil.rmtree(d, ignore_errors=True)
-        shutil.copytree(src, d, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(src, d, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+        shutil.copy(brief, d / BRIEF)
 
 
 # ---- which champions
@@ -152,12 +149,16 @@ def blend_pool(t: Path, r: dict):
 
 
 def final_row(t: Path, rows: list):
-    """The final champion (champion/score.json) as a row: one of `rows`, or the bar it fell back to."""
+    """The final champion (champion/score.json) as a row: one of `rows` by its family and source (not by its text), or
+    the bar it fell back to. One whose score is not the row's any more (trained again after the report) is refused."""
     try:
         s = json.loads((t / "champion/score.json").read_text())
     except (OSError, ValueError):
         return None
-    if mine := next((r for r in rows if r["where"] == s.get("from")), None):
+    if mine := next((r for r in rows if (r["family"], r.get("source")) == (s.get("family"), s.get("source"))), None):
+        if round(float(mine.get("in_sample", mine["score"])), 6) != round(float(s["valid_score"]), 6):
+            raise cli.Failed(f"champion/ ({s['family']} {s['valid_score']}) is older than the results "
+                             f"({mine['family']} {mine.get('in_sample', mine['score'])}): run `tsf report` again first")
         return mine
     if s.get("source") == "custom":
         return {**cli.custom_row(t), "family": "custom-baseline"}
@@ -257,10 +258,11 @@ def validated_pool(t: Path, env: Path, c: dict) -> Path:
 
 
 def factory_score(t: Path, env: Path, pool: Path):
-    """The score of pool.csv by the factory's own code (errors_score.py: the task's kit/pool.py, so its kit/metrics.py,
-    with validate.py's averaging over series and windows and its window weights), or why it cannot be computed."""
-    kit = t / cli.KIT if (t / cli.KIT / "pool.py").exists() else cli.RECIPE  # the code that scored the task
-    r = subprocess.run(["python", "-I", str(Path(__file__).with_name("errors_score.py")), str(kit), str(pool)], cwd=t,
+    """The score of pool.csv by the factory's own code (errors_score.py: this tsfactory's kit/pool.py and metrics.py,
+    validate.py's averaging over series and windows with its window weights), or why it cannot be computed. Not the
+    task's kit copy: a task trained by an older tsfactory has an older pool.py (no Pool.mean)."""
+    r = subprocess.run(["python", "-I", str(Path(__file__).with_name("errors_score.py")), str(cli.RECIPE), str(pool)],
+                       cwd=t,
                        env=cli.in_env(env), capture_output=True, text=True, check=False)
     if r.returncode:
         return (r.stderr or r.stdout).strip().splitlines()[-1:] or ["errors_score.py failed"]
@@ -289,7 +291,7 @@ def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
     d.mkdir(parents=True)
     if why := champion_pool(t, env, c, d / "pool.csv"):
         return {"reproduced": False, "why": f"no forecasts to analyse: {why}"}
-    meta, metric = ctx["meta"], ctx["metric"]
+    metric = ctx["metric"]
     got = factory_score(t, env, d / "pool.csv")
     if isinstance(got, list):
         return {"reproduced": False, "why": f"its score cannot be recomputed from its pool.csv: {got[0]}"}
@@ -301,7 +303,6 @@ def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
            "id", "target", "--history", ctx["history"], "--history-date", "timestamp", "--history-value", "actual",
            "--quiet"]
     cmd += ["--stated-score", f"{float(c['score']):.6f}", "--stated-metric", metric.lower()] if skill_checks else []
-    cmd += ["--model-inputs", ",".join(meta["known_dynamic_columns"])] if meta.get("known_dynamic_columns") else []
     with open(d / "fea.log", "w") as log:  # the skill's output, kept beside its report
         r = subprocess.run([str(x) for x in cmd], cwd=t, env=cli.in_env(env), stdout=log, stderr=subprocess.STDOUT,
                            check=False)
@@ -353,7 +354,7 @@ def windows(pool: Path, freq: str) -> dict:
             cuts.add(row["cut"])
             stamps.add(row["timestamp"])
     have = covered_months(stamps, freq)
-    return {"n": len(cuts), "first": min(stamps)[:10], "last": max(stamps)[:10],
+    return {"n": len(cuts), "first": min(stamps)[:10], "last": max(stamps)[:10], "cuts": sorted(x[:10] for x in cuts),
             "missing_months": [MONTHS[m - 1] for m in range(1, 13) if m not in have]}
 
 
@@ -388,19 +389,39 @@ def agent_block(t: Path, others=None) -> dict:
             "extra_args": f"  extra_args: {json.dumps(args)}\n" if ag["cli"] == "claude-code" else ""}
 
 
-def write_config(t: Path, config: str, tmpl: str, others=None, **values):
+PLACEHOLDERS = ("<STAGE_DIR>", "<HISTORY_END>", "<CHAMPION_DESCRIPTION>", "<N_WINDOWS>", "<HORIZON>", "<CUTS>",
+                "<BUDGET>", "<WHAT_THE_WINDOWS_DO_NOT_COVER>")  # what the skill's ANALYST.md leaves to the stage
+
+
+def brief(t: Path, c: dict, ctx: dict) -> str:
+    """The skill's own analyst brief (ANALYST.md of the pinned version) with its placeholders filled for this champion,
+    indented for the config's goal. A placeholder the factory does not know (a newer brief) stops the step."""
+    text = (t / SKILL_IN_TASK / BRIEF).read_text()
+    meta, w = ctx["meta"], ctx["w"]
+    fill = dict(zip(PLACEHOLDERS, ("this task folder", meta["history_end"], c["code"], str(w["n"]),
+                                   str(meta["horizon"]), ", ".join(w["cuts"]),
+                                   "as many as the zones need (no budget is set here)", ctx["not_covered"])))
+    for k, v in fill.items():
+        text = text.replace(k, v)
+    if left := sorted(set(re.findall(r"<[A-Z][A-Z_]+>", text)) - {"<ZONE>"}):  # <ZONE>: the form ids' pattern
+        raise cli.Failed(f"the skill's {BRIEF} has placeholders the factory does not fill: {', '.join(left)}")
+    return "\n".join(f"  {x}" if x else "" for x in text.splitlines())
+
+
+def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values):
     d = t / "autohelix" / config
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
-    (d / "config.yaml").write_text(cli.render(cli.RECIPE / tmpl, **values, **agent_block(t, others)))
+    out = cli.render(cli.RECIPE / tmpl, **values, **agent_block(t, others))
+    (d / "config.yaml").write_text(out.replace("{brief}", text))  # last: the brief's own braces stay as they are
     shutil.copy(Path(check.__file__), d / "check.py")  # $AUTOHELIX_EXPERIMENT/check.py
 
 
-def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -> None:
+def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -> dict:
     """One AutoHelix run per config (2 iterations: the work, and one retry with the check's text; it stops once the
     check passes), landing manually and merged when it ends, as the branches are (cli.branches)."""
     if not configs:  # no champion reproduced: nothing to run
-        return
+        return {}
     a = argparse.Namespace(command="errors", iterations=2, time=None, cost=None)
     lock = threading.Lock()
 
@@ -408,14 +429,16 @@ def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -
         run = {}
         log = t / ".tsf" / f"{config}.log"
         with open(log, "w") as lg:
-            cli.autohelix_run(t, env, config, a, land_manual=True, log=lg, lock=lock, run=run, role=roles[config],
-                              no_report=True)
+            code = cli.autohelix_run(t, env, config, a, land_manual=True, log=lg, lock=lock, run=run,
+                                     role=roles[config], no_report=True)
         with lock:
-            cli.merge_run(t, config, run.get("dir"))
+            merged = cli.merge_run(t, config, run.get("dir"))
+        return " and ".join(x for x in (f"its run ended with exit {code}" if code else "",
+                                        "its files could not be merged" if merged else "") if x)
 
     (t / ".tsf").mkdir(exist_ok=True)
     with ThreadPoolExecutor(len(configs) if parallel else 1) as ex:
-        list(ex.map(one, configs))
+        return {c: f"{why} (.tsf/{c}.log)" for c, why in zip(configs, ex.map(one, configs)) if why}
 
 
 # ---- ERRORS.md and hypotheses.json
@@ -425,16 +448,21 @@ def pct(v) -> str:
     return f"{float(v):.0%}"
 
 
+def cell(v) -> str:
+    """An agent's text as one Markdown table cell (or list line): no line breaks, no column bars."""
+    return " ".join(str(v).split()).replace("|", "\\|")
+
+
 def per(items: list, key: str, fmt=str, sep=" ") -> str:
     """'ensemble 29%, trees 31%' for (champion, zone row) pairs; the bare value when there is one."""
-    vals = [(ch, fmt(z.get(key, ""))) for ch, z in items]
+    vals = [(ch, cell(fmt(z.get(key, "")))) for ch, z in items]
     return vals[0][1] if len(vals) == 1 else ", ".join(f"{ch}{sep}{v}" for ch, v in vals)
 
 
 def forms_cell(fs: list, multi: bool) -> tuple:
     """(forms (kind), external data, oracle) cells for (champion, form) pairs."""
     def name(ch, f):
-        return (f"{ch}: " if multi else "") + f["id"]
+        return (f"{ch}: " if multi else "") + cell(f["id"])
     lab = [f"{name(ch, f)} ({f['kind']})" for ch, f in fs]
     ext = [name(ch, f) for ch, f in fs if f.get("external_data")]
     orc = [name(ch, f) for ch, f in fs if f.get("oracle")]
@@ -448,13 +476,13 @@ def zone_tables(groups: list, data: dict) -> list:
            "|---|---|---|---|---|---|"]
     for i, (name, seen, members) in enumerate(groups, 1):
         zs = [(ch, data[ch]["zones"][z]) for ch, z in members]
-        err.append(f"| {i} | {name} | {per(zs, 'share_scaled_err', pct)} | {per(zs, 'lift')} | "
-                   f"{per(zs, 'n_windows')} | {seen} |")
+        err.append(f"| {i} | {cell(name)} | {per(zs, 'share_scaled_err', pct)} | {per(zs, 'lift')} | "
+                   f"{per(zs, 'n_windows')} | {cell(seen)} |")
         fs = [(ch, f) for ch, z in members for f in data[ch]["forms"] if f["zone"] == z]
         chs = sorted({ch for ch, _ in members})
         cells = forms_cell(fs, len(chs) > 1)
         idea = per(zs, "idea", sep=": ")
-        hyp.append(f"| {name} | {idea} | {cells[0]} | {', '.join(chs)} | {cells[1]} | {cells[2]} |")
+        hyp.append(f"| {cell(name)} | {idea} | {cells[0]} | {', '.join(chs)} | {cells[1]} | {cells[2]} |")
     return err, hyp
 
 
@@ -550,7 +578,7 @@ def champion_section(t: Path, c: dict, data: dict, ctx: dict) -> list:
     md += report_lines(t / "errors" / c["name"] / "fea/report.json")
     if c["name"] not in data:
         return md + ["", f"Analysis {c['analysis']}: {c['why']}", ""]
-    nuances = [f"- {g['name']}: {z['nuance']}" for g in ctx["summary"].get("common", []) for z in g["zones"]
+    nuances = [f"- {cell(g['name'])}: {cell(z['nuance'])}" for g in ctx["summary"].get("common", []) for z in g["zones"]
                if z["champion"] == c["name"] and z.get("nuance")]
     own = ctx["groups"][1].get(c["name"], [])
     err, hyp = zone_tables(own, data)
@@ -578,7 +606,7 @@ def render(t: Path, chs: list, data: dict, ctx: dict) -> str:
                *null_row(data), ""]
     for c in chs:
         md += champion_section(t, c, data, ctx)
-    nco = [f"- {ch} {f['id']}: {f['not_checked_on']}" for ch, d in data.items() for f in d["forms"]
+    nco = [f"- {ch} {cell(f['id'])}: {cell(f['not_checked_on'])}" for ch, d in data.items() for f in d["forms"]
            if f.get("not_checked_on")]
     md += ["## Not checked on (by form)", *nco, ""] if nco else []
     return "\n".join(md).rstrip() + "\n"
@@ -602,18 +630,18 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict, parallel: bool) -> dict:
         c["analysis"], c["why"] = ("skipped", c["status"]["why"]) if c not in todo else ("not accepted", "")
     for c in todo:
         write_config(t, f"{ANALYST}-{c['name']}", "config.error-analyst.yaml.tmpl",
-                     others=[o["name"] for o in chs if o is not c], champion=label(c),
+                     others=[o["name"] for o in chs if o is not c], text=brief(t, c, ctx), champion=label(c),
                      where=c["where"], metric=ctx["metric"], score=str(c["score"]), name=c["name"], code=c["code"],
                      history_end=ctx["meta"]["history_end"], windows=ctx["windows"], not_covered=ctx["not_covered"])
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
                "autohelix", SKILL_IN_TASK)
-    run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
+    runs = run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
         (f"{ANALYST}-{c['name']}" for c in todo), ANALYST), parallel)
     data = {}
     for c in todo:
         d = t / "errors" / c["name"]
         if bad := checked(check.analysis, d):
-            c["why"] = "; ".join(bad)
+            c["why"] = "; ".join(bad + [x for x in [runs.get(f"{ANALYST}-{c['name']}")] if x])
             continue
         c["analysis"] = "accepted"
         data[c["name"]] = {"zones": {z["zone"].strip(): z for z in check.zones(d)},
@@ -626,27 +654,27 @@ def summarise(t: Path, env: Path, data: dict) -> tuple:
     names = sorted(data)
     write_config(t, SUMMARY, "config.error-summary.yaml.tmpl", champions=", ".join(names), names=" ".join(names))
     cli.commit(t, "Error analysis: the summary agent's config", "autohelix")
-    run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY}, False)
+    runs = run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY}, False)
     if bad := checked(check.summary, t / "errors", names):
-        return fallback_summary(data), "; ".join(bad)
+        return fallback_summary(data), "; ".join(bad + list(runs.values()))
     s = json.loads((t / "errors/summary.json").read_text())
     return {"common": [{**c, "zones": [{**z, "zone": check.zone_of(z)} for z in c["zones"]]} for c in s["common"]],
             "own": {ch: [{**z, "zone": check.zone_of(z)} for z in zs or []] for ch, zs in s["own"].items()}}, ""
 
 
 def add_result_line(t: Path):
-    """RESULT.md as `tsf report` wrote it, byte for byte, then a blank line and the line; a second run replaces the
-    block it added itself (and only that)."""
+    """RESULT.md as `tsf report` wrote it, byte for byte, then one line; a second run replaces the line it added itself
+    (the last one, and only that)."""
     res = t / "RESULT.md"
     if not res.exists():
         return
     with open(res, newline="") as f:
         text = f.read()
-    if (i := text.find(f"\n\n{RESULT_LINE}")) >= 0 and "\n" not in text[i + 2:-1]:  # our own block, at the end
+    if (i := text.rfind(f"\n{RESULT_LINE}")) >= 0 and "\n" not in text[i + 1:-1]:  # our own line, the last one
         text = text[:i + 1]
     text += "" if text.endswith("\n") or not text else "\n"
     with open(res, "w", newline="") as f:
-        f.write(f"{text}\n{RESULT_LINE} (where each champion errs and what it may lack; hypotheses: "
+        f.write(f"{text}{RESULT_LINE} (where each champion errs and what it may lack; hypotheses: "
                 "errors/hypotheses.json).\n")
 
 
@@ -657,34 +685,69 @@ def context(t: Path, chs: list) -> dict:
         raise cli.Failed(f"{t}: no champion has forecasts to analyse (see above)")
     w = windows(pools[0], meta["freq"])
     line, gap = windows_text(w, meta)
-    return {"meta": meta, "metric": meta.get("metric") or "MASE", "windows": line, "not_covered": gap}
+    return {"meta": meta, "metric": meta.get("metric") or "MASE", "windows": line, "not_covered": gap, "w": w}
+
+
+def plan(t: Path):
+    """The champions to analyse, or None when settings.yaml switches the step off; why not, before any work (and
+    before `tsf report` or `tsf errors` goes to the background, so the person sees it)."""
+    names = settings_champions(t)
+    if names is None:
+        return None
+    if not (t / "champion/score.json").exists():
+        raise cli.Failed(f"{t}: no champion yet: run `tsf report` first")
+    if not (chs := champions(t, names)):
+        raise cli.Failed(f"{t}: no champion to analyse (settings.yaml error_analysis: {names})")
+    return chs
+
+
+def restore(t: Path, start: str):
+    """errors/, the skill's copy and RESULT.md as they were at commit `start` (a step that failed half way leaves the
+    previous analysis, and RESULT.md never points to an ERRORS.md that is gone)."""
+    paths = [p for p in ("errors", SKILL_IN_TASK, "RESULT.md") if (t / p).exists() or not subprocess.run(
+        cli.GIT + ["-C", str(t), "cat-file", "-e", f"HEAD:{p}"], check=False, capture_output=True).returncode]
+    for p in paths:
+        shutil.rmtree(t / p, ignore_errors=True) if (t / p).is_dir() else (t / p).unlink(missing_ok=True)
+        if not subprocess.run(cli.GIT + ["-C", str(t), "cat-file", "-e", f"{start}:{p}"], check=False,
+                              capture_output=True).returncode:
+            subprocess.run(cli.GIT + ["-C", str(t), "checkout", start, "--", p], check=True, capture_output=True)
+    if staged := [p for p in paths if (t / p).exists() or not subprocess.run(
+            cli.GIT + ["-C", str(t), "ls-files", "--error-unmatch", p], check=False, capture_output=True).returncode]:
+        cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
 def run(t: Path, env: Path, parallel: bool = True) -> bool:
-    """The step on task t; False when settings.yaml switches it off or there is nothing to analyse."""
-    names = settings_champions(t)
-    if names is None:
+    """The step on task t; False when settings.yaml switches it off. Failed half way: everything put back (restore)."""
+    chs = plan(t)
+    if chs is None:
         print("errors: switched off (settings.yaml error_analysis: false)", flush=True)
-        return False
-    chs = champions(t, names)
-    if not chs:
-        print(f"errors: no champion to analyse (settings.yaml error_analysis: {names})", flush=True)
         return False
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
     cli.migrate_agents(t)  # a task made before settings.yaml agents
     skill = skill_dir()
+    start = subprocess.run(cli.GIT + ["-C", str(t), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    try:
+        work(t, env, chs, skill, parallel)
+    except BaseException:
+        restore(t, start)
+        raise
+    return True
+
+
+def work(t: Path, env: Path, chs: list, skill: Path, parallel: bool):
     shutil.rmtree(t / "errors", ignore_errors=True)  # the previous analysis is in git
     shutil.rmtree(t / SKILL_IN_TASK, ignore_errors=True)
     shutil.copytree(skill, t / SKILL_IN_TASK, ignore=shutil.ignore_patterns("__pycache__"))
     meta = json.loads((t / "data/task.json").read_text())
-    with tempfile.TemporaryDirectory() as tmp:
-        hist = Path(tmp) / "history_long.csv"
-        long_history(t, meta, hist)
-        ctx0 = {"meta": meta, "metric": meta.get("metric") or "MASE", "skill": t / SKILL_IN_TASK, "history": hist}
-        for c in chs:
-            c["status"] = fea(t, env, c, ctx0)
-            print(f"errors: {c['name']}: " + ("score reproduced" if c["status"]["reproduced"] else c["status"]["why"]),
-                  flush=True)
+    hist = t / HISTORY  # kept (and committed) for the analysts: they may run the skill's report again
+    hist.parent.mkdir(parents=True)
+    long_history(t, meta, hist)
+    ctx0 = {"meta": meta, "metric": meta.get("metric") or "MASE", "skill": t / SKILL_IN_TASK, "history": hist}
+    for c in chs:
+        c["status"] = fea(t, env, c, ctx0)
+        print(f"errors: {c['name']}: " + ("score reproduced" if c["status"]["reproduced"] else c["status"]["why"]),
+              flush=True)
     ctx = context(t, chs)
     data = analyse(t, env, chs, ctx, parallel)
     summary, problem = summarise(t, env, data) if data else ({"common": [], "own": {}}, "")
@@ -697,4 +760,3 @@ def run(t: Path, env: Path, parallel: bool = True) -> bool:
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
                "champions accepted)", "errors", "RESULT.md", *(["pool"] if (t / "pool").exists() else []))  # a blend's pool.csv
     print(f"errors: {t / 'errors/ERRORS.md'}", flush=True)
-    return True

@@ -19,17 +19,24 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   is validated once. settings.yaml
   `error_analysis: {champions: all}` (default), a list such as `{champions: [ensemble, trees]}`, or `false`.
 - The skill is [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis), pinned like AutoHelix:
-  `src/tsfactory/FEA_VERSION` names its tag (v0.2.1) and its archive's sha256; `tsf setup` (or the first `tsf errors`)
-  downloads exactly that into tsfactory's cache and refuses another archive. Updating it is one line and a release.
-- Per champion, code runs the skill's report (fea_report.py) with the history and the champion's stated score; a score
-  that does not reproduce stops that champion's analysis, and ERRORS.md says so. Then one analyst agent per champion
+  `src/tsfactory/FEA_VERSION` names its tag (v0.2.1) and the commit it names; `tsf setup` (or the first `tsf errors`)
+  fetches exactly that commit by git into tsfactory's cache (a host that cannot be reached is said plainly). Updating
+  it is one line and a release. The analyst's brief is the skill's own (docs/stage/ANALYST.md of that commit), filled
+  in for the task.
+- Per champion, code first recomputes the champion's score from its pool.csv with the factory's own scoring code
+  (validate.py's averaging, window weights, 6 decimals); where the skill supports the metric, its report
+  (fea_report.py, run with the history) checks it too. A score that does not reproduce stops that champion's
+  analysis, and ERRORS.md says so. Then one analyst agent per champion
   (an AutoHelix run, `autohelix/error-analyst-<champion>/`; all at once, `--one-by-one`: one after another) writes ANALYSIS.md, zones.csv
   and forms.json, which code checks (3 forms of 3 kinds per idea, the two null forms, oracle and not_checked_on on
   every form); a failed check gives the agent its text and one more turn, then the analysis is "not accepted" and the
   step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks
   that no zone is lost and builds ERRORS.md and hypotheses.json from that and the analysts' files: every number is
   copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
-- Nothing that `tsf report` writes changes (RESULT.md gets one line at its end).
+- Nothing that `tsf report` writes changes (RESULT.md gets one line at its end, its bytes kept). Nothing to analyse is
+  said before the step goes to the background; a step that fails half way leaves the previous analysis and RESULT.md
+  as they were. The analysts run no model (kit/forecast.py, validate.py, zero_run.py, forecast_new.py refuse to start
+  under them) and cannot read the other champions' folders.
 
 ## 0.11.12 — AutoARIMA with copied known columns (2026-12-31)
 

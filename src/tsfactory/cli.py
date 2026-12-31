@@ -1334,7 +1334,7 @@ def errors_after_report(t: Path, a):
     from tsfactory import errors
 
     try:
-        if errors.settings_champions(t) is None:
+        if errors.plan(t) is None:  # switched off; or why not (Failed), here before the background
             return
         if getattr(a, "foreground", True):
             errors.run(t, ensure_env(), not getattr(a, "one_by_one", False))
@@ -1350,10 +1350,7 @@ def errors_after_report(t: Path, a):
 def cmd_errors(a):
     from tsfactory import errors
 
-    t = task(a.dir)
-    if not (t / "champion/score.json").exists():
-        raise Failed(f"{t}: no champion yet: run `tsf report {a.dir}` first")
-    errors.run(t, ensure_env(), not a.one_by_one)
+    errors.run(task(a.dir), ensure_env(), not a.one_by_one)
 
 
 def classes(v) -> set:
@@ -1735,6 +1732,9 @@ def main():
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)
+        if a.command == "errors" and not a.foreground:  # nothing to analyse: said here, not in a background log
+            from tsfactory import errors
+            errors.plan(task(a.dir))
         if a.command in LONG and not a.foreground:
             start_background(a, Path(a.dir).resolve())
         else:
