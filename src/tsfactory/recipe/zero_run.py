@@ -26,6 +26,10 @@ import sys
 import time
 from pathlib import Path
 
+if os.environ.get("TSF_ANALYST"):  # the error analysts' shell (errors.agent_block): they read forecasts, run no model
+    sys.exit("zero_run.py does not run in the error analysis: it runs no model. Read the champion's forecasts "
+             "(errors/<champion>/pool.csv) and the skill's report (errors/<champion>/fea/) instead.")
+
 import pandas as pd
 import settings
 import yaml

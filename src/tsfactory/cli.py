@@ -50,6 +50,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import yaml
@@ -1332,9 +1333,9 @@ def errors_after_report(t: Path, a):
     here with --foreground (`tsf batch` runs it here too). A failed step does not change the report's result."""
     from tsfactory import errors
 
-    if errors.settings_champions(t) is None:
-        return
     try:
+        if errors.settings_champions(t) is None:
+            return
         if getattr(a, "foreground", True):
             errors.run(t, ensure_env(), not getattr(a, "one_by_one", False))
         else:
@@ -1342,6 +1343,8 @@ def errors_after_report(t: Path, a):
                              ["errors", a.dir] + (["--one-by-one"] if a.one_by_one else []))
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
+        print(f"tsf errors failed on {t}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
 
 
 def cmd_errors(a):

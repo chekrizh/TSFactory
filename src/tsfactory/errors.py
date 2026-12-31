@@ -20,6 +20,7 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
 Then one line in RESULT.md points to errors/ERRORS.md, and errors/ is committed."""
 import argparse
 import csv
+import datetime
 import fcntl
 import hashlib
 import json
@@ -44,8 +45,6 @@ SKILL_IN_TASK = f"{cli.KIT}/forecast-error-analysis"  # where the agents read it
 ANALYST, SUMMARY = "error-analyst", "error-summary"  # settings.yaml agents roles
 METRICS = {"mase", "mae", "rmse", "mape", "smape", "wape"}  # what fea_report.py recomputes (--stated-metric)
 RESULT_LINE = "Error analysis: errors/ERRORS.md"
-# The three lines per champion that ERRORS.md copies from its fea report.md (their first words there).
-REPORT_LINES = ("- **Against the seasonal naive", "Concentration:", "Per origin")
 
 
 # ---- the skill, pinned
@@ -79,6 +78,8 @@ def fetch(url: str, sha: str, d: Path):
     with tempfile.TemporaryDirectory() as tmp:
         arc = Path(tmp) / "skill.tar.gz"
         try:
+            # timeout: seconds with no byte from the server (a stalled network), not the whole download: a stall fails
+            # `tsf setup` with this message instead of hanging it; two minutes is long for one ~1 MB archive's packets
             with urllib.request.urlopen(url, timeout=120) as r:  # the pinned archive (a test: a file)
                 arc.write_bytes(r.read())
         except OSError as e:
@@ -100,12 +101,20 @@ def fetch(url: str, sha: str, d: Path):
 
 
 def settings_champions(t: Path):
-    """settings.yaml error_analysis: None (switched off), "all", or a list of champion names."""
+    """settings.yaml error_analysis: None (switched off), "all", or a list of champion names; anything else is refused
+    before any work. Accepted: false/true, {champions: all | false | true | a name | [names]}, a name or [names]."""
     ea = task_settings.load(t).get("error_analysis", {"champions": "all"})
-    if ea is False or ea is None:
-        return None
     ch = ea.get("champions", "all") if isinstance(ea, dict) else ea
-    return "all" if ch in (None, "all") else [str(x) for x in ch]
+    if ch is False or ch is None and not isinstance(ea, dict):
+        return None
+    if ch is True or ch in (None, "all"):
+        return "all"
+    if isinstance(ch, str):
+        return [ch]
+    if isinstance(ch, list) and ch and all(isinstance(x, str) for x in ch):
+        return ch
+    raise cli.Failed(f"settings.yaml error_analysis: {ea!r} is not understood; write false, "
+                     "{champions: all}, or {champions: [names]} such as [ensemble, trees]")
 
 
 def own_pool(results) -> Path | None:
@@ -165,17 +174,20 @@ def champions(t: Path, names="all") -> list:
     fin = final_row(t, rows)
     if fin is not None and fin not in rows:
         rows.append(fin)
-    out, seen = [], set()
+    out, seen = [], {}
     for r in rows:
         script, blended = blend_pool(t, r)
         pool = own_pool(r.get("results")) or blended
         key = hashlib.sha256(pool.read_bytes()).hexdigest() if pool else r["where"]
-        if key in seen or (names != "all" and r["family"] not in names):
+        if names != "all" and r["family"] not in names:
             continue
-        seen.add(key)
-        out.append({"name": r["family"], "where": r["where"], "score": r.get("in_sample", r["score"]),
-                    "final": r is fin, "pool": pool, "blend_script": script,
-                    **code_of(t, r)})
+        if key in seen:  # the same forecasts as an earlier champion: one analysis, which is the final one if it is
+            seen[key]["final"] = seen[key]["final"] or r is fin
+            continue
+        c = {"name": r["family"], "where": r["where"], "score": r.get("in_sample", r["score"]), "final": r is fin,
+             "pool": pool, "blend_script": script, **code_of(t, r)}
+        out.append(c)
+        seen[key] = c
     return out
 
 
@@ -217,14 +229,18 @@ def blend_file(t: Path, env: Path, c: dict):
 
     if status():
         return f"pool/ or recipes/ has uncommitted changes; kit/{name} not run again"
-    rerun_blends(t, env)
-    changed = [x[3:] for x in status() if "M" in x[:2]]  # deleted: an older script's file today's do not write
+    try:
+        rerun_blends(t, env)
+    except cli.Failed as e:
+        changed = [f"the scripts failed: {e}"]
+    else:
+        changed = [x[3:] for x in status() if "M" in x[:2]]  # deleted: an older script's file today's do not write
     subprocess.run(cli.GIT + ["-C", str(t), "checkout", "--", *paths], check=True)  # back as trained
     keep = [] if changed else [f"pool/{f}" for r, (_, f) in BLENDS.items() if tracked(f"recipes/{r}")]
     subprocess.run(cli.GIT + ["-C", str(t), "clean", "-fdq", *[x for k in keep for x in ("-e", k)], "--", *paths],
                    check=True)  # what it just wrote, but the trained blends' pool.csv (a blend it did not train: gone)
     if changed:
-        return (f"kit/{name} run again makes another blend than the one trained ({', '.join(changed[:3])} differ); "
+        return (f"kit/{name} run again does not give the blend that was trained ({', '.join(changed)}); "
                 "pool/ and recipes/ put back")
     p = blend_pool(t, {"recipe": t / "recipes" / next(k for k, v in BLENDS.items() if v[0] == name)})[1]
     return p or f"kit/{name} run again wrote no forecasts of the blend"
@@ -240,53 +256,112 @@ def validated_pool(t: Path, env: Path, c: dict) -> Path:
     return t / "output/pool.csv"
 
 
+def factory_score(t: Path, env: Path, pool: Path):
+    """The score of pool.csv by the factory's own code (errors_score.py: the task's kit/pool.py, so its kit/metrics.py,
+    with validate.py's averaging over series and windows and its window weights), or why it cannot be computed."""
+    kit = t / cli.KIT if (t / cli.KIT / "pool.py").exists() else cli.RECIPE  # the code that scored the task
+    r = subprocess.run(["python", "-I", str(Path(__file__).with_name("errors_score.py")), str(kit), str(pool)], cwd=t,
+                       env=cli.in_env(env), capture_output=True, text=True, check=False)
+    if r.returncode:
+        return (r.stderr or r.stdout).strip().splitlines()[-1:] or ["errors_score.py failed"]
+    return float(r.stdout)
+
+
+def champion_pool(t: Path, env: Path, c: dict, out: Path) -> str:
+    """The champion's own pool.csv copied to `out`; '' or why there is none (this champion only: the others go on)."""
+    try:
+        src = c["pool"]
+        if src is None and c.get("blend_script"):
+            src = blend_file(t, env, c)
+            if isinstance(src, str):
+                return src
+        shutil.copy(src or validated_pool(t, env, c), out)
+    except cli.Failed as e:
+        return str(e)
+    return ""
+
+
 def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
-    """errors/<champion>/pool.csv and fea/ (the skill's report); the champion's status: reproduced or why not."""
+    """errors/<champion>/pool.csv and fea/ (the skill's report); the champion's status: reproduced or why not. The score
+    is checked by the factory's own code at the precision it is stated in (6 decimals: validate.py and kit/pool.py
+    round to them); then the skill's own check, where it can recompute the task metric on unweighted windows."""
     d = t / "errors" / c["name"]
     d.mkdir(parents=True)
-    src = c["pool"]
-    if src is None and c.get("blend_script"):
-        src = blend_file(t, env, c)
-        if isinstance(src, str):
-            return {"reproduced": False, "why": f"no forecasts to analyse: {src}"}
-    shutil.copy(src or validated_pool(t, env, c), d / "pool.csv")
+    if why := champion_pool(t, env, c, d / "pool.csv"):
+        return {"reproduced": False, "why": f"no forecasts to analyse: {why}"}
     meta, metric = ctx["meta"], ctx["metric"]
-    if metric.lower() not in METRICS:
-        return {"reproduced": False, "why": f"the skill's report cannot recompute {metric}"}
+    got = factory_score(t, env, d / "pool.csv")
+    if isinstance(got, list):
+        return {"reproduced": False, "why": f"its score cannot be recomputed from its pool.csv: {got[0]}"}
+    if round(got, 6) != round(float(c["score"]), 6):
+        return {"reproduced": False, "why": f"stated {metric} {c['score']}, its pool.csv gives {round(got, 6)}"}
+    weighted = "window_weight" in (d / "pool.csv").open().readline().strip().split(",")
+    skill_checks = metric.lower() in METRICS and not weighted  # else its check cannot reproduce a correct score
     cmd = ["python", "-I", ctx["skill"] / "scripts/fea_report.py", d / "pool.csv", "--out", d / "fea", "--series",
-           "id", "target", "--history", ctx["history"], "--history-date", "timestamp", "--history-value", "actual", "--stated-score", str(c["score"]), "--stated-metric", metric.lower(), "--quiet"]
+           "id", "target", "--history", ctx["history"], "--history-date", "timestamp", "--history-value", "actual",
+           "--quiet"]
+    cmd += ["--stated-score", f"{float(c['score']):.6f}", "--stated-metric", metric.lower()] if skill_checks else []
     cmd += ["--model-inputs", ",".join(meta["known_dynamic_columns"])] if meta.get("known_dynamic_columns") else []
-    r = subprocess.run([str(x) for x in cmd], cwd=t, env=cli.in_env(env), capture_output=True, text=True, check=False)
+    with open(d / "fea.log", "w") as log:  # the skill's output, kept beside its report
+        r = subprocess.run([str(x) for x in cmd], cwd=t, env=cli.in_env(env), stdout=log, stderr=subprocess.STDOUT,
+                           check=False)
     if r.returncode or not (d / "fea/report.json").exists():
-        return {"reproduced": False, "why": f"the skill's report failed: {(r.stderr or r.stdout).strip()[-500:]}"}
+        return {"reproduced": False, "why": f"the skill's report failed (errors/{c['name']}/fea.log)"}
     sc = json.loads((d / "fea/report.json").read_text())["info"].get("score_check") or {}
-    if not sc.get("reproduced"):
+    if skill_checks and not sc.get("reproduced"):
         near = (sc.get("closest") or {}).get("value")
-        return {"reproduced": False, "why": f"stated {metric} {c['score']} not reproduced from its pool.csv "
-                                            f"(closest {near}; errors/{c['name']}/fea/report.md)"}
+        return {"reproduced": False, "why": f"the factory's code reproduces {metric} {c['score']} from its pool.csv, "
+                                            f"the skill's report does not (closest {near}; errors/{c['name']}/fea/report.md)"}
     return {"reproduced": True, "why": ""}
 
 
-def windows(pool: Path) -> dict:
-    """The validation windows from a pool.csv: their count, first and last date, and the calendar months they miss."""
-    cuts, first, last, months = set(), None, None, set()
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def period(freq: str) -> tuple:
+    """What one timestamp of a pandas frequency alias stands for: ("months", n, starts) for month, quarter and year
+    frequencies (stamped at the period's start: MS, QS, YS; else at its end), ("days", n) for weeks (stamped at the
+    week's end, as W-SUN), ("days", 1) for a day and anything finer (the timestamp's own date)."""
+    base = freq.lstrip("0123456789").split("-")[0]
+    mult = int(freq[:len(freq) - len(freq.lstrip("0123456789"))] or 1)
+    for prefixes, months in ((("Y", "A", "BY", "BA"), 12), (("Q", "BQ"), 3), (("M", "BM"), 1)):
+        if base.startswith(prefixes) and not base.startswith("MIN"):  # "min" is minutes
+            return "months", months * mult, base.endswith("S")
+    return ("days", 7 * mult) if base.startswith("W") else ("days", 1)
+
+
+def covered_months(stamps: set, freq: str) -> set:
+    """The calendar months (1-12) that the periods of these timestamps (YYYY-MM-DD...) cover."""
+    kind, n, *starts = period(freq)
+    out = set()
+    for ts in stamps:
+        d = datetime.date.fromisoformat(ts[:10])
+        if kind == "months":
+            first = d.month - 1 if starts[0] else d.month - n  # 0-based month index of the period's first month
+            out |= {(first + k) % 12 + 1 for k in range(n)}
+        else:
+            out |= {(d - datetime.timedelta(days=k)).month for k in range(n)}
+    return out
+
+
+def windows(pool: Path, freq: str) -> dict:
+    """The validation windows from a pool.csv: their count, first and last date, and the calendar months that no
+    window's periods cover (by the data's frequency)."""
+    cuts, stamps = set(), set()
     with open(pool, newline="") as f:
         for row in csv.DictReader(f):
             cuts.add(row["cut"])
-            ts = row["timestamp"]
-            first, last = min(first or ts, ts), max(last or ts, ts)
-            months.add(ts[5:7])
-    names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    miss = [names[i] for i in range(12) if f"{i + 1:02d}" not in months]
-    return {"n": len(cuts), "first": first[:10], "last": last[:10], "cuts": sorted(c[:10] for c in cuts),
-            "missing_months": miss}
+            stamps.add(row["timestamp"])
+    have = covered_months(stamps, freq)
+    return {"n": len(cuts), "first": min(stamps)[:10], "last": max(stamps)[:10],
+            "missing_months": [MONTHS[m - 1] for m in range(1, 13) if m not in have]}
 
 
 def windows_text(w: dict, meta: dict) -> tuple:
     """(the windows in one line, what they do not cover)."""
     line = f"{w['n']} windows of {meta['horizon']} steps (freq {meta['freq']}), {w['first']} .. {w['last']}"
-    gap = (f"no validation window has dates in {', '.join(w['missing_months'])}, so events of those months are not "
-           "seen in them" if w["missing_months"] else "every calendar month has dates in some window, but each "
+    gap = (f"no validation window covers {', '.join(w['missing_months'])}, so events of those months are not "
+           "seen in them" if w["missing_months"] else "every calendar month is covered by some window, but each "
                                                        "yearly event is seen in a few windows at most")
     return line, (f"the windows span {w['first']} .. {w['last']}; {gap}; the forecast itself lies after "
                   f"{meta['history_end']}.")
@@ -295,27 +370,37 @@ def windows_text(w: dict, meta: dict) -> tuple:
 # ---- the agents
 
 
-def agent_block(t: Path) -> dict:
+def agent_block(t: Path, others=None) -> dict:
     """The agent CLI and turn limit of the task's prep agent; for Claude Code its sandbox as `tsf init` writes it, for
-    the task where it is now (a copied task's configs name the folder it was made in), and no scoring tool: the
-    analysts run no model."""
+    the task where it is now (a copied task's configs name the folder it was made in), and no scoring tool. An analyst
+    (others: the other champions' names) runs no model (TSF_ANALYST: kit/forecast.py, forecast_new.py, validate.py and
+    zero_run.py refuse to start) and reads no other champion's folder (errors/<other>/ in any copy of the task: its
+    shell's sandbox and its file tools refuse)."""
     ag = yaml.safe_load((t / "autohelix/prep/config.yaml").read_text())["agent"]
-    args = ["--settings", json.dumps(cli.sandbox_settings(t)), "--strict-mcp-config"]
+    s = cli.sandbox_settings(t)
+    if others is not None:
+        hidden = [f"{cli.copies(t)}/**/errors/{o}" for o in others]
+        s["sandbox"]["filesystem"]["denyRead"] += hidden
+        s["permissions"]["deny"] += [f"Read(/{h}/**)" for h in hidden]  # `//`: absolute in permission rules
+        s["env"] = {**s.get("env", {}), "TSF_ANALYST": "1"}
+    args = ["--settings", json.dumps(s), "--strict-mcp-config"]
     return {"agent": ag["cli"], "agent_timeout": str(ag["timeout"]),
             "extra_args": f"  extra_args: {json.dumps(args)}\n" if ag["cli"] == "claude-code" else ""}
 
 
-def write_config(t: Path, config: str, tmpl: str, **values):
+def write_config(t: Path, config: str, tmpl: str, others=None, **values):
     d = t / "autohelix" / config
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
-    (d / "config.yaml").write_text(cli.render(cli.RECIPE / tmpl, **values, **agent_block(t)))
+    (d / "config.yaml").write_text(cli.render(cli.RECIPE / tmpl, **values, **agent_block(t, others)))
     shutil.copy(Path(check.__file__), d / "check.py")  # $AUTOHELIX_EXPERIMENT/check.py
 
 
 def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -> None:
     """One AutoHelix run per config (2 iterations: the work, and one retry with the check's text; it stops once the
     check passes), landing manually and merged when it ends, as the branches are (cli.branches)."""
+    if not configs:  # no champion reproduced: nothing to run
+        return
     a = argparse.Namespace(command="errors", iterations=2, time=None, cost=None)
     lock = threading.Lock()
 
@@ -435,15 +520,34 @@ def summary_table(chs: list, data: dict, ctx: dict) -> list:
     return md + [""]
 
 
+def report_lines(p: Path) -> list:
+    """Three facts from the skill's report.json (its fields, not its wording): against the seasonal naive, how
+    concentrated the error is, the score per validation window; a fact the report lacks is left out."""
+    try:
+        r = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return []
+    nb, h = r.get("info", {}).get("naive_benchmark") or {}, r.get("hints", {})
+    out = []
+    if {"season", "mase_model", "mase_naive", "series", "series_where_model_loses"} <= set(nb):
+        out.append(f"Against the seasonal naive (lag {nb['season']}): model MASE {nb['mase_model']:.3f}, naive "
+                   f"{nb['mase_naive']:.3f}; the model loses to it on {nb['series_where_model_loses']} of "
+                   f"{nb['series']} series.")
+    if {"worst10pct_series_share_scaled", "worst10pct_dates_share_scaled"} <= set(k := h.get("concentration") or {}):
+        out.append(f"Concentration: the worst 10% of series carry {pct(k['worst10pct_series_share_scaled'])} of the "
+                   f"scaled error, the worst 10% of dates {pct(k['worst10pct_dates_share_scaled'])}.")
+    if po := [x for x in h.get("per_origin") or [] if {"origin", "mase"} <= set(x)]:
+        out.append("MASE per validation window: " + ", ".join(f"{x['origin']} {x['mase']:.2f}" for x in po) + ".")
+    return out
+
+
 def label(c: dict) -> str:
     return c["name"] + (" (final champion)" if c["final"] else "")
 
 
 def champion_section(t: Path, c: dict, data: dict, ctx: dict) -> list:
     md = [f"## {label(c)}", f"From the {c['where']}; {ctx['metric']} {c['score']}."]
-    rep = t / "errors" / c["name"] / "fea/report.md"
-    lines = rep.read_text().splitlines() if rep.exists() else []
-    md += [x.replace("**", "").lstrip("- ") for p in REPORT_LINES for x in lines[:200] if x.startswith(p)][:3]
+    md += report_lines(t / "errors" / c["name"] / "fea/report.json")
     if c["name"] not in data:
         return md + ["", f"Analysis {c['analysis']}: {c['why']}", ""]
     nuances = [f"- {g['name']}: {z['nuance']}" for g in ctx["summary"].get("common", []) for z in g["zones"]
@@ -483,13 +587,22 @@ def render(t: Path, chs: list, data: dict, ctx: dict) -> str:
 # ---- the step
 
 
+def checked(fn, *args) -> list:
+    """A check's findings; a check that cannot read the agent's files is a finding too (not accepted), never a crash."""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001 -- malformed agent output of any kind
+        return [f"the check could not read the files: {type(e).__name__}: {e}"]
+
+
 def analyse(t: Path, env: Path, chs: list, ctx: dict, parallel: bool) -> dict:
     """The analysts of the reproduced champions; their accepted files (zones by name, forms) per champion."""
     todo = [c for c in chs if c["status"]["reproduced"]]
     for c in chs:
         c["analysis"], c["why"] = ("skipped", c["status"]["why"]) if c not in todo else ("not accepted", "")
     for c in todo:
-        write_config(t, f"{ANALYST}-{c['name']}", "config.error-analyst.yaml.tmpl", champion=label(c),
+        write_config(t, f"{ANALYST}-{c['name']}", "config.error-analyst.yaml.tmpl",
+                     others=[o["name"] for o in chs if o is not c], champion=label(c),
                      where=c["where"], metric=ctx["metric"], score=str(c["score"]), name=c["name"], code=c["code"],
                      history_end=ctx["meta"]["history_end"], windows=ctx["windows"], not_covered=ctx["not_covered"])
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
@@ -499,11 +612,12 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict, parallel: bool) -> dict:
     data = {}
     for c in todo:
         d = t / "errors" / c["name"]
-        if bad := check.analysis(d):
-            c["why"] = "; ".join(bad[:5]) + (f" (and {len(bad) - 5} more)" if len(bad) > 5 else "")
+        if bad := checked(check.analysis, d):
+            c["why"] = "; ".join(bad)
             continue
         c["analysis"] = "accepted"
-        data[c["name"]] = {"zones": {z["zone"].strip(): z for z in check.zones(d)}, "forms": check.forms(d)}
+        data[c["name"]] = {"zones": {z["zone"].strip(): z for z in check.zones(d)},
+                           "forms": [{**f, "zone": check.zone_of(f)} for f in check.forms(d)]}
     return data
 
 
@@ -513,18 +627,27 @@ def summarise(t: Path, env: Path, data: dict) -> tuple:
     write_config(t, SUMMARY, "config.error-summary.yaml.tmpl", champions=", ".join(names), names=" ".join(names))
     cli.commit(t, "Error analysis: the summary agent's config", "autohelix")
     run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY}, False)
-    if bad := check.summary(t / "errors", names):
-        return fallback_summary(data), "; ".join(bad[:5])
-    return json.loads((t / "errors/summary.json").read_text()), ""
+    if bad := checked(check.summary, t / "errors", names):
+        return fallback_summary(data), "; ".join(bad)
+    s = json.loads((t / "errors/summary.json").read_text())
+    return {"common": [{**c, "zones": [{**z, "zone": check.zone_of(z)} for z in c["zones"]]} for c in s["common"]],
+            "own": {ch: [{**z, "zone": check.zone_of(z)} for z in zs or []] for ch, zs in s["own"].items()}}, ""
 
 
 def add_result_line(t: Path):
+    """RESULT.md as `tsf report` wrote it, byte for byte, then a blank line and the line; a second run replaces the
+    block it added itself (and only that)."""
     res = t / "RESULT.md"
     if not res.exists():
         return
-    lines = [x for x in res.read_text().splitlines() if not x.startswith(RESULT_LINE)]
-    res.write_text("\n".join(lines).rstrip("\n") + "\n\n" + f"{RESULT_LINE} (where each champion errs and what "
-                   "it may lack; hypotheses: errors/hypotheses.json).\n")
+    with open(res, newline="") as f:
+        text = f.read()
+    if (i := text.find(f"\n\n{RESULT_LINE}")) >= 0 and "\n" not in text[i + 2:-1]:  # our own block, at the end
+        text = text[:i + 1]
+    text += "" if text.endswith("\n") or not text else "\n"
+    with open(res, "w", newline="") as f:
+        f.write(f"{text}\n{RESULT_LINE} (where each champion errs and what it may lack; hypotheses: "
+                "errors/hypotheses.json).\n")
 
 
 def context(t: Path, chs: list) -> dict:
@@ -532,7 +655,7 @@ def context(t: Path, chs: list) -> dict:
     pools = [p for c in chs if (p := t / "errors" / c["name"] / "pool.csv").exists()]
     if not pools:
         raise cli.Failed(f"{t}: no champion has forecasts to analyse (see above)")
-    w = windows(pools[0])
+    w = windows(pools[0], meta["freq"])
     line, gap = windows_text(w, meta)
     return {"meta": meta, "metric": meta.get("metric") or "MASE", "windows": line, "not_covered": gap}
 
@@ -569,7 +692,7 @@ def run(t: Path, env: Path, parallel: bool = True) -> bool:
     (t / "errors/hypotheses.json").write_text(json.dumps(hypotheses(summary, data), indent=1) + "\n")
     (t / "errors/ERRORS.md").write_text(render(t, chs, data, ctx))
     if bad := check.summary(t / "errors", sorted(data)) if data and not problem else []:
-        raise cli.Failed(f"errors/hypotheses.json misses forms: {bad[:3]}")  # code built it: a bug, not the agent's
+        raise cli.Failed(f"errors/hypotheses.json misses forms: {'; '.join(bad)}")  # code built it: a bug, not the agent's
     add_result_line(t)
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
                "champions accepted)", "errors", "RESULT.md", *(["pool"] if (t / "pool").exists() else []))  # a blend's pool.csv

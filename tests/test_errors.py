@@ -162,8 +162,11 @@ def stand_ins(monkeypatch, t, broken=()):
         d.mkdir(parents=True)
         errors.shutil.copy(c["pool"], d / "pool.csv")
         (d / "fea").mkdir()
-        (d / "fea/report.md").write_text("- **Against the seasonal naive (lag 1):** model MASE 1.2\n"
-                                         "Concentration: the worst 10% of series carry 30%.\nPer origin MASE: a 1\n")
+        (d / "fea/report.json").write_text(json.dumps({  # the fields ERRORS.md reads, as fea_report.py writes them
+            "info": {"naive_benchmark": {"season": 1, "mase_model": 1.2, "mase_naive": 1.5, "series": 2,
+                                         "series_where_model_loses": 1}},
+            "hints": {"concentration": {"worst10pct_series_share_scaled": 0.3, "worst10pct_dates_share_scaled": 0.25},
+                      "per_origin": [{"origin": "2020-01-11", "mase": 1.1}, {"origin": "2020-01-21", "mase": 1.3}]}}))
         return {"reproduced": c["name"] != "statistical" or "statistical" not in broken, "why": "stated not reproduced"}
 
     calls = []
@@ -202,15 +205,17 @@ def test_the_step_writes_errors_and_leaves_the_report_as_it_was(tmp_path, monkey
     assert errors.run(t, None) is True
     after = frozen(t)
     res = after.pop(errors.Path("RESULT.md")).decode()
-    assert res.startswith(before.pop(errors.Path("RESULT.md")).decode().rstrip("\n") + "\n\n" + errors.RESULT_LINE)
+    was = before.pop(errors.Path("RESULT.md")).decode()
+    assert was.endswith("\n") and res.startswith(was + "\n" + errors.RESULT_LINE)  # its bytes, then the line
+    assert res.count("\n", len(was)) == 2
     assert after == before  # champion/ and score.json byte for byte
     assert calls[0][1] == {"error-analyst-statistical": "error-analyst", "error-analyst-trees": "error-analyst"}
     md = (t / "errors/ERRORS.md").read_text()
     assert md.startswith("# Error analysis: x\n\nChampions analysed: 2 of 2, every stated score reproduced.\n"
                          "Zones: 4 (common 2, own 2). Forms: 12 + 4 null.\n"
                          "Validation: 2 windows of 2 steps (freq D), 2020-01-11 .. 2020-01-22.\n"
-                         "Not checked on: the windows span 2020-01-11 .. 2020-01-22; no validation window has dates "
-                         "in Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec, so events of those months are not "
+                         "Not checked on: the windows span 2020-01-11 .. 2020-01-22; no validation window covers "
+                         "Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec, so events of those months are not "
                          "seen in them; the forecast itself lies after 2020-01-22. 2 of 16 forms name dates outside "
                          "the windows (by form at the end).\n")
     assert md.endswith("## Not checked on (by form)\n- trees NULL-2: 2020-02-01..2020-02-02\n"
@@ -223,7 +228,9 @@ def test_the_step_writes_errors_and_leaves_the_report_as_it_was(tmp_path, monkey
     assert "| statistical, trees | statistical: PAYDAY-F3, trees: PAYDAY-F3 | no |" in md
     assert md.count("| null |") == 1 and "| trees, statistical | no | no |" in md
     sec = md[md.index("## trees (final champion)"):]
-    assert "Against the seasonal naive (lag 1): model MASE 1.2\nConcentration:" in sec
+    assert ("Against the seasonal naive (lag 1): model MASE 1.200, naive 1.500; the model loses to it on 1 of 2 series.\n"
+            "Concentration: the worst 10% of series carry 30% of the scaled error, the worst 10% of dates 25%.\n"
+            "MASE per validation window: 2020-01-11 1.10, 2020-01-21 1.30.\n") in sec
     assert "- paydays: trees nuance" in sec and "| 1 | HOLIDAY | 30% | 1.5 | 6 | holiday under |" in sec
     hyp = json.loads((t / "errors/hypotheses.json").read_text())
     assert len(hyp) == 16
@@ -305,7 +312,268 @@ def test_an_older_blend_gets_its_file_from_its_scripts_or_stops(tmp_path, monkey
     (t / "pool/pool.pool.csv").unlink()
     monkeypatch.setattr(errors, "rerun_blends", lambda t_, env: scripts(t_, env, same=False))
     why = errors.blend_file(t, None, c)
-    assert isinstance(why, str) and "another blend" in why
+    assert isinstance(why, str) and "does not give the blend that was trained" in why
     assert not (t / "pool/pool.pool.csv").exists()  # put back as it was
     assert json.loads((t / "pool/pool.json").read_text())["honest_score"] == 1.0
 
+
+
+# ---- the Fable review's bugs (PR 36) and the rules' missing tests
+
+
+def scored_task(d, metric="MAE", weights=None, kinds=None):
+    """A task whose pool.csv scores by hand: one series y = 0..19 (one a day), windows w2 (cut 2020-01-10) and w1 (cut
+    2020-01-15) of 2 steps, forecast = actual + 1 on w2 and + 3 on w1 (MAE 1 and 3); window_weight when `weights`."""
+    (d / "data").mkdir(parents=True)
+    (d / "data/task.json").write_text(json.dumps({"id_column": "id", "timestamp_column": "timestamp",
+                                                  "target_columns": ["y"], "freq": "D", "horizon": 2,
+                                                  "seasonality": 1, "metric": metric}))
+    (d / "data/history.csv").write_text("id,timestamp,y\n" + "".join(
+        f"1,2020-01-{k + 1:02d},{k}\n" for k in range(20)))
+    rows = ["window,cut,id,timestamp,step,target,actual,forecast" + (",window_weight" if weights else "")]
+    for w, cut, off in (("w2", 10, 1), ("w1", 15, 3)):
+        for s in (1, 2):
+            rows.append(f"{w},2020-01-{cut:02d},1,2020-01-{cut + s:02d},{s},y,{cut + s - 1},{cut + s - 1 + off}"
+                        + (f",{weights[w]}" if weights else ""))
+    (d / "pool.csv").write_text("\n".join(rows) + "\n")
+    return d / "pool.csv"
+
+
+@pytest.fixture
+def python_here(monkeypatch):
+    """`python` in the commands the step runs is this test's own (pandas, numpy, yaml), not a shared environment."""
+    import os
+    import sys
+    bin_ = str(errors.Path(sys.executable).parent)
+    monkeypatch.setattr(cli, "in_env", lambda env: {**os.environ, "PATH": bin_ + os.pathsep + os.environ["PATH"]})
+
+
+def fake_skill(d, reproduced):
+    """A stand-in fea_report.py: records its command line and writes a report.json with this score check."""
+    (d / "scripts").mkdir(parents=True)
+    (d / "scripts/fea_report.py").write_text(
+        "import json, sys, pathlib\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]); out.mkdir(parents=True)\n"
+        "(out.parent / 'argv.json').write_text(json.dumps(sys.argv[1:]))\n"
+        f"(out / 'report.json').write_text(json.dumps({{'info': {{'score_check': {{'reproduced': {reproduced}}}}}}}))\n")
+    return d
+
+
+def fea_ctx(t, skill, metric):
+    hist = t / "h.csv"
+    errors.long_history(t, json.loads((t / "data/task.json").read_text()), hist)
+    return {"meta": json.loads((t / "data/task.json").read_text()), "metric": metric, "skill": skill, "history": hist}
+
+
+def test_the_score_is_checked_by_the_factorys_metric_code_with_its_window_weights(tmp_path, python_here):
+    # bugs 2-4: the score validate.py would give (weighted mean over windows), at its 6 decimals
+    assert errors.factory_score(tmp_path / "a", None, scored_task(tmp_path / "a")) == 2.0
+    p = scored_task(tmp_path / "b", weights={"w2": 0.25, "w1": 0.75})
+    assert errors.factory_score(tmp_path / "b", None, p) == 2.5
+    t = tmp_path / "b"
+    c = {"name": "trees", "pool": p, "score": 2.5}
+    st = errors.fea(t, None, c, fea_ctx(t, fake_skill(tmp_path / "s1", False), "MAE"))
+    assert st == {"reproduced": True, "why": ""}  # weighted: the skill cannot check it, and does not stop it
+    assert "--stated-score" not in json.loads((t / "errors/trees/argv.json").read_text())
+    errors.shutil.rmtree(t / "errors")
+    st = errors.fea(t, None, {**c, "score": 2.500001}, fea_ctx(t, tmp_path / "s1", "MAE"))
+    assert st["reproduced"] is False and "its pool.csv gives 2.5" in st["why"]  # no tolerance beyond 6 decimals
+
+
+def test_a_metric_the_skill_cannot_recompute_is_checked_by_the_factory_alone(tmp_path, python_here):
+    t = tmp_path / "t"
+    p = scored_task(t, metric="RMSSE")
+    got = errors.factory_score(t, None, p)
+    st = errors.fea(t, None, {"name": "trees", "pool": p, "score": round(got, 6)},
+                    fea_ctx(t, fake_skill(tmp_path / "s", False), "RMSSE"))
+    assert st == {"reproduced": True, "why": ""}
+
+
+def test_the_skill_checks_the_score_second_where_it_can_with_six_decimals(tmp_path, python_here):
+    t = tmp_path / "t"
+    p = scored_task(t)
+    st = errors.fea(t, None, {"name": "trees", "pool": p, "score": 2.0}, fea_ctx(t, fake_skill(tmp_path / "s", False),
+                                                                                  "MAE"))
+    assert st["reproduced"] is False and "the skill's report does not" in st["why"]
+    argv = json.loads((t / "errors/trees/argv.json").read_text())
+    assert argv[argv.index("--stated-score") + 1] == "2.000000" and argv[argv.index("--stated-metric") + 1] == "mae"
+    assert argv[argv.index("--history") + 1].endswith("h.csv") and "--quiet" in argv
+
+
+def test_no_champion_reproduced_is_a_report_not_a_crash(tmp_path, monkeypatch):
+    # bug 1: zero analysts to run
+    errors.run_agents(tmp_path, None, [], {}, True)
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t, broken=())
+    monkeypatch.setattr(errors, "fea", lambda t_, env, c, ctx: (t_ / "errors" / c["name"]).mkdir(parents=True) or (
+        errors.shutil.copy(c["pool"], t_ / "errors" / c["name"] / "pool.csv")) and {"reproduced": False, "why": "no"})
+    assert errors.run(t, None) is True
+    md = (t / "errors/ERRORS.md").read_text()
+    assert "Champions analysed: 0 of 2, stated score reproduced for 0 of 2." in md and "Analysis skipped: no" in md
+
+
+def test_a_bug_in_the_step_does_not_stop_the_report_or_the_batch(tmp_path, monkeypatch, capsys):
+    t = finished(tmp_path)
+
+    def boom(*a, **k):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr(errors, "run", boom)
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True, one_by_one=False))
+    assert "ValueError: a bug" in capsys.readouterr().err
+
+
+def test_the_step_starts_in_the_background_with_its_flags(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    got = []
+    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None: got.append((where, argv)))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, one_by_one=True))
+    assert got == [(t, ["errors", str(t), "--one-by-one"])]
+
+
+@pytest.mark.parametrize("value, want", [
+    (False, None), (None, None), (True, "all"), ({"champions": "all"}, "all"), ({"champions": False}, None),
+    ({"champions": True}, "all"), ({"champions": "ensemble"}, ["ensemble"]), (["trees", "ensemble"], ["trees", "ensemble"]),
+    ({"champions": 3}, cli.Failed), ({"champions": ["trees", 3]}, cli.Failed), ("all", "all")])
+def test_settings_are_read_or_refused_before_any_work(tmp_path, monkeypatch, value, want):
+    # bug 5
+    monkeypatch.setattr(errors.task_settings, "load", lambda t: {"error_analysis": value})
+    if want is cli.Failed:
+        with pytest.raises(cli.Failed, match="not understood"):
+            errors.settings_champions(tmp_path)
+    else:
+        assert errors.settings_champions(tmp_path) == want
+
+
+@pytest.mark.parametrize("freq, stamps, missing", [
+    ("D", ["2020-01-31", "2020-02-01"], "Mar Apr May Jun Jul Aug Sep Oct Nov Dec"),
+    ("QS", ["2020-01-01", "2020-04-01", "2020-07-01", "2020-10-01"], ""),  # each stamp covers its quarter
+    ("Q", ["2020-03-31", "2020-06-30"], "Jul Aug Sep Oct Nov Dec"),  # stamped at the quarter's end
+    ("Y", ["2020-12-31"], ""), ("MS", ["2020-01-01", "2020-02-01"], "Mar Apr May Jun Jul Aug Sep Oct Nov Dec"),
+    ("W-SUN", ["2020-02-02"], "Mar Apr May Jun Jul Aug Sep Oct Nov Dec"),  # the week Jan 27 .. Feb 2
+    ("h", ["2020-05-01 13:00:00"], "Jan Feb Mar Apr Jun Jul Aug Sep Oct Nov Dec"),
+    ("2MS", ["2020-11-01"], "Jan Feb Mar Apr May Jun Jul Aug Sep Oct")])
+def test_window_coverage_follows_the_datas_frequency(tmp_path, freq, stamps, missing):
+    # bug 6
+    p = tmp_path / "pool.csv"
+    p.write_text("window,cut,timestamp\n" + "".join(f"w1,2019-12-31,{s}\n" for s in stamps))
+    assert " ".join(errors.windows(p, freq)["missing_months"]) == missing
+
+
+def test_one_champion_without_forecasts_stops_alone(tmp_path, monkeypatch):
+    # bug 7
+    def fail(*a):
+        raise cli.Failed("validate.py failed")
+
+    monkeypatch.setattr(errors, "validated_pool", fail)
+    st = errors.fea(tmp_path, None, {"name": "simple-baseline", "pool": None, "score": 1.0}, {})
+    assert st == {"reproduced": False, "why": "no forecasts to analyse: validate.py failed"}
+
+
+def test_malformed_agent_output_is_not_accepted_never_a_crash(tmp_path):
+    # bugs 9-11
+    d = tmp_path / "errors/trees"
+    analysis(d)
+    fs = json.loads((d / "forms.json").read_text())
+    fs[0]["kind"], fs[1]["zone"] = ["A"], ["PAYDAY"]
+    (d / "forms.json").write_text(json.dumps(fs))
+    bad = check.analysis(d)
+    assert any("kind is ['A']" in x for x in bad) and any("zone is ['PAYDAY']" in x for x in bad)
+    assert check.main(["analysis", str(d)]) == 1  # the agent gets the text and its retry
+    analysis(d)
+    zs = (d / "zones.csv").read_text().replace("\nPAYDAY,", "\n PAYDAY,")  # a stray space in the agent's zone name
+    (d / "zones.csv").write_text(zs)
+    assert check.analysis(d) == []
+    s = {"common": [{"name": "paydays", "zones": [{"champion": "trees", "zone": "PAYDAY"}]}],
+         "own": {"trees": [{"zone": "HOLIDAY"}]}}
+    (tmp_path / "errors/summary.json").write_text(json.dumps(s))
+    assert check.summary(tmp_path / "errors", ["trees"]) == []  # stripped on both sides
+    s["common"][0]["zones"][0]["zone"] = ["PAYDAY"]
+    (tmp_path / "errors/summary.json").write_text(json.dumps(s))
+    assert any("needs a champion and a zone" in x for x in check.summary(tmp_path / "errors", ["trees"]))
+    assert errors.checked(lambda: 1 / 0) == ["the check could not read the files: ZeroDivisionError: division by zero"]
+
+
+def test_own_errors_may_be_null_when_every_zone_is_common(tmp_path):
+    d = tmp_path / "errors/trees"
+    analysis(d)
+    s = {"common": [{"name": "all", "zones": [{"champion": "trees", "zone": z} for z in ("PAYDAY", "HOLIDAY")]}],
+         "own": {"trees": None}}
+    (tmp_path / "errors/summary.json").write_text(json.dumps(s))
+    assert check.summary(tmp_path / "errors", ["trees"]) == []
+    data = {"trees": {"zones": {z["zone"]: z for z in check.zones(d)}, "forms": check.forms(d)}}
+    assert errors.groups_of({"common": s["common"], "own": {"trees": []}}, data)[1] == {"trees": []}
+
+
+def test_a_repeat_of_the_final_champion_keeps_the_final_mark(tmp_path, monkeypatch):
+    # bug 12: the free branch's step is the same forecast as the family's, and the final champion is the free one
+    p = tmp_path / "a/pool.csv"
+    pool(p)
+    (p.parent / "valid_results.json").write_text("{}")
+    a = {"family": "trees", "where": "w1", "score": 1.0, "results": p.parent / "valid_results.json", "script": "x"}
+    b = {**a, "family": "free-par", "where": "w2"}
+    monkeypatch.setattr(cli, "families", lambda t: [a])
+    monkeypatch.setattr(cli, "free_rows", lambda t: [b])
+    monkeypatch.setattr(cli, "ensemble_row", lambda t: None)
+    monkeypatch.setattr(errors, "final_row", lambda t, rows: b)
+    chs = errors.champions(tmp_path)
+    assert [(c["name"], c["final"]) for c in chs] == [("trees", True)]
+
+
+def test_long_history_and_validate_once(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    errors.long_history(t, json.loads((t / "data/task.json").read_text()), tmp_path / "h.csv")
+    assert (tmp_path / "h.csv").read_text() == "id,target,timestamp,actual\n1,y,2020-01-01,5\n1,y,2020-01-02,6\n"
+    got = []
+    monkeypatch.setattr(cli, "sh", lambda *cmd, **kw: got.append((cmd, kw)))
+    monkeypatch.setattr(cli, "in_env", lambda env: {})
+    assert errors.validated_pool(t, None, {"name": "x", "RECIPE": "recipes/x.yaml"}) == t / "output/pool.csv"
+    cmd, kw = got[0]
+    assert cmd == ("python", "kit/validate.py") and kw["cwd"] == t
+    assert kw["env"]["RECIPE"] == "recipes/x.yaml" and kw["env"]["AUTOHELIX_CALL"] == "tsf-errors"
+
+
+def test_result_md_keeps_its_bytes_and_a_rerun_replaces_only_its_own_line(tmp_path):
+    (tmp_path / "RESULT.md").write_bytes(b"# R\r\nline\x0cform \xe2\x80\xa8 sep\n")
+    errors.add_result_line(tmp_path)
+    once = (tmp_path / "RESULT.md").read_bytes()
+    assert once.startswith(b"# R\r\nline\x0cform \xe2\x80\xa8 sep\n\n" + errors.RESULT_LINE.encode())
+    errors.add_result_line(tmp_path)
+    assert (tmp_path / "RESULT.md").read_bytes() == once
+
+
+def test_the_analysts_role_is_set_on_each_config(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    d = t / "autohelix/error-analyst-trees"
+    d.mkdir(parents=True)
+    (d / "config.yaml").write_text("agent:\n  cli: claude-code\n  timeout: 2h\n")
+    monkeypatch.setattr(cli, "agents_for", lambda t_, role: {"model": f"m-{role}"})
+    assert cli.set_agent(t, "error-analyst-trees", role="error-analyst") is True
+    assert "  model: m-error-analyst\n" in (d / "config.yaml").read_text()
+
+
+def test_an_analyst_runs_no_model_and_reads_no_other_champion(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    monkeypatch.setattr(cli, "copies", lambda task: errors.Path("/c"))
+    block = errors.agent_block(t, others=["neural"])
+    s = json.loads(yaml.safe_load("x: " + block["extra_args"].split(":", 1)[1])["x"][1])
+    assert s["env"]["TSF_ANALYST"] == "1"
+    assert "/c/**/errors/neural" in s["sandbox"]["filesystem"]["denyRead"]
+    assert "Read(//c/**/errors/neural/**)" in s["permissions"]["deny"]
+    assert "TSF_ANALYST" not in json.loads(yaml.safe_load(
+        "x: " + errors.agent_block(t)["extra_args"].split(":", 1)[1])["x"][1]).get("env", {})  # the summary: all
+    import os
+    import subprocess
+    import sys
+    for script in ("forecast.py", "forecast_new.py", "validate.py", "zero_run.py"):
+        r = subprocess.run([sys.executable, str(cli.RECIPE / script)], env={**os.environ, "TSF_ANALYST": "1"},
+                           capture_output=True, text=True, check=False)
+        assert r.returncode == 1 and "runs no model" in r.stderr, script
+
+
+def test_report_lines_come_from_report_json_and_skip_what_it_lacks(tmp_path):
+    (tmp_path / "report.json").write_text(json.dumps({"info": {}, "hints": {"per_origin": [
+        {"origin": "2020-01-11", "mase": 0.5}]}}))
+    assert errors.report_lines(tmp_path / "report.json") == ["MASE per validation window: 2020-01-11 0.50."]
+    assert errors.report_lines(tmp_path / "missing.json") == []

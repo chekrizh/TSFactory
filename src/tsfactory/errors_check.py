@@ -1,7 +1,8 @@
 """Checks of the error-analysis step (tsf errors), by code: one champion's analysis, and the summary.
 
   python check.py analysis errors/<champion>   exit 0 when the analyst's files pass, 1 with what is wrong
-  python check.py analysis errors/<champion> --stop   AutoHelix's stop command: 0 passes (stop), 1 not yet, 2 error
+  python check.py analysis errors/<champion> --stop   AutoHelix's stop command: 0 passes (stop), 1 not yet (also
+      files it cannot read), 2 a wrong command line
   python check.py summary errors   the summary (errors/summary.json) against every accepted analysis
 
 Standalone (no tsfactory import): AutoHelix runs it from the analyst's experiment folder in the task's environment.
@@ -61,18 +62,26 @@ def form_fields(x: dict) -> list:
     fid = x.get("id", "?")
     if miss := [k for k in FORM_KEYS if k not in x]:
         return [f"form {fid}: lacks the key(s) {', '.join(miss)}"]
-    bad = {"kind": x["kind"] not in KINDS, "oracle": not isinstance(x["oracle"], bool),
+    bad = {"id": not isinstance(x["id"], str) or not x["id"].strip(),
+           "zone": not isinstance(x["zone"], str) or not x["zone"].strip(),
+           "kind": not isinstance(x["kind"], str) or x["kind"] not in KINDS, "oracle": not isinstance(x["oracle"], bool),
            "not_checked_on": not isinstance(x["not_checked_on"], (str, type(None))),
            "external_data": not isinstance(x["external_data"], (str, type(None))),
            "idea": not str(x["idea"] or "").strip(), "spec": not str(x["spec"] or "").strip()}
-    want = {"kind": "one of A-E", "oracle": "true or false", "not_checked_on": "dates (text) or null",
+    want = {"id": "a name (text)", "zone": "a zone of zones.csv (text)", "kind": "one of A-E", "oracle": "true or false", "not_checked_on": "dates (text) or null",
             "external_data": "text or null", "idea": "not empty", "spec": "not empty"}
     return [f"form {fid}: {k} is {x[k]!r}, it must be {want[k]}" for k, b in bad.items() if b]
 
 
+def zone_of(x) -> str | None:
+    """A form's or a summary entry's zone name as zones.csv's are compared (stripped), None when it is no text."""
+    z = x.get("zone") if isinstance(x, dict) else None
+    return z.strip() if isinstance(z, str) else None
+
+
 def form_set(fs: list, names: list) -> list:
     """What is wrong with the forms as a whole: ids, the null forms, 3 forms of 3 kinds per zone's idea."""
-    ids = [x.get("id") for x in fs]
+    ids = [str(x.get("id")) for x in fs]
     out = [f"forms.json: form id used more than once: {i}" for i in sorted({str(i) for i in ids if ids.count(i) > 1})]
     for n in NULLS:
         x = next((f for f in fs if f.get("id") == n), None)
@@ -81,11 +90,11 @@ def form_set(fs: list, names: list) -> list:
                        f"null form {n}: kind {x.get('kind')!r}, the brief says A")
     real = [x for x in fs if x.get("id") not in NULLS]
     for z in names:
-        kinds = [x.get("kind") for x in real if x.get("zone") == z]
+        kinds = [k for x in real if zone_of(x) == z and isinstance(k := x.get("kind"), str)]
         if len(kinds) < FORMS_PER_IDEA or len(set(kinds) & KINDS) < FORMS_PER_IDEA:
             out.append(f"zone {z}: {len(kinds)} form(s) of {len(set(kinds) & KINDS)} kind(s); its idea needs "
                        f"{FORMS_PER_IDEA} forms of {FORMS_PER_IDEA} different kinds (A-E)")
-    if stray := sorted({str(x.get("zone")) for x in real} - set(names)):
+    if stray := sorted({str(zone_of(x)) for x in real} - set(names)):
         out.append(f"forms.json: forms of zone(s) not in zones.csv: {', '.join(stray)}")
     return out
 
@@ -120,11 +129,20 @@ def placed(s: dict) -> tuple:
         if not isinstance(zs, list) or not zs or not str(c.get("name") or "").strip():
             out.append(f"common error {i}: needs a name and a non-empty list of zones")
             continue
-        for z in (z for z in zs if isinstance(z, dict)):
-            seen.setdefault((z.get("champion"), z.get("zone")), []).append(f"common error {c['name']}")
+        for z in zs:
+            if not isinstance(z, dict) or not isinstance(z.get("champion"), str) or zone_of(z) is None:
+                out.append(f"common error {c['name']}: every zone needs a champion and a zone (text): {z!r}")
+                continue
+            seen.setdefault((z["champion"], zone_of(z)), []).append(f"common error {c['name']}")
     for ch, zs in s["own"].items():
-        for z in (z for z in (zs if isinstance(zs, list) else []) if isinstance(z, dict)):
-            seen.setdefault((ch, z.get("zone")), []).append(f"own errors of {ch}")
+        if zs is not None and not isinstance(zs, list):  # null: none of its own (every zone is common)
+            out.append(f"own errors of {ch}: a list (or null), not {zs!r}")
+            continue
+        for z in zs or []:
+            if zone_of(z) is None:
+                out.append(f"own errors of {ch}: every entry needs a zone (text): {z!r}")
+                continue
+            seen.setdefault((ch, zone_of(z)), []).append(f"own errors of {ch}")
     return seen, out
 
 
@@ -140,7 +158,7 @@ def summary(errors: Path, champions: list) -> list:
     if not isinstance(s, dict) or not isinstance(s.get("common"), list) or not isinstance(s.get("own"), dict):
         return ['summary.json must be {"common": [...], "own": {"<champion>": [...]}}']
     seen, out = placed(s)
-    want = {(ch, z["zone"]) for ch in champions for z in zones(errors / ch)}
+    want = {(ch, (z.get("zone") or "").strip()) for ch in champions for z in zones(errors / ch)}
     out += [f"zone {z} of {ch} is in no common error and not in {ch}'s own errors"
             for ch, z in sorted(want - set(seen))]
     out += [f"{', '.join(seen[k])}: {k[1]} is not a zone of {k[0]} (its zones.csv)"
@@ -148,7 +166,8 @@ def summary(errors: Path, champions: list) -> list:
     out += [f"zone {k[1]} of {k[0]} is placed more than once: {', '.join(seen[k])}" for k in sorted(want)
             if len(seen.get(k, [])) > 1]
     if (errors / "hypotheses.json").exists():
-        got = {(h.get("champion"), h.get("id")) for h in json.loads((errors / "hypotheses.json").read_text())}
+        got = {(h.get("champion"), h.get("id")) for h in json.loads((errors / "hypotheses.json").read_text())
+               if isinstance(h, dict)}
         out += [f"form {f['id']} of {ch} is not in hypotheses.json" for ch in champions for f in forms(errors / ch)
                 if (ch, f["id"]) not in got]
     return out
@@ -164,9 +183,9 @@ def main(argv) -> int:
         else:
             print(__doc__, file=sys.stderr)
             return 2
-    except Exception as e:  # noqa: BLE001 -- AutoHelix reads exit 1 as "keep going": an error is 2
-        print(f"check failed to run: {type(e).__name__}: {e}")
-        return 2
+    except Exception as e:  # noqa: BLE001 -- files it cannot read: the agent's to fix, so 1 (keep going, one retry)
+        print(f"The check FAILED: it could not read the files: {type(e).__name__}: {e}")
+        return 1
     if bad:
         print("The check FAILED:\n" + "\n".join(f"- {x}" for x in bad))
         return 1
