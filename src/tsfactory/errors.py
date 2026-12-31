@@ -11,7 +11,7 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
 3. The skill's deterministic report (forecast-error-analysis, pinned in FEA_VERSION) on it, with the history and the
    champion's stated score: a score that does not reproduce stops that champion's analysis.
 4. One analyst agent per champion (an AutoHelix run, autohelix/error-analyst-<champion>/; settings.yaml agents role
-   error-analyst), all at once (--one-by-one: one after another): it writes errors/<champion>/ (ANALYSIS.md, zones.csv, forms.json).
+   error-analyst), all at once: it writes errors/<champion>/ (ANALYSIS.md, zones.csv, forms.json).
 5. A check by code (errors_check.py) after its turn; failed, the agent gets the check's text and one more turn; failed
    again, the analysis is not accepted (the step goes on).
 6. A summary agent (autohelix/error-summary/, role error-summary) arranges the accepted zones into errors shared by
@@ -417,7 +417,7 @@ def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values
     shutil.copy(Path(check.__file__), d / "check.py")  # $AUTOHELIX_EXPERIMENT/check.py
 
 
-def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -> dict:
+def run_agents(t: Path, env: Path, configs: list, roles: dict) -> dict:
     """One AutoHelix run per config (2 iterations: the work, and one retry with the check's text; it stops once the
     check passes), landing manually and merged when it ends, as the branches are (cli.branches)."""
     if not configs:  # no champion reproduced: nothing to run
@@ -437,7 +437,7 @@ def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel: bool) -
                                         "its files could not be merged" if merged else "") if x)
 
     (t / ".tsf").mkdir(exist_ok=True)
-    with ThreadPoolExecutor(len(configs) if parallel else 1) as ex:
+    with ThreadPoolExecutor(len(configs)) as ex:  # all at once: an analyst trains no model
         return {c: f"{why} (.tsf/{c}.log)" for c, why in zip(configs, ex.map(one, configs)) if why}
 
 
@@ -623,7 +623,7 @@ def checked(fn, *args) -> list:
         return [f"the check could not read the files: {type(e).__name__}: {e}"]
 
 
-def analyse(t: Path, env: Path, chs: list, ctx: dict, parallel: bool) -> dict:
+def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
     """The analysts of the reproduced champions; their accepted files (zones by name, forms) per champion."""
     todo = [c for c in chs if c["status"]["reproduced"]]
     for c in chs:
@@ -636,7 +636,7 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict, parallel: bool) -> dict:
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
                "autohelix", SKILL_IN_TASK)
     runs = run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
-        (f"{ANALYST}-{c['name']}" for c in todo), ANALYST), parallel)
+        (f"{ANALYST}-{c['name']}" for c in todo), ANALYST))
     data = {}
     for c in todo:
         d = t / "errors" / c["name"]
@@ -654,7 +654,7 @@ def summarise(t: Path, env: Path, data: dict) -> tuple:
     names = sorted(data)
     write_config(t, SUMMARY, "config.error-summary.yaml.tmpl", champions=", ".join(names), names=" ".join(names))
     cli.commit(t, "Error analysis: the summary agent's config", "autohelix")
-    runs = run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY}, False)
+    runs = run_agents(t, env, [SUMMARY], {SUMMARY: SUMMARY})
     if bad := checked(check.summary, t / "errors", names):
         return fallback_summary(data), "; ".join(bad + list(runs.values()))
     s = json.loads((t / "errors/summary.json").read_text())
@@ -716,7 +716,7 @@ def restore(t: Path, start: str):
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
-def run(t: Path, env: Path, parallel: bool = True) -> bool:
+def run(t: Path, env: Path) -> bool:
     """The step on task t; False when settings.yaml switches it off. Failed half way: everything put back (restore)."""
     chs = plan(t)
     if chs is None:
@@ -728,14 +728,14 @@ def run(t: Path, env: Path, parallel: bool = True) -> bool:
     start = subprocess.run(cli.GIT + ["-C", str(t), "rev-parse", "HEAD"], capture_output=True, text=True,
                            check=True).stdout.strip()
     try:
-        work(t, env, chs, skill, parallel)
+        work(t, env, chs, skill)
     except BaseException:
         restore(t, start)
         raise
     return True
 
 
-def work(t: Path, env: Path, chs: list, skill: Path, parallel: bool):
+def work(t: Path, env: Path, chs: list, skill: Path):
     shutil.rmtree(t / "errors", ignore_errors=True)  # the previous analysis is in git
     shutil.rmtree(t / SKILL_IN_TASK, ignore_errors=True)
     shutil.copytree(skill, t / SKILL_IN_TASK, ignore=shutil.ignore_patterns("__pycache__"))
@@ -749,7 +749,7 @@ def work(t: Path, env: Path, chs: list, skill: Path, parallel: bool):
         print(f"errors: {c['name']}: " + ("score reproduced" if c["status"]["reproduced"] else c["status"]["why"]),
               flush=True)
     ctx = context(t, chs)
-    data = analyse(t, env, chs, ctx, parallel)
+    data = analyse(t, env, chs, ctx)
     summary, problem = summarise(t, env, data) if data else ({"common": [], "own": {}}, "")
     ctx.update(summary=summary, summary_problem=problem, groups=groups_of(summary, data))
     (t / "errors/hypotheses.json").write_text(json.dumps(hypotheses(summary, data), indent=1) + "\n")

@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import re
+import sys
 import threading
 import time
 
@@ -183,7 +184,7 @@ def stand_ins(monkeypatch, t, broken=()):
 
     calls = []
 
-    def run_agents(t_, env, configs, roles, parallel):
+    def run_agents(t_, env, configs, roles):
         calls.append((configs, roles))
         for cfg in configs:
             if cfg == errors.SUMMARY:
@@ -276,23 +277,29 @@ def test_a_champion_whose_score_does_not_reproduce_or_whose_analysis_fails_twice
 def test_report_runs_the_step_also_when_not_accepted_and_still_fails(tmp_path, monkeypatch):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.9)}, {}, {"seasonal_naive": 1.68})
     ran = []
-    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append((t_, parallel)))
+    monkeypatch.setattr(errors, "run", lambda t_, env: ran.append(t_))
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
     with pytest.raises(cli.NotAccepted):
-        cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True, one_by_one=False))
-    assert ran == [(t, True)]  # the analysts run all at once unless --one-by-one
+        cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True))
+    assert ran == [t]
 
 
-def test_the_analysts_run_all_at_once_by_default_and_one_by_one_on_request(tmp_path, monkeypatch):
+def test_the_analysts_always_run_all_at_once(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(cli, "autohelix_run", lambda t_, env, config, a, **k: seen.append(threading.get_ident())
                         or time.sleep(0.2))
     monkeypatch.setattr(cli, "merge_run", lambda *a: None)
     configs = ["a", "b", "c"]
-    for parallel, threads in ((True, 3), (False, 1)):
-        seen.clear()
-        errors.run_agents(tmp_path, None, configs, dict.fromkeys(configs, "error-analyst"), parallel)
-        assert len(set(seen)) == threads
+    errors.run_agents(tmp_path, None, configs, dict.fromkeys(configs, "error-analyst"))
+    assert len(set(seen)) == 3
+
+
+@pytest.mark.parametrize("command", ["report", "errors"])
+def test_there_is_no_one_by_one_flag(command, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["tsf", command, "x", "--one-by-one"])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 2 and "unrecognized arguments: --one-by-one" in capsys.readouterr().err
 
 
 def test_a_blend_champion_reads_the_forecasts_its_script_wrote_like_any_other(tmp_path, monkeypatch):
@@ -427,7 +434,7 @@ def test_the_skill_checks_the_score_second_where_it_can_with_six_decimals(tmp_pa
 
 def test_no_champion_reproduced_is_a_report_not_a_crash(tmp_path, monkeypatch):
     # bug 1: zero analysts to run
-    errors.run_agents(tmp_path, None, [], {}, True)
+    errors.run_agents(tmp_path, None, [], {})
     t = finished(tmp_path)
     stand_ins(monkeypatch, t, broken=())
     monkeypatch.setattr(errors, "fea", lambda t_, env, c, ctx: (t_ / "errors" / c["name"]).mkdir(parents=True) or (
@@ -445,16 +452,16 @@ def test_a_bug_in_the_step_does_not_stop_the_report_or_the_batch(tmp_path, monke
 
     monkeypatch.setattr(errors, "run", boom)
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
-    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True, one_by_one=False))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True))
     assert "ValueError: a bug" in capsys.readouterr().err
 
 
-def test_the_step_starts_in_the_background_with_its_flags(tmp_path, monkeypatch):
+def test_the_step_starts_in_the_background(tmp_path, monkeypatch):
     t = finished(tmp_path)
     got = []
     monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None: got.append((where, argv)))
-    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, one_by_one=True))
-    assert got == [(t, ["errors", str(t), "--one-by-one"])]
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False))
+    assert got == [(t, ["errors", str(t)])]
 
 
 @pytest.mark.parametrize("value, want", [
@@ -668,7 +675,7 @@ def test_nothing_to_analyse_is_said_here_before_the_background(tmp_path, monkeyp
     monkeypatch.setattr(errors.task_settings, "load", lambda t_: {"error_analysis": {"champions": ["neural"]}})
     started = []
     monkeypatch.setattr(cli, "start_background", lambda *a, **k: started.append(a))
-    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, one_by_one=False))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False))
     assert started == [] and "no champion to analyse" in capsys.readouterr().err
     (t / "champion/score.json").unlink()
     with pytest.raises(cli.Failed, match="no champion yet"):
@@ -678,6 +685,6 @@ def test_nothing_to_analyse_is_said_here_before_the_background(tmp_path, monkeyp
 def test_an_agents_failed_run_or_merge_is_named(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "autohelix_run", lambda *a, **k: 3)
     monkeypatch.setattr(cli, "merge_run", lambda *a: 1)
-    got = errors.run_agents(tmp_path, None, ["error-analyst-trees"], {"error-analyst-trees": "error-analyst"}, True)
+    got = errors.run_agents(tmp_path, None, ["error-analyst-trees"], {"error-analyst-trees": "error-analyst"})
     assert got == {"error-analyst-trees": "its run ended with exit 3 and its files could not be merged "
                                           "(.tsf/error-analyst-trees.log)"}

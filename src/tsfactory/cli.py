@@ -1337,10 +1337,9 @@ def errors_after_report(t: Path, a):
         if errors.plan(t) is None:  # switched off; or why not (Failed), here before the background
             return
         if getattr(a, "foreground", True):
-            errors.run(t, ensure_env(), not getattr(a, "one_by_one", False))
+            errors.run(t, ensure_env())
         else:
-            start_background(argparse.Namespace(command="errors", dir=a.dir), t,
-                             ["errors", a.dir] + (["--one-by-one"] if a.one_by_one else []))
+            start_background(argparse.Namespace(command="errors", dir=a.dir), t, ["errors", a.dir])
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
@@ -1350,7 +1349,7 @@ def errors_after_report(t: Path, a):
 def cmd_errors(a):
     from tsfactory import errors
 
-    errors.run(task(a.dir), ensure_env(), not a.one_by_one)
+    errors.run(task(a.dir), ensure_env())
 
 
 def classes(v) -> set:
@@ -1692,8 +1691,6 @@ def main():
                       ("errors", "error analysis of the champions (errors/ERRORS.md); also run by `tsf report`")):
         p = sub.add_parser(name, help=hlp)
         p.add_argument("dir")
-        p.add_argument("--one-by-one", action="store_true",
-                       help="the error analysts one after another instead of all at once (as the branches without --parallel)")
         p.add_argument("--foreground", action="store_true",
                        help="stay attached to the terminal" + (" until the error analysis ends" if name == "report"
                                                                 else " (default: in the background, see `tsf status`)"))

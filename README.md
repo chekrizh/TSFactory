@@ -130,7 +130,7 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
 Error analysis (`tsf errors`, also after `tsf report` and in `tsf batch`): for each champion (each family's result,
 the free and ensemble branches', the final one; settings.yaml `error_analysis` narrows them or turns it off) code runs
 the [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis) skill's report on its own
-validation forecasts, checking that its score reproduces; an agent per champion (all at once; `--one-by-one`: one after another) finds the zones where it errs and,
+validation forecasts, checking that its score reproduces; an agent per champion (all at once) finds the zones where it errs and,
 per zone, what the model does not know and three ways to give it; a summary agent sorts the zones into errors the
 champions share and their own. `errors/ERRORS.md` is the report, `errors/hypotheses.json` the list of hypotheses.
 The skill's version is pinned in `src/tsfactory/FEA_VERSION`.
