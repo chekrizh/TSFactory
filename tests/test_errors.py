@@ -985,3 +985,22 @@ def test_the_metrics_the_skill_checks_come_from_its_own_command_line(tmp_path):
         "import argparse\np = argparse.ArgumentParser()\n"
         "p.add_argument('--stated-metric', choices=['mase', 'rmsse'])\np.parse_args()\n")
     assert errors.skill_metrics(None, tmp_path) == {"mase", "rmsse"}
+
+
+def test_a_summary_not_accepted_is_said_plainly_and_every_zone_kept_under_its_champion(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    calls = stand_ins(monkeypatch, t)
+    real = errors.run_agents
+
+    def agents(t_, env, configs, roles):
+        got = real(t_, env, configs, roles)
+        if configs == [errors.SUMMARY]:  # both of its turns: a summary that loses every zone
+            (t_ / "errors/summary.json").write_text(json.dumps({"common": [], "own": {}}))
+        return got
+
+    monkeypatch.setattr(errors, "run_agents", agents)
+    assert errors.run(t, None) is True and calls
+    md = (t / "errors/ERRORS.md").read_text()
+    assert "The summary of the champions' errors was not accepted (zone HOLIDAY of statistical is in no common " \
+           "error and not in statistical's own errors" in md and "every zone is listed under its own champion." in md
+    assert "Zones: 4 (common 0, own 4)." in md
