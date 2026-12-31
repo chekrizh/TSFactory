@@ -254,6 +254,7 @@ def test_the_step_writes_errors_and_leaves_the_report_as_it_was(tmp_path, monkey
     assert len(hyp) == 16
     pay = next(h for h in hyp if h["champion"] == "trees" and h["id"] == "PAYDAY-F1")
     assert (pay["champions"], pay["common_error"]) == (["statistical", "trees"], "paydays")
+    assert all(h["not_accepted"] is None for h in hyp)
     assert (t / "errors/trees/pool.csv").read_text() == (next(t.glob(".autohelix/runs/*-trees")) / (
         "iterations/002/observe/pipeline/output/pool.csv")).read_text()
     goal = yaml.safe_load((t / "autohelix/error-analyst-trees/config.yaml").read_text())
@@ -271,7 +272,12 @@ def test_a_champion_whose_score_does_not_reproduce_or_whose_analysis_fails_twice
     assert "Champions analysed: 0 of 2, stated score reproduced for 1 of 2." in md
     assert "Analysis skipped: stated not reproduced" in md
     assert "Analysis not accepted: zone PAYDAY: 3 form(s) of 2 kind(s)" in md
-    assert json.loads((t / "errors/hypotheses.json").read_text()) == []
+    assert "errors/hypotheses.json (the forms of analyses not accepted are there too, marked not_accepted)." in md
+    hyp = json.loads((t / "errors/hypotheses.json").read_text())
+    assert hyp and {h["champion"] for h in hyp} == {"trees"}  # the skipped one wrote nothing
+    assert all(h["not_accepted"].startswith("zone PAYDAY: 3 form(s) of 2 kind(s)") and h["champions"] == ["trees"]
+               and h["common_error"] is None for h in hyp)
+    assert {h["id"] for h in hyp} == {f["id"] for f in check.forms(t / "errors/trees")}
 
 
 def test_report_runs_the_step_also_when_not_accepted_and_still_fails(tmp_path, monkeypatch):
@@ -744,3 +750,26 @@ def test_result_md_says_running_then_the_result(tmp_path, monkeypatch):
     assert seen[0].rstrip("\n").splitlines()[-1].startswith("Error analysis: running (started ")
     last = (t / "RESULT.md").read_text().rstrip("\n").splitlines()
     assert last[-1].startswith(errors.RESULT_LINE) and not any("running" in x for x in last)
+
+
+def test_the_check_reads_hypotheses_json_too(tmp_path):
+    e = tmp_path / "errors"
+    analysis(e / "trees")
+    analysis(e / "neural", kinds="AAB")
+    ids = {ch: [f["id"] for f in check.forms(e / ch)] for ch in ("trees", "neural")}
+
+    def write(rows):
+        (e / "hypotheses.json").write_text(json.dumps(rows))
+        return check.hypotheses(e, ["trees"], {"neural": "zone PAYDAY: 3 form(s) of 2 kind(s)"})
+
+    good = [{"champion": "trees", "id": i, "not_accepted": None} for i in ids["trees"]] + [
+        {"champion": "neural", "id": i, "not_accepted": "zone PAYDAY: 3 form(s) of 2 kind(s)"} for i in ids["neural"]]
+    assert write(good) == []
+    assert write(good[1:]) == [f"form {ids['trees'][0]} of trees is not in hypotheses.json"]
+    assert write([{**good[0], "not_accepted": "x"}, *good[1:]]) == [
+        f"form {ids['trees'][0]} of trees: its analysis is accepted, but it is marked not_accepted"]
+    assert write([*good[:-1], {**good[-1], "not_accepted": None}]) == [
+        f"form {ids['neural'][-1]} of neural: its analysis is not accepted, but not_accepted gives no reason"]
+    assert write([*good, {"champion": "ensemble", "id": "X-F1", "not_accepted": None}]) == [
+        "form X-F1 of ensemble: ensemble was not analysed"]
+    assert write({"x": 1}) == ["hypotheses.json must be a list of forms"]

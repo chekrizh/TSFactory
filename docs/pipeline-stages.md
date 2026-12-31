@@ -48,7 +48,8 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, all at once,
    runs no model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
    summary agent sorts the accepted zones into common errors and each champion's own (`errors/summary.json`, checked:
-   no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number.
+   no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number (hypotheses.json
+   also keeps the forms of analyses not accepted, marked `not_accepted` with the reason, and is checked by code).
 
 ### One step of a branch
 

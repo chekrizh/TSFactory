@@ -505,15 +505,35 @@ def fallback_summary(data: dict) -> dict:
                                    for ch, d in data.items()}}
 
 
-def hypotheses(summary: dict, data: dict) -> list:
-    """Every form of every accepted champion, with the champions its zone's error belongs to."""
+def hypotheses(summary: dict, data: dict, rejected: dict) -> list:
+    """Every form of every accepted champion, with the champions its zone's error belongs to (not_accepted: null); then
+    the forms of each analysis that was not accepted (`rejected`: champion -> (forms, why)), not_accepted: why. The
+    next stage decides what to do with those; they are marked so that it cannot take them for checked ones."""
     common = {(z["champion"], z["zone"]): c for c in summary.get("common", []) for z in c["zones"]}
     out = []
     for ch, d in data.items():
         for f in d["forms"]:
             c = common.get((ch, f["zone"]))
             chs = sorted({z["champion"] for z in c["zones"]}) if c else [ch]
-            out.append({"champion": ch, **f, "champions": chs, "common_error": c["name"] if c else None})
+            out.append({"champion": ch, **f, "champions": chs, "common_error": c["name"] if c else None,
+                        "not_accepted": None})
+    for ch, (fs, why) in rejected.items():
+        out += [{"champion": ch, **f, "champions": [ch], "common_error": None, "not_accepted": why} for f in fs]
+    return out
+
+
+def rejected_forms(t: Path, chs: list) -> dict:
+    """champion -> (its forms.json's forms that read as forms, why its analysis was not accepted), for the analyses
+    that ran and were not accepted (a file that does not read gives no forms: there is nothing to keep)."""
+    out = {}
+    for c in chs:
+        if c["analysis"] == "not accepted":
+            try:
+                fs = check.forms(t / "errors" / c["name"])
+            except (OSError, ValueError):
+                fs = []
+            fs = [f for f in fs if isinstance(f, dict) and isinstance(f.get("id"), str)] if isinstance(fs, list) else []
+            out[c["name"]] = (fs, c["why"] or "not accepted")
     return out
 
 
@@ -533,7 +553,10 @@ def header(task_name: str, chs: list, data: dict, ctx: dict) -> list:
             f"Not checked on: {ctx['not_covered']} " + (
                 f"{nco} of {nf} forms name dates outside the windows (by form at the end)." if nco else
                 "No form names dates outside them."),
-            "Hypotheses for phase 2: errors/hypotheses.json. Each champion's full analysis: errors/<champion>/.", ""]
+            "Hypotheses for phase 2: errors/hypotheses.json" + (
+                " (the forms of analyses not accepted are there too, marked not_accepted)" if any(
+                    c.get("analysis") == "not accepted" for c in chs) else "") +
+            ". Each champion's full analysis: errors/<champion>/.", ""]
 
 
 def summary_table(chs: list, data: dict, ctx: dict) -> list:
@@ -759,10 +782,11 @@ def work(t: Path, env: Path, chs: list, skill: Path):
     data = analyse(t, env, chs, ctx)
     summary, problem = summarise(t, env, data) if data else ({"common": [], "own": {}}, "")
     ctx.update(summary=summary, summary_problem=problem, groups=groups_of(summary, data))
-    (t / "errors/hypotheses.json").write_text(json.dumps(hypotheses(summary, data), indent=1) + "\n")
+    rejected = rejected_forms(t, chs)
+    (t / "errors/hypotheses.json").write_text(json.dumps(hypotheses(summary, data, rejected), indent=1) + "\n")
     (t / "errors/ERRORS.md").write_text(render(t, chs, data, ctx))
-    if bad := check.summary(t / "errors", sorted(data)) if data and not problem else []:
-        raise cli.Failed(f"errors/hypotheses.json misses forms: {'; '.join(bad)}")  # code built it: a bug, not the agent's
+    if bad := check.hypotheses(t / "errors", sorted(data), {ch: why for ch, (_, why) in rejected.items()}):
+        raise cli.Failed(f"errors/hypotheses.json: {'; '.join(bad)}")  # code built it: a bug, not the agent's
     add_result_line(t)
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
                "champions accepted)", "errors", "RESULT.md", *(["pool"] if (t / "pool").exists() else []))  # a blend's pool.csv

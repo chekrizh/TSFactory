@@ -150,7 +150,7 @@ def placed(s: dict) -> tuple:
 def summary(errors: Path, champions: list) -> list:
     """What is wrong with errors/summary.json against the accepted analyses of `champions` (names): every zone of every
     champion in a common error tagged with that champion or in that champion's own errors (once), nothing that is not
-    a zone of that champion, and every form of every champion in hypotheses.json (when it exists)."""
+    a zone of that champion."""
     errors = Path(errors)
     try:
         s = json.loads((errors / "summary.json").read_text())
@@ -166,11 +166,27 @@ def summary(errors: Path, champions: list) -> list:
             for k in sorted(set(seen) - want, key=str)]
     out += [f"zone {k[1]} of {k[0]} is placed more than once: {', '.join(seen[k])}" for k in sorted(want)
             if len(seen.get(k, [])) > 1]
-    if (errors / "hypotheses.json").exists():
-        got = {(h.get("champion"), h.get("id")) for h in json.loads((errors / "hypotheses.json").read_text())
-               if isinstance(h, dict)}
-        out += [f"form {f['id']} of {ch} is not in hypotheses.json" for ch in champions for f in forms(errors / ch)
-                if (ch, f["id"]) not in got]
+    return out
+
+
+def hypotheses(errors: Path, accepted: list, not_accepted: dict) -> list:
+    """What is wrong with errors/hypotheses.json (code writes it): every form of every accepted analysis in it with
+    not_accepted null; a form of an analysis that was not accepted (`not_accepted`: champion -> why) with that reason;
+    no form of a champion that was not analysed."""
+    h = json.loads((Path(errors) / "hypotheses.json").read_text())
+    if not isinstance(h, list) or not all(isinstance(x, dict) for x in h):
+        return ["hypotheses.json must be a list of forms"]
+    out, got = [], {(x.get("champion"), x.get("id")) for x in h}
+    out += [f"form {f['id']} of {ch} is not in hypotheses.json" for ch in accepted for f in forms(Path(errors) / ch)
+            if (ch, f["id"]) not in got]
+    for x in h:
+        ch, why = x.get("champion"), x.get("not_accepted")
+        if ch in accepted and why is not None:
+            out.append(f"form {x.get('id')} of {ch}: its analysis is accepted, but it is marked not_accepted")
+        elif ch in not_accepted and not (isinstance(why, str) and why.strip()):
+            out.append(f"form {x.get('id')} of {ch}: its analysis is not accepted, but not_accepted gives no reason")
+        elif ch not in accepted and ch not in not_accepted:
+            out.append(f"form {x.get('id')} of {ch}: {ch} was not analysed")
     return out
 
 

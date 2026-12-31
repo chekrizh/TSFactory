@@ -7,7 +7,8 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 - New step at the end of a run, error analysis: where each champion errs and what it may lack. `tsf report` starts
   it in the background (`--foreground` waits for it); `tsf batch` runs it after each report; `tsf errors DIR` runs it
   alone. It runs also when the report is NOT ACCEPTED (the report still fails). Output: `errors/ERRORS.md` (one
-  line in RESULT.md points to it), `errors/hypotheses.json` (every hypothesis, with the champions it belongs to) and
+  line in RESULT.md points to it), `errors/hypotheses.json` (every hypothesis, with the champions it belongs to; the forms of an analysis
+  that was not accepted too, each marked `not_accepted` with the reason; code checks the file) and
   `errors/<champion>/` (each champion's forecasts, the skill's report and its analyst's files).
 - Champions: each family's result, the free branches' best accepted step, the ensemble branch's result and the final
   champion, without repeats, each on its own forecasts on the validation windows (never the task's output/pool.csv).
