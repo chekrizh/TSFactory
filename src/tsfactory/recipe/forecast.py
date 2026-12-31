@@ -460,23 +460,27 @@ def covs(model, units, use):
     return kw
 
 
+KIND_ORDER = {"deterministic": 0, "forecast": 1, "as_of": 2}  # independent: the more exact future first
+
+
 def full_rank_xreg(model):
-    """statsforecast's ARIMA and AutoARIMA refuse covariates that are linearly dependent on a series' history ('xreg is
-    rank deficient'), which lost the model on the whole run; other models take them as they are."""
+    """Covariates linearly dependent on a series' history: statsforecast's AutoARIMA refuses them ('xreg is rank
+    deficient'), which lost the model on the whole run; its ARIMA fits them with unidentified coefficients and an
+    explosive forecast the guard replaces. Other models take them as they are."""
     return isinstance(model, dm.StatsForecastModel) and type(model.model).__name__ in ("AutoARIMA", "ARIMA")
 
 
 def independent(c, y, kinds):
     """Covariates c of one series y for full_rank_xreg, less each column that on y's span is a linear combination of
-    the intercept and the columns kept before it (a closed day and a planned closed day, equal on the history). A column
-    whose future is exact (known_dynamic_kind other than as_of) is tried before one whose future is an estimate held
-    from the cut (as_of), then the task's order. A constant column stays (statsforecast drops it itself), and so do rows
+    the intercept and the columns kept before it (a closed day and a planned closed day, equal on the history). Columns are
+    tried by how exact their future is (known_dynamic_kind: deterministic, then forecast, then as_of, an estimate held
+    from the cut; a column without a kind counts as deterministic), then in the task's order. A constant column stays (statsforecast drops it itself), and so do rows
     with a missing value out of the check, as statsforecast does. Every other c is returned as it is
     (test_autoarima_takes_known_columns_equal_on_the_history, test_independent_keeps_the_exact_future)."""
     v = c.slice_intersect(y).values(copy=False).astype(np.float64)
     v = v[~np.isnan(v).any(axis=1)]
     keep, base = set(), np.ones((len(v), 1))
-    for j in sorted(range(v.shape[1]), key=lambda j: (kinds.get(c.components[j]) == "as_of", j)):
+    for j in sorted(range(v.shape[1]), key=lambda j: (KIND_ORDER.get(kinds.get(c.components[j]), 0), j)):
         col = v[:, j:j + 1]
         if np.ptp(col) == 0:
             keep.add(j)

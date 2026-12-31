@@ -815,3 +815,7 @@ def test_independent_keeps_the_exact_future():
     kept = forecast.independent(c, y, {"closed": "as_of", "closed_planned": "deterministic"})
     assert list(kept.components) == ["closed_planned"]
     assert list(forecast.independent(c, y, {}).components) == ["closed"]
+    kept = forecast.independent(c, y, {"closed": "forecast", "closed_planned": "as_of", "closed_copy": "deterministic"})
+    assert list(kept.components) == ["closed_copy"]  # deterministic before forecast before as_of
+    kept = forecast.independent(c, y, {"closed": "as_of", "closed_planned": "forecast"})
+    assert list(kept.components) == ["closed_copy"]  # no kind: deterministic
