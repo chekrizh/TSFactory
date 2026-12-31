@@ -306,6 +306,12 @@ def stop_with_children(signum, _frame):
     """`kill <pid>` of a run (the pid `tsf status` shows) stops what it started too: the zero run's model training, the
     AutoHelix runs and their agents would go on without it. They get the same signal, and those still there 10 s later
     are killed. The run ends as a killed process does (no exit recorded: `tsf status` says STOPPED)."""
+    stop_children(signum)
+    os._exit(128 + signum)
+
+
+def stop_children(signum):
+    """What this process started gets `signum`; those still there 10 s later are killed."""
     kids = descendants(os.getpid())
     print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
     for sig, wait in ((signum, 10), (signal.SIGKILL, 0)):
@@ -319,7 +325,6 @@ def stop_with_children(signum, _frame):
                 while os.waitpid(-1, os.WNOHANG)[0]:  # our own children: reaped, so that they count as gone
                     pass
             time.sleep(0.1)
-    os._exit(128 + signum)
 
 
 def job_line(where: Path, command: str):
@@ -1139,7 +1144,8 @@ def cmd_batch(a):
         try:
             failed = train(t, env, a)
             try:
-                report(t)
+                with task_lock(t, "report"):  # a `tsf errors` started earlier on this task may hold it
+                    report(t)
             except NotAccepted:
                 errors_after_report(t, a)
                 raise
@@ -1742,7 +1748,10 @@ def main():
         from tsfactory import errors
 
         print(ensure_env())
-        print(errors.skill_dir())
+        try:
+            print(errors.skill_dir())
+        except Failed as e:  # github.com out of reach, say: a message, not a traceback
+            sys.exit(f"tsf: {e}")
         if sandbox_tools():
             print(sandbox_tools(), file=sys.stderr)
         return

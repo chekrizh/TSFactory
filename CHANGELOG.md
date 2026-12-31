@@ -37,6 +37,12 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 - One of `tsf train`, `tsf report`, `tsf errors` at a time per task (the lock `tsf train` already took,
   .tsf/train.lock): another one refuses at once, naming the one that runs. RESULT.md's line of the step says
   `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
+- A step stopped by `kill` puts the task back as a failed one does (pool/ and recipes/ included). A task trained
+  before has kit scripts without the analysts' guard: they get it for the analysis only, byte for byte as before
+  after it. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
+  name in settings.yaml that is no champion is refused, the zone name NULL is reserved for the null forms, and the
+  skill's cache folder names its commit. A blend's pool.csv holds only the columns it blended (no member's quantiles
+  beside a blended point forecast). The step commits only its own files.
 - Nothing that `tsf report` writes changes (RESULT.md gets one line at its end, its bytes kept). Nothing to analyse is
   said before the step goes to the background; a step that fails half way leaves the previous analysis and RESULT.md
   as they were. The analysts run no model (kit/forecast.py, validate.py, zero_run.py, forecast_new.py refuse to start

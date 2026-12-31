@@ -24,9 +24,12 @@ import datetime
 import fcntl
 import hashlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +46,6 @@ SKILL_IN_REPO = "skills/forecast-error-analysis"  # the skill's folder in its re
 BRIEF_IN_REPO, BRIEF = "docs/stage/ANALYST.md", "ANALYST.md"  # the analyst's brief there; beside SKILL.md here
 SKILL_IN_TASK = f"{cli.KIT}/forecast-error-analysis"  # where the agents read it (their sandbox reads only the task)
 ANALYST, SUMMARY = "error-analyst", "error-summary"  # settings.yaml agents roles
-METRICS = {"mase", "mae", "rmse", "mape", "smape", "wape"}  # what fea_report.py recomputes (--stated-metric)
 LINE_START = "Error analysis:"  # RESULT.md's line of this step: the result, or running, or failed
 RESULT_LINE = f"{LINE_START} errors/ERRORS.md"
 HISTORY = "errors/history_long.csv"  # data/history.csv in the pool's long form (id, target, timestamp, actual)
@@ -64,7 +66,7 @@ def skill_dir(repo: str | None = None, root: Path | None = None) -> Path:
     fetched once by git at exactly the pinned commit (git checks every object against its hash)."""
     tag, sha, url = pin()
     root = root or cli.cache_root()
-    d = root / "skills" / f"forecast-error-analysis-{tag}"
+    d = root / "skills" / f"forecast-error-analysis-{tag}-{sha[:12]}"  # a new commit under the same tag: fetched anew
     if (d / "SKILL.md").exists() and (d / BRIEF).exists():
         return d
     d.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +164,10 @@ def final_row(t: Path, rows: list):
                              f"({mine['family']} {mine.get('in_sample', mine['score'])}): run `tsf report` again first")
         return mine
     if s.get("source") == "custom":
-        return {**cli.custom_row(t), "family": "custom-baseline"}
+        if (cr := cli.custom_row(t)) is None:
+            raise cli.Failed("champion/ is the custom baseline, but its results are gone (custom_baseline/forecast.py "
+                             "or zero/custom_baseline/): run `tsf report` again first")
+        return {**cr, "family": "custom-baseline"}
     if s.get("source") == "simple baseline":
         return {"family": "simple-baseline", "score": s["valid_score"], "where": s["from"], "results": None,
                 "script": s.get("script") or "champion/forecast.py"}
@@ -176,6 +181,9 @@ def champions(t: Path, names="all") -> list:
     fin = final_row(t, rows)
     if fin is not None and fin not in rows:
         rows.append(fin)
+    if names != "all" and (unknown := [n for n in names if n not in {r["family"] for r in rows}]):
+        raise cli.Failed(f"settings.yaml error_analysis names {', '.join(unknown)}, which is no champion of this task "
+                         f"(its champions: {', '.join(sorted({r['family'] for r in rows}))})")
     out, seen = [], {}
     for r in rows:
         script, blended = blend_pool(t, r)
@@ -244,6 +252,7 @@ def blend_file(t: Path, env: Path, c: dict):
     if changed:
         return (f"kit/{name} run again does not give the blend that was trained ({', '.join(changed)}); "
                 "pool/ and recipes/ put back")
+    c["kept"] = [k for k in keep if (t / k).exists()]  # committed with the analysis (nothing else of pool/)
     p = blend_pool(t, {"recipe": t / "recipes" / next(k for k, v in BLENDS.items() if v[0] == name)})[1]
     return p or f"kit/{name} run again wrote no forecasts of the blend"
 
@@ -268,6 +277,15 @@ def factory_score(t: Path, env: Path, pool: Path):
     if r.returncode:
         return (r.stderr or r.stdout).strip().splitlines()[-1:] or ["errors_score.py failed"]
     return float(r.stdout)
+
+
+def skill_metrics(env: Path, skill: Path) -> set:
+    """The metrics the pinned skill's report recomputes: the choices of its --stated-metric, read from its own
+    command line (its --help), so that a newer skill's list is used as it is."""
+    r = subprocess.run([*(["python"] if env else [sys.executable]), "-I", str(skill / "scripts/fea_report.py"), "--help"],
+                       env=cli.in_env(env) if env else None, capture_output=True, text=True, check=False)
+    m = re.search(r"--stated-metric \{([^}]*)\}", r.stdout)
+    return set(m.group(1).split(",")) if m else set()
 
 
 def champion_pool(t: Path, env: Path, c: dict, out: Path) -> str:
@@ -299,7 +317,9 @@ def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
     if round(got, 6) != round(float(c["score"]), 6):
         return {"reproduced": False, "why": f"stated {metric} {c['score']}, its pool.csv gives {round(got, 6)}"}
     weighted = "window_weight" in (d / "pool.csv").open().readline().strip().split(",")
-    skill_checks = metric.lower() in METRICS and not weighted  # else its check cannot reproduce a correct score
+    if "skill_metrics" not in ctx:
+        ctx["skill_metrics"] = skill_metrics(env, ctx["skill"])
+    skill_checks = metric.lower() in ctx["skill_metrics"] and not weighted  # else its check cannot reproduce a correct score
     cmd = ["python", "-I", ctx["skill"] / "scripts/fea_report.py", d / "pool.csv", "--out", d / "fea", "--series",
            "id", "target", "--history", ctx["history"], "--history-date", "timestamp", "--history-value", "actual",
            "--quiet"]
@@ -381,13 +401,54 @@ def agent_block(t: Path, others=None) -> dict:
     ag = yaml.safe_load((t / "autohelix/prep/config.yaml").read_text())["agent"]
     s = cli.sandbox_settings(t)
     if others is not None:
-        hidden = [f"{cli.copies(t)}/**/errors/{o}" for o in others]
+        hidden = [f"{cli.copies(t)}/**/errors/{o}" for o in others] + [f"{cli.copies(t)}/**/.git"]  # git show: too
         s["sandbox"]["filesystem"]["denyRead"] += hidden
         s["permissions"]["deny"] += [f"Read(/{h}/**)" for h in hidden]  # `//`: absolute in permission rules
         s["env"] = {**s.get("env", {}), "TSF_ANALYST": "1"}
     args = ["--settings", json.dumps(s), "--strict-mcp-config"]
     return {"agent": ag["cli"], "agent_timeout": str(ag["timeout"]),
             "extra_args": f"  extra_args: {json.dumps(args)}\n" if ag["cli"] == "claude-code" else ""}
+
+
+GUARDED = ("forecast.py", "forecast_new.py", "validate.py", "zero_run.py")  # the kit scripts that run models
+ANCHOR = "from pathlib import Path\n"  # where each of them has the guard (every version since it was written)
+
+
+def guard_block(name: str) -> str:
+    """The analyst's guard for a task's kit script made before it had one (self-contained: its own imports)."""
+    return (f"\nimport os as _tsf_os  # tsf errors: the error analysts run no model (put back after the analysis)\n"
+            f"import sys as _tsf_sys\n\nif _tsf_os.environ.get(\"TSF_ANALYST\"):\n"
+            f"    _tsf_sys.exit(\"{name} does not run in the error analysis: it runs no model. Read the champion's "
+            f"forecasts (errors/<champion>/pool.csv) and the skill's report (errors/<champion>/fea/) instead.\")\n")
+
+
+def guarded(text: str, name: str) -> str:
+    """`text` with the guard: as it is if it has one; else the block after ANCHOR (none: at the top), nothing else
+    changed (checked: the block taken out gives `text` back)."""
+    if "TSF_ANALYST" in text:
+        return text
+    i = text.find(ANCHOR)
+    i = 0 if i < 0 else i + len(ANCHOR)
+    out = text[:i] + guard_block(name) + text[i:]
+    if out.replace(guard_block(name), "", 1) != text:
+        raise cli.Failed(f"kit/{name}: the analyst's guard would change more than itself")
+    return out
+
+
+def guard_kit(t: Path) -> dict:
+    """The task's kit scripts that lack the guard, guarded for the analysis; their bytes before it (to put back)."""
+    was = {}
+    for name in GUARDED:
+        p = t / cli.KIT / name
+        if p.exists() and (g := guarded(text := p.read_text(), name)) != text:
+            was[name] = p.read_bytes()
+            p.write_text(g)
+    return was
+
+
+def unguard_kit(t: Path, was: dict):
+    for name, b in was.items():
+        (t / cli.KIT / name).write_bytes(b)
 
 
 PLACEHOLDERS = ("<STAGE_DIR>", "<HISTORY_END>", "<CHAMPION_DESCRIPTION>", "<N_WINDOWS>", "<HORIZON>", "<CUTS>",
@@ -418,13 +479,16 @@ def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values
     shutil.copy(Path(check.__file__), d / "check.py")  # $AUTOHELIX_EXPERIMENT/check.py
 
 
+GIT_LOCK = threading.Lock()  # held by whoever commits to the task while the agents run (and by a stop: restore)
+
+
 def run_agents(t: Path, env: Path, configs: list, roles: dict) -> dict:
     """One AutoHelix run per config (2 iterations: the work, and one retry with the check's text; it stops once the
     check passes), landing manually and merged when it ends, as the branches are (cli.branches)."""
     if not configs:  # no champion reproduced: nothing to run
         return {}
     a = argparse.Namespace(command="errors", iterations=2, time=None, cost=None)
-    lock = threading.Lock()
+    lock = GIT_LOCK
 
     def one(config):
         run = {}
@@ -515,11 +579,19 @@ def hypotheses(summary: dict, data: dict, rejected: dict) -> list:
         for f in d["forms"]:
             c = common.get((ch, f["zone"]))
             chs = sorted({z["champion"] for z in c["zones"]}) if c else [ch]
-            out.append({"champion": ch, **f, "champions": chs, "common_error": c["name"] if c else None,
+            out.append({"champion": ch, **theirs(f), "champions": chs, "common_error": c["name"] if c else None,
                         "not_accepted": None})
     for ch, (fs, why) in rejected.items():
-        out += [{"champion": ch, **f, "champions": [ch], "common_error": None, "not_accepted": why} for f in fs]
+        out += [{"champion": ch, **theirs(f), "champions": [ch], "common_error": None, "not_accepted": why} for f in fs]
     return out
+
+
+OWN_KEYS = ("champion", "champions", "common_error", "not_accepted")  # hypotheses.json's: code's, never a form's
+
+
+def theirs(f: dict) -> dict:
+    """A form's own fields, without the keys code writes beside them (an agent's extra `champion` moves nothing)."""
+    return {k: v for k, v in f.items() if k not in OWN_KEYS}
 
 
 def rejected_forms(t: Path, chs: list) -> dict:
@@ -582,14 +654,14 @@ def report_lines(p: Path) -> list:
     nb, h = r.get("info", {}).get("naive_benchmark") or {}, r.get("hints", {})
     out = []
     if {"season", "mase_model", "mase_naive", "series", "series_where_model_loses"} <= set(nb):
-        out.append(f"Against the seasonal naive (lag {nb['season']}): model MASE {nb['mase_model']:.3f}, naive "
-                   f"{nb['mase_naive']:.3f}; the model loses to it on {nb['series_where_model_loses']} of "
+        out.append(f"Against the seasonal naive (lag {nb['season']}): model MASE {nb['mase_model']}, naive "
+                   f"{nb['mase_naive']}; the model loses to it on {nb['series_where_model_loses']} of "
                    f"{nb['series']} series.")
     if {"worst10pct_series_share_scaled", "worst10pct_dates_share_scaled"} <= set(k := h.get("concentration") or {}):
-        out.append(f"Concentration: the worst 10% of series carry {pct(k['worst10pct_series_share_scaled'])} of the "
-                   f"scaled error, the worst 10% of dates {pct(k['worst10pct_dates_share_scaled'])}.")
+        out.append(f"Concentration: the worst 10% of series carry a share {k['worst10pct_series_share_scaled']} of "
+                   f"the scaled error, the worst 10% of dates {k['worst10pct_dates_share_scaled']}.")
     if po := [x for x in h.get("per_origin") or [] if {"origin", "mase"} <= set(x)]:
-        out.append("MASE per validation window: " + ", ".join(f"{x['origin']} {x['mase']:.2f}" for x in po) + ".")
+        out.append("MASE per validation window: " + ", ".join(f"{x['origin']} {x['mase']}" for x in po) + ".")
     return out
 
 
@@ -657,10 +729,14 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
                      others=[o["name"] for o in chs if o is not c], text=brief(t, c, ctx), champion=label(c),
                      where=c["where"], metric=ctx["metric"], score=str(c["score"]), name=c["name"], code=c["code"],
                      history_end=ctx["meta"]["history_end"], windows=ctx["windows"], not_covered=ctx["not_covered"])
+    was = guard_kit(t)  # a kit made before the guard: refuses under the analysts too (their copies come from git)
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
-               "autohelix", SKILL_IN_TASK)
+               "autohelix", SKILL_IN_TASK, *[f"{cli.KIT}/{n}" for n in was])
     runs = run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
         (f"{ANALYST}-{c['name']}" for c in todo), ANALYST))
+    if was:
+        unguard_kit(t, was)
+        cli.commit(t, "Error analysis: the kit as it was", *[f"{cli.KIT}/{n}" for n in was])
     data = {}
     for c in todo:
         d = t / "errors" / c["name"]
@@ -721,30 +797,41 @@ def plan(t: Path):
         return None
     if not (t / "champion/score.json").exists():
         raise cli.Failed(f"{t}: no champion yet: run `tsf report` first")
+    prep = t / "autohelix/prep/config.yaml"
+    agent = yaml.safe_load(prep.read_text())["agent"]["cli"] if prep.exists() else "claude-code"  # none: tsf init's
+    if agent != "claude-code":
+        raise cli.Failed(f"the error analysis needs Claude Code as its agent (autohelix/prep/config.yaml: {agent}): its "
+                         "sandbox is what keeps an analyst from running models and from reading the other champions' "
+                         "analyses, and other agents get no such settings")
     if not (chs := champions(t, names)):
         raise cli.Failed(f"{t}: no champion to analyse (settings.yaml error_analysis: {names})")
     return chs
 
 
-def restore(t: Path, start: str, why: str):
-    """errors/, the skill's copy and RESULT.md as they were at commit `start` (a step that failed half way leaves the
-    previous analysis, and RESULT.md never points to an ERRORS.md that is gone), RESULT.md's line saying `why`."""
-    paths = [p for p in ("errors", SKILL_IN_TASK, "RESULT.md") if (t / p).exists() or not subprocess.run(
-        cli.GIT + ["-C", str(t), "cat-file", "-e", f"HEAD:{p}"], check=False, capture_output=True).returncode]
+def git(t: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run(cli.GIT + ["-C", str(t), *args], capture_output=True, text=True, check=False)
+
+
+def restore(t: Path, start: str, why: str, also: tuple = ()):
+    """errors/, the skill's copy, the guarded kit scripts and RESULT.md as they were at commit `start` (a step that
+    failed half way leaves the previous analysis, and RESULT.md never points to an ERRORS.md that is gone), RESULT.md's
+    line saying `why`; `also` (pool/, recipes/: clean when the step began, so anything there now is the step's) too."""
+    (t / ".git/index.lock").unlink(missing_ok=True)  # a git of ours that a stop killed half way
+    own = ("errors", SKILL_IN_TASK, "RESULT.md", *[f"{cli.KIT}/{n}" for n in GUARDED], *also)
+    paths = [p for p in own if (t / p).exists() or not git(t, "cat-file", "-e", f"HEAD:{p}").returncode]
     for p in paths:
         shutil.rmtree(t / p, ignore_errors=True) if (t / p).is_dir() else (t / p).unlink(missing_ok=True)
-        if not subprocess.run(cli.GIT + ["-C", str(t), "cat-file", "-e", f"{start}:{p}"], check=False,
-                              capture_output=True).returncode:
+        if not git(t, "cat-file", "-e", f"{start}:{p}").returncode:
             subprocess.run(cli.GIT + ["-C", str(t), "checkout", start, "--", p], check=True, capture_output=True)
     kept = "the previous one is kept: errors/ERRORS.md" if (t / "errors/ERRORS.md").exists() else "none before it"
     add_result_line(t, f"failed ({why}); {kept}; the log: `tsf status {t}`")
-    if staged := [p for p in paths if (t / p).exists() or not subprocess.run(
-            cli.GIT + ["-C", str(t), "ls-files", "--error-unmatch", p], check=False, capture_output=True).returncode]:
+    if staged := [p for p in paths if (t / p).exists() or not git(t, "ls-files", "--error-unmatch", p).returncode]:
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
 def run(t: Path, env: Path) -> bool:
-    """The step on task t; False when settings.yaml switches it off. Failed half way: everything put back (restore)."""
+    """The step on task t; False when settings.yaml switches it off. Failed half way, or stopped (`kill`: the signal
+    tsf's own stop handler would take): everything put back (restore)."""
     chs = plan(t)
     if chs is None:
         print("errors: switched off (settings.yaml error_analysis: false)", flush=True)
@@ -753,15 +840,40 @@ def run(t: Path, env: Path) -> bool:
     cli.migrate_agents(t)  # a task made before settings.yaml agents
     skill = skill_dir()
     with cli.task_lock(t, "errors"):
-        start = subprocess.run(cli.GIT + ["-C", str(t), "rev-parse", "HEAD"], capture_output=True, text=True,
-                               check=True).stdout.strip()
+        start = git(t, "rev-parse", "HEAD").stdout.strip()
+        also = tuple(p for p in ("pool", "recipes") if not git(t, "status", "--porcelain", "--", p).stdout)
         add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M}; `tsf status {t}`)")
+        done = []
+
+        def put_back(why):
+            done.append(why)
+            try:
+                restore(t, start, why, also)
+            except Exception as e:  # noqa: BLE001 -- said, so that it does not hide why the step stopped
+                print(f"errors: putting the task back failed too: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+        def stop(signum, _frame):
+            cli.stop_children(signum)  # the agents and their runs first: nothing commits while it is put back
+            held = GIT_LOCK.acquire(timeout=60)  # a merge of an agent's files that was under way: let it end
+            try:
+                put_back(f"stopped by signal {signum}")
+            finally:
+                if held:
+                    GIT_LOCK.release()
+            os._exit(128 + signum)
+
+        main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
+        prev = signal.signal(signal.SIGTERM, stop) if main else None
         try:
             work(t, env, chs, skill)
         except BaseException as e:
-            restore(t, start, "stopped" if isinstance(e, KeyboardInterrupt | SystemExit) else
-                    " ".join(f"{type(e).__name__}: {e}".split())[:300])  # one line; the full text is in the log
+            if not done:
+                put_back("stopped" if isinstance(e, KeyboardInterrupt | SystemExit) else
+                         " ".join(f"{type(e).__name__}: {e}".split()))  # one line; the full text is in the log
             raise
+        finally:
+            if main:
+                signal.signal(signal.SIGTERM, prev)
     return True
 
 
@@ -789,5 +901,5 @@ def work(t: Path, env: Path, chs: list, skill: Path):
         raise cli.Failed(f"errors/hypotheses.json: {'; '.join(bad)}")  # code built it: a bug, not the agent's
     add_result_line(t)
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
-               "champions accepted)", "errors", "RESULT.md", *(["pool"] if (t / "pool").exists() else []))  # a blend's pool.csv
+               "champions accepted)", "errors", "RESULT.md", *[k for c in chs for k in c.get("kept", [])])
     print(f"errors: {t / 'errors/ERRORS.md'}", flush=True)

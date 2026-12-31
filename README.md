@@ -191,7 +191,8 @@ Known limits:
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
 - `docs/pipeline-stages.md`: how a run and a recipe are built
 - `docs/map.html`: the interactive map of the repository (generated with Interactive Map Builder)
-- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
+- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`; with the kit's environment built
+  by `tsf setup`, they run the kit's tests of the blends too)
 
 In a task folder the kit sits in `kit/`; the top level holds what you read and own (REQUEST.md, PREP.md,
 RESULT.md, raw/, prep.py, data/, recipes/, pool/, free_par/, champion/); the task's own README.md lists it.

@@ -20,6 +20,7 @@ NUMBERS = ("share_rows", "share_scaled_err", "lift", "n_windows")
 FORM_KEYS = ("id", "zone", "kind", "idea", "spec", "external_data", "oracle", "not_checked_on")
 KINDS = set("ABCDE")
 NULLS = ("NULL-1", "NULL-2")
+NULL_ZONE = "NULL"  # the null forms' zone
 FORMS_PER_IDEA = 3  # the brief: 3 forms of 3 different kinds per idea
 
 
@@ -42,6 +43,8 @@ def zone_rows(zs: list) -> list:
     names = [z.get("zone", "").strip() for z in zs]
     if dup := sorted({n for n in names if names.count(n) > 1}):
         out.append(f"zones.csv: zone named more than once: {', '.join(dup)}")
+    if NULL_ZONE in names:
+        out.append(f"zones.csv: the zone name {NULL_ZONE} is reserved for the null forms (NULL-1, NULL-2): rename it")
     for i, z in enumerate(zs, 2):  # line 1 is the header
         out += [f"zones.csv line {i} ({z.get('zone')}): empty {c}" for c in ("zone", "condition", "idea")
                 if c in cols and not (z.get(c) or "").strip()]

@@ -133,3 +133,17 @@ def test_nothing_to_blend_writes_no_forecasts(tmp_path):
     with contextlib.suppress(FileNotFoundError):  # one member: no pool.json either
         task(tmp_path, {"A": {"w2": 1, "w1": 1}})
     assert not (tmp_path / "pool/pool.pool.csv").exists()
+
+
+def test_a_blend_writes_only_the_columns_it_blended(tmp_path):
+    # a point metric blends the point forecasts only: no member's quantiles beside the blended point
+    p = pool.Pool.__new__(pool.Pool)
+    p.cols = ["forecast"]
+    p.rows = pd.DataFrame({"window": "w1", "actual": [17.0], "forecast": [18.0], "forecast|0.1": [-82.0],
+                           "forecast|0.9": [118.0]})
+    p.write(tmp_path / "x.csv", np.array([[16.0]]))
+    f = pd.read_csv(tmp_path / "x.csv")
+    assert list(f.columns) == ["window", "actual", "forecast"] and f.forecast.tolist() == [16.0]
+    p.cols = ["forecast", "forecast|0.1", "forecast|0.9"]  # a quantile metric: every column is the blend's
+    p.write(tmp_path / "y.csv", np.array([[16.0, 1.0, 30.0]]))
+    assert pd.read_csv(tmp_path / "y.csv").iloc[0].tolist() == ["w1", 17.0, 16.0, 1.0, 30.0]

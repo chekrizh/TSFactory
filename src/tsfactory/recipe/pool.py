@@ -153,8 +153,10 @@ class Pool:
         return np.array([np.mean(e) if e else np.nan for e in errs])
 
     def write(self, path: Path, f: np.ndarray):
-        """The forecast f (rows x (point, quantiles)) on the members' common rows, as validate.py's pool.csv."""
-        self.rows.assign(**{c: f[:, j] for j, c in enumerate(self.cols)}).to_csv(path, index=False)
+        """The forecast f (rows x (point, quantiles)) on the members' common rows, as validate.py's pool.csv; a member's
+        forecast columns that were not blended (quantiles, when the metric scores the point only) are left out."""
+        rest = [c for c in self.rows if c.startswith("forecast") and c not in self.cols]
+        self.rows.drop(columns=rest).assign(**{c: f[:, j] for j, c in enumerate(self.cols)}).to_csv(path, index=False)
 
     def mean(self, per_window, only=None) -> float:
         """The mean over windows (with `only`: over those, nan ones left out), weighted as validate.py weighted them."""
