@@ -195,6 +195,7 @@ def champions(t: Path, names="all") -> list:
             seen[key]["final"] = seen[key]["final"] or r is fin
             continue
         c = {"name": r["family"], "where": r["where"], "score": r.get("in_sample", r["score"]), "final": r is fin,
+             "held_out": r["score"] if "in_sample" in r else None,  # a blend: its leave-one-window-out score
              "pool": pool, "blend_script": script, **code_of(t, r)}
         out.append(c)
         seen[key] = c
@@ -638,7 +639,8 @@ def summary_table(chs: list, data: dict, ctx: dict) -> list:
     for c in chs:
         d = data.get(c["name"])
         nf = [f["id"] in check.NULLS for f in d["forms"]] if d else []
-        md.append(f"| {label(c)} | {c['score']} | {'yes' if c['status']['reproduced'] else 'no'} | "
+        held = f" (held out {c['held_out']})" if c.get("held_out") is not None else ""
+        md.append(f"| {label(c)} | {c['score']}{held} | {'yes' if c['status']['reproduced'] else 'no'} | "
                   + (f"{len(d['zones']) - own.get(c['name'], 0)} | {own.get(c['name'], 0)} | "
                      f"{nf.count(False)} + {nf.count(True)} null" if d else " |  | ") + f" | {c['analysis']} |")
     return md + [""]
@@ -670,7 +672,9 @@ def label(c: dict) -> str:
 
 
 def champion_section(t: Path, c: dict, data: dict, ctx: dict) -> list:
-    md = [f"## {label(c)}", f"From the {c['where']}; {ctx['metric']} {c['score']}."]
+    held = (f" on the windows its weights were fitted on (the score checked here); held out {c['held_out']} (each "
+            "window scored with weights picked on the others, as in RESULT.md)") if c.get("held_out") is not None else ""
+    md = [f"## {label(c)}", f"From the {c['where']}; {ctx['metric']} {c['score']}{held}."]
     md += report_lines(t / "errors" / c["name"] / "fea/report.json")
     if c["name"] not in data:
         return md + ["", f"Analysis {c['analysis']}: {c['why']}", ""]

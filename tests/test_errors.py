@@ -1004,3 +1004,18 @@ def test_a_summary_not_accepted_is_said_plainly_and_every_zone_kept_under_its_ch
     assert "The summary of the champions' errors was not accepted (zone HOLIDAY of statistical is in no common " \
            "error and not in statistical's own errors" in md and "every zone is listed under its own champion." in md
     assert "Zones: 4 (common 0, own 4)." in md
+
+
+def test_a_blend_champion_shows_both_its_scores_labelled(tmp_path):
+    t = finished(tmp_path)
+    add_pool(t, honest=1.0, in_sample=0.9)
+    pool(t / "pool/pool.pool.csv", level=3.0)
+    ens = next(c for c in errors.champions(t) if c["name"] == "ensemble")
+    assert (ens["score"], ens["held_out"]) == (0.9, 1.0)
+    ens.update(status={"reproduced": True, "why": ""}, analysis="skipped", why="x")
+    line = errors.champion_section(t, ens, {}, {"metric": "MASE"})[1]
+    assert "MASE 0.9 on the windows its weights were fitted on (the score checked here)" in line
+    assert "held out 1.0 (each window scored with weights picked on the others, as in RESULT.md)" in line
+    trees = next(c for c in errors.champions(t) if c["name"] == "trees")
+    assert trees["held_out"] is None and "held out" not in errors.champion_section(t, {
+        **trees, "analysis": "skipped", "why": "x"}, {}, {"metric": "MASE"})[1]
