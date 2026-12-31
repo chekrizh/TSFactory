@@ -31,6 +31,16 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
 - Nothing that `tsf report` writes changes (RESULT.md gets one line at its end).
 
+## 0.11.12 — AutoARIMA with copied known columns (2026-12-31)
+
+- Known columns that on a series' history are a linear combination of others (a closed day and a planned closed
+  day, equal there): statsforecast's AutoARIMA refused the series (`xreg is rank deficient`), which lost the model on
+  the whole run, and its ARIMA fitted unidentified coefficients whose explosive forecast the guard replaced with the
+  fallback. forecast.py now fits these two models on each series without such a column; of columns equal on the
+  history it keeps the one with the more exact future (`known_dynamic_kind`: deterministic, then forecast, then
+  `as_of`), then the task's order. A constant column stays (statsforecast drops it itself). Every other model is fitted
+  as before, its forecasts byte-identical (ice cream, 14 models, with and without copied columns).
+
 ## 0.11.11 — Local models on every series (2026-12-30)
 
 - AutoCES on a constant series: statsforecast fits it as Naive and returns that model from `fit`; Darts'

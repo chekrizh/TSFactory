@@ -460,6 +460,36 @@ def covs(model, units, use):
     return kw
 
 
+KIND_ORDER = {"deterministic": 0, "forecast": 1, "as_of": 2}  # independent: the more exact future first
+
+
+def full_rank_xreg(model):
+    """Covariates linearly dependent on a series' history: statsforecast's AutoARIMA refuses them ('xreg is rank
+    deficient'), which lost the model on the whole run; its ARIMA fits them with unidentified coefficients and an
+    explosive forecast the guard replaces. Other models take them as they are."""
+    return isinstance(model, dm.StatsForecastModel) and type(model.model).__name__ in ("AutoARIMA", "ARIMA")
+
+
+def independent(c, y, kinds):
+    """Covariates c of one series y for full_rank_xreg, less each column that on y's span is a linear combination of
+    the intercept and the columns kept before it (a closed day and a planned closed day, equal on the history). Columns are
+    tried by how exact their future is (known_dynamic_kind: deterministic, then forecast, then as_of, an estimate held
+    from the cut; a column without a kind counts as deterministic), then in the task's order. A constant column stays (statsforecast drops it itself), and so do rows
+    with a missing value out of the check, as statsforecast does. Every other c is returned as it is
+    (test_autoarima_takes_known_columns_equal_on_the_history, test_independent_keeps_the_exact_future)."""
+    v = c.slice_intersect(y).values(copy=False).astype(np.float64)
+    v = v[~np.isnan(v).any(axis=1)]
+    keep, base = set(), np.ones((len(v), 1))
+    for j in sorted(range(v.shape[1]), key=lambda j: (KIND_ORDER.get(kinds.get(c.components[j]), 0), j)):
+        col = v[:, j:j + 1]
+        if np.ptp(col) == 0:
+            keep.add(j)
+        elif np.linalg.matrix_rank(np.hstack([base, col])) > base.shape[1]:
+            keep.add(j)
+            base = np.hstack([base, col])
+    return c if len(keep) == v.shape[1] else c[[c.components[j] for j in sorted(keep)]]
+
+
 def fit_predict(spec, units, ys, ctx):
     """Fit spec on the (transformed) target series ys and predict h steps; returns one TimeSeries per unit."""
     if spec.get("horizon_models", "one") == "groups":
@@ -479,6 +509,8 @@ def fit_predict(spec, units, ys, ctx):
             y = y.astype(np.float64)  # some local models (FourTheta) fail on float32
             m = make_model(spec, ctx, y)
             kw = {k: v[0] for k, v in covs(m, [u], use).items()}
+            if full_rank_xreg(m):
+                kw = {k: independent(v, y, ctx.get("known_kind") or {}) for k, v in kw.items()}
             m.fit(y, **kw)
             return m.predict(h, num_samples=ns if m.supports_probabilistic_prediction else 1, **kw)
         n_jobs = int(cfg.get("fit", {}).get("n_jobs") or CORES or os.cpu_count() or 1)
@@ -754,7 +786,7 @@ def combine_all(cfg, data, meta, wdir):
     all of them."""
     h, s = meta["horizon"], max(1, meta["seasonality"])
     ctx = {"horizon": h, "season": s, "cfg": cfg, "metric": meta.get("metric") or "MASE",
-           "quantile_levels": meta.get("quantile_levels") or []}
+           "quantile_levels": meta.get("quantile_levels") or [], "known_kind": meta.get("known_dynamic_kind") or {}}
     targets = meta["target_columns"]
     members = (cfg.get("ensemble") or {}).get("models") or [cfg["model"]]
     results, vals, hows = zip(*[cached_member(n, m, data, meta, ctx, wdir) for n, m in enumerate(members)])

@@ -774,3 +774,48 @@ def test_theta_takes_additive_seasonality_on_a_series_with_zeros(tmp_path):
     for cls in ("Theta", "FourTheta"):
         fc, _ = window(tmp_path, {"model": {"class": cls, "params": {"seasonality_period": 12}}}, a_y=y)
         assert fc.y.notna().all(), cls
+
+
+def test_autoarima_takes_known_columns_equal_on_the_history(tmp_path):
+    # known columns equal on a series' history (a closed day, a planned closed day) made AutoARIMA's xreg rank
+    # deficient and lost the model ('xreg is rank deficient'; two such columns trip it or not by rounding, three always
+    # do): there the copies say nothing the first column does not, and the future, where they differ, is not fitted
+    rng = np.random.default_rng(0)
+    n, h = 200, 14
+    ts = pd.date_range("2020-01-01", periods=n + h, freq="D")
+    x = rng.integers(0, 2, n + h).astype(float)
+    x2 = np.r_[x[:n], np.zeros(h)]  # in the future the copies differ
+    cols = {"x": x, "x2": x2, "x3": x2}
+    pd.DataFrame({"id": "a", "t": ts[:n], "y": 10 + 100 * x[:n] + rng.normal(0, 1, n), **{k: v[:n] for k, v in
+                                                                                         cols.items()}}
+                 ).to_csv(tmp_path / "past.csv", index=False)
+    pd.DataFrame({"id": "a", "t": ts[n:], **{k: v[n:] for k, v in cols.items()}}).to_csv(tmp_path / "future.csv",
+                                                                                         index=False)
+    (tmp_path / "task.json").write_text(json.dumps({
+        "id_column": "id", "timestamp_column": "t", "target_columns": ["y"], "freq": "D", "horizon": h,
+        "seasonality": 7, "metric": "MAE", "known_dynamic_columns": list(cols), "past_dynamic_columns": []}))
+    (tmp_path / "r.yaml").write_text(yaml.safe_dump({"model": {"class": "StatsForecastModel", "params": {
+        "model": "AutoARIMA", "model_kwargs": {"season_length": 7}}}}))
+    r = subprocess.run([sys.executable, str(HERE / "forecast.py"), str(tmp_path)], capture_output=True, text=True,
+                       env={**os.environ, "RECIPE": str(tmp_path / "r.yaml")})
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert np.corrcoef(pd.read_csv(tmp_path / "forecast.csv").y, x[n:])[0, 1] > 0.95
+
+
+def test_independent_keeps_the_exact_future():
+    # of known columns equal on the history, the one whose future is exact (deterministic) is kept before an estimate
+    # held from the cut (as_of), whatever their order; between two of a kind, the first
+    sys.path.insert(0, str(HERE))
+    import forecast
+    from darts import TimeSeries
+    x = np.tile([0.0, 1.0, 0.0, 0.0, 1.0], 8)
+    c = TimeSeries.from_times_and_values(pd.date_range("2020-01-01", periods=40, freq="D"), np.c_[x, x, x],
+                                         columns=["closed", "closed_planned", "closed_copy"])
+    y = c["closed"][:30]
+    kept = forecast.independent(c, y, {"closed": "as_of", "closed_planned": "deterministic"})
+    assert list(kept.components) == ["closed_planned"]
+    assert list(forecast.independent(c, y, {}).components) == ["closed"]
+    kept = forecast.independent(c, y, {"closed": "forecast", "closed_planned": "as_of", "closed_copy": "deterministic"})
+    assert list(kept.components) == ["closed_copy"]  # deterministic before forecast before as_of
+    kept = forecast.independent(c, y, {"closed": "as_of", "closed_planned": "forecast"})
+    assert list(kept.components) == ["closed_copy"]  # no kind: deterministic

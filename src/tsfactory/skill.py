@@ -21,7 +21,7 @@ STAMP = ("> Written for TSFactory {version}. Run `tsf --version` first: if it pr
          "with the same `--agent` and `--scope`).\n")
 
 
-RELEASE = "Local models on every series"  # this version's short name (CHANGELOG.md heading); changes with every release
+RELEASE = "AutoARIMA with copied known columns"  # this version's short name (CHANGELOG.md heading); changes with every release
 
 
 def release() -> str:
