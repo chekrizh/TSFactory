@@ -19,8 +19,9 @@ Honest score: leave one window out (pick on the other windows, score the one lef
 number to compare with the branches. The in-sample score (picked and scored on all windows) is optimistic. With one
 window there is no honest score and the blend is no champion candidate.
 Writes recipes/pool.yaml (blend: [{recipe: ../pool/members/<name>.yaml, weight}] or, for a free-par attempt,
-{script: ../pool/members/<name>/forecast.py, weight}; forecast.py runs it), pool/members/, pool/pool.json and
-pool/POOL.md."""
+{script: ../pool/members/<name>/forecast.py, weight}; forecast.py runs it), pool/members/, pool/pool.json,
+pool/POOL.md and pool/pool.pool.csv: the blend's forecasts on the validation windows, the rows its in-sample score is
+scored on, in validate.py's pool.csv format (what a champion's error analysis reads, as any other's pool.csv)."""
 import hashlib
 import io
 import json
@@ -114,7 +115,7 @@ class Pool:
             self.names.append(name)
             P.append(f[cols].to_numpy(float))
         self.P = np.stack(P) if P else np.zeros((0, 0, len(cols)))  # members x rows x (point, quantiles)
-        self.qs = [float(q) for q in qs]
+        self.qs, self.cols, self.rows = [float(q) for q in qs], cols, ref
         self.windows, self.units, self.wweights = [], [], None
         if ref is None:
             return
@@ -150,6 +151,10 @@ class Pool:
             if np.isfinite(e):
                 errs[k].append(e)
         return np.array([np.mean(e) if e else np.nan for e in errs])
+
+    def write(self, path: Path, f: np.ndarray):
+        """The forecast f (rows x (point, quantiles)) on the members' common rows, as validate.py's pool.csv."""
+        self.rows.assign(**{c: f[:, j] for j, c in enumerate(self.cols)}).to_csv(path, index=False)
 
     def mean(self, per_window, only=None) -> float:
         """The mean over windows (with `only`: over those, nan ones left out), weighted as validate.py weighted them."""
@@ -211,6 +216,7 @@ def main(root=Path(".")):
     (root / "recipes/pool.yaml").write_text(
         "# The pool's blend (kit/pool.py, pool/POOL.md): the weighted mean of its members' forecasts.\n"
         + yaml.safe_dump({"blend": blend}, sort_keys=False))
+    pool.write(out / "pool.pool.csv", np.tensordot(n / n.sum(), pool.P, axes=1))  # as scores(n): the in-sample rows
     best = min(single, key=single.get)
     acc = {k: v for k, v in single.items() if k in accepted}
     best_acc = min(acc, key=acc.get) if acc else None

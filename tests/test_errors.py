@@ -12,7 +12,7 @@ import time
 
 import pytest
 import yaml
-from test_report import make_task
+from test_report import add_pool, make_task
 
 from tsfactory import cli, errors
 from tsfactory import errors_check as check
@@ -271,28 +271,41 @@ def test_the_analysts_run_all_at_once_by_default_and_one_by_one_on_request(tmp_p
         assert len(set(seen)) == threads
 
 
-def test_a_blend_champion_is_rebuilt_from_its_members_own_forecasts(tmp_path):
+def test_a_blend_champion_reads_the_forecasts_its_script_wrote_like_any_other(tmp_path, monkeypatch):
     t = finished(tmp_path)
-    run = t / ".autohelix/runs/20261212-0404-trees-abcd"
-    pool(run / "iterations/007/observe/pipeline/output/pool.csv", level=5.0)
-    (t / "pool/members").mkdir(parents=True)
-    (t / "recipes/pool.yaml").write_text(yaml.safe_dump({"blend": [
-        {"recipe": "../pool/members/zero-trees-RF.yaml", "weight": 0.25},
-        {"recipe": "../pool/members/trees-abcd-i7.yaml", "weight": 0.75},
-        {"script": "../free_par/forecast.py", "weight": 0.5}]}))
-    own = {"free_par/forecast.py": t / "zero/statistical/runs/AutoTheta.pool.csv"}
-    spec = errors.blend_spec(t, {"recipe": t / "recipes/pool.yaml"}, own)
-    it7 = ".autohelix/runs/20261212-0404-trees-abcd/iterations/007/observe/pipeline/output/pool.csv"
-    assert spec["members"] == [["zero/trees/runs/RF.pool.csv", 0.25], [it7, 0.75],
-                               ["zero/statistical/runs/AutoTheta.pool.csv", 0.5]]
-    assert "has no forecasts of its own" in errors.blend_spec(t, {"recipe": t / "recipes/pool.yaml"}, {})
-    pd = pytest.importorskip("pandas")  # errors_blend.py runs in the task's environment
-    from tsfactory import errors_blend
+    add_pool(t, honest=1.0, in_sample=0.9)
+    assert errors.blend_pool(t, {"recipe": t / "recipes/pool.yaml"}) == ("pool.py", None)  # an older task: none yet
+    pool(t / "pool/pool.pool.csv", level=3.0)  # kit/pool.py writes the blend's forecasts beside pool.json
+    ens = next(c for c in errors.champions(t) if c["name"] == "ensemble")
+    assert (ens["pool"], ens["score"], ens["blend_script"]) == (t / "pool/pool.pool.csv", 0.9, "pool.py")
+    assert errors.blend_pool(t, {"recipe": t / "recipes/dwabi_tsf.yaml"}) == ("dwabi_tsf.py", None)
+    assert errors.blend_pool(t, {"recipe": t / "recipes/trees.yaml"}) == (None, None)
 
-    two = {"members": [[str(t / "zero/trees/runs/RF.pool.csv"), 1], [str(t / it7), 3]]}
-    mean = errors_blend.blend(two)
-    assert list(mean.columns) == list(pd.read_csv(t / "zero/trees/runs/RF.pool.csv").columns)
-    assert mean["forecast"].tolist() == [4.0] * 4  # (1 * 1 + 3 * 5) / 4
-    assert errors_blend.blend({**two, "combine": "median"})["forecast"].tolist() == [5.0] * 4
-    seg = errors_blend.blend({**two, "by_horizon": [{"steps": [2, 2], "weights": [1, 0]}]})
-    assert seg.sort_values(["window", "step"])["forecast"].tolist() == [4.0, 1.0, 4.0, 1.0]
+
+def test_an_older_blend_gets_its_file_from_its_scripts_or_stops(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    add_pool(t, honest=1.0, in_sample=0.9)
+    cli.commit(t, "pool", "pool", "recipes")
+    ran = []
+
+    def scripts(t_, env, same=True):  # kit/pool.py and kit/dwabi_tsf.py again: no model runs, only saved forecasts
+        ran.append(t_)
+        pool(t_ / "pool/pool.pool.csv", level=3.0)
+        (t_ / "pool/members/m1.yaml").unlink()  # a file today's scripts no longer write: put back
+        (t_ / "recipes/dwabi_tsf.yaml").write_text("blend: []\n")  # a blend this task did not train: not kept
+        pool(t_ / "pool/dwabi_tsf.pool.csv", level=3.0)
+        if not same:
+            (t_ / "pool/pool.json").write_text("{}")
+
+    monkeypatch.setattr(errors, "rerun_blends", scripts)
+    c = {"name": "ensemble", "pool": None, "blend_script": "pool.py"}
+    assert errors.blend_file(t, None, c) == t / "pool/pool.pool.csv" and ran == [t]
+    assert (t / "pool/members/m1.yaml").exists()
+    assert not (t / "recipes/dwabi_tsf.yaml").exists() and not (t / "pool/dwabi_tsf.pool.csv").exists()
+    (t / "pool/pool.pool.csv").unlink()
+    monkeypatch.setattr(errors, "rerun_blends", lambda t_, env: scripts(t_, env, same=False))
+    why = errors.blend_file(t, None, c)
+    assert isinstance(why, str) and "another blend" in why
+    assert not (t / "pool/pool.pool.csv").exists()  # put back as it was
+    assert json.loads((t / "pool/pool.json").read_text())["honest_score"] == 1.0
+

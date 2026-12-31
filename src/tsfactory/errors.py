@@ -4,9 +4,10 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
 1. Champions: each family's result, the free branches' best accepted steps, the ensemble branch's result and the final
    champion (champion/score.json), without repeats; settings.yaml `error_analysis: {champions: ...}` narrows them.
 2. Each champion's own forecasts on the validation windows (its pool.csv, kit/pool.py's members; never the task's
-   output/pool.csv, which holds the last validated recipe). A blend without one (a blend's start) is rebuilt from its
-   members' own by its rule (errors_blend.py: validating it would refit every member); another champion without one
-   (a baseline) is validated once (kit/validate.py).
+   output/pool.csv, which holds the last validated recipe; a blend of tsf train's: pool/pool.pool.csv or
+   pool/dwabi_tsf.pool.csv, which kit/pool.py and kit/dwabi_tsf.py write; a task trained before they did: those
+   scripts once more, kept only if the blend comes out the same). A champion without one (a baseline) is validated
+   once (kit/validate.py).
 3. The skill's deterministic report (forecast-error-analysis, pinned in FEA_VERSION) on it, with the history and the
    champion's stated score: a score that does not reproduce stops that champion's analysis.
 4. One analyst agent per champion (an AutoHelix run, autohelix/error-analyst-<champion>/; settings.yaml agents role
@@ -22,7 +23,6 @@ import csv
 import fcntl
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import tarfile
@@ -129,39 +129,17 @@ def code_of(t: Path, r: dict) -> dict:
     return {"RECIPE": str(rel), "code": f"its recipe {rel} (run by kit/forecast.py; kit/MENU.md explains it)"}
 
 
-def member_pool(t: Path, path: Path, own: dict) -> Path | None:
-    """A blend member's own pool.csv: a pool member by its name (kit/pool.py candidates: zero-<family>-<model>,
-    <run name>-<run id's last 4>-i<iteration>), a zero-run model's recipe, or a branch's result (its recipe or the
-    free branch's folder: `own`, its row's pool.csv)."""
-    rel = path.resolve().relative_to(t.resolve())
-    if rel.parts[:2] == ("pool", "members"):
-        name = rel.stem if rel.suffix == ".yaml" else rel.parent.name
-        if z := re.fullmatch(r"zero-([a-z]+)-(.+)", name):
-            p = t / "zero" / z[1] / "runs" / f"{z[2]}.pool.csv"
-        elif r := re.fullmatch(r"(.+)-([^-]{4})-i(\d+)", name):
-            p = next((d / "iterations" / f"{int(r[3]):03d}" / "observe/pipeline/output/pool.csv"
-                      for d in t.glob(f".autohelix/runs/*-{r[1]}-{r[2]}")), None)
-        else:
-            p = None
-        return p if p and p.exists() else None
-    if rel.parts[0] == "zero" and rel.parts[2:3] == ("recipes",):
-        p = t / "zero" / rel.parts[1] / "runs" / f"{rel.stem}.pool.csv"
-        return p if p.exists() else None
-    return own.get(str(rel))
+BLENDS = {"pool.yaml": ("pool.py", "pool.pool.csv"), "dwabi_tsf.yaml": ("dwabi_tsf.py", "dwabi_tsf.pool.csv")}
 
 
-def blend_spec(t: Path, r: dict, own: dict):
-    """A blend champion's members' own pool.csv and its rule (errors_blend.py), or the reason it cannot be built."""
-    rec = yaml.safe_load(Path(r["recipe"]).read_text()) if r.get("recipe") else None
-    if not isinstance(rec, dict) or "blend" not in rec:
-        return None
-    members = []
-    for m in rec["blend"]:
-        path = Path(r["recipe"]).parent / (m.get("script") or m["recipe"])
-        if (p := member_pool(t, path, own)) is None:
-            return f"its blend member {m.get('script') or m['recipe']} has no forecasts of its own on the windows"
-        members.append([str(p.resolve().relative_to(t.resolve())), m["weight"]])  # run from the task folder
-    return {"members": members, "combine": rec.get("combine"), "by_horizon": rec.get("by_horizon")}
+def blend_pool(t: Path, r: dict):
+    """(the script that writes it, its pool.csv or None) of a blend of tsf train's (recipes/pool.yaml, kit/pool.py;
+    recipes/dwabi_tsf.yaml, kit/dwabi_tsf.py: the ensemble branch's start); (None, None) for any other result."""
+    rec = Path(r["recipe"]) if r.get("recipe") else None
+    if rec is None or rec.parent != t / "recipes" or rec.name not in BLENDS:
+        return None, None
+    script, name = BLENDS[rec.name]
+    return script, (t / "pool" / name if (t / "pool" / name).exists() else None)
 
 
 def final_row(t: Path, rows: list):
@@ -187,20 +165,16 @@ def champions(t: Path, names="all") -> list:
     fin = final_row(t, rows)
     if fin is not None and fin not in rows:
         rows.append(fin)
-    own = {}  # a branch's result by its code's path from the task folder: what a blend member names
-    for r in rows:
-        if (p := own_pool(r.get("results"))) and (r.get("recipe") or r.get("folder")):
-            own[str(Path(r["recipe"]).relative_to(t)) if r.get("recipe") else
-                f"{Path(r['folder']).relative_to(t)}/forecast.py"] = p
     out, seen = [], set()
     for r in rows:
-        pool = own_pool(r.get("results"))
+        script, blended = blend_pool(t, r)
+        pool = own_pool(r.get("results")) or blended
         key = hashlib.sha256(pool.read_bytes()).hexdigest() if pool else r["where"]
         if key in seen or (names != "all" and r["family"] not in names):
             continue
         seen.add(key)
         out.append({"name": r["family"], "where": r["where"], "score": r.get("in_sample", r["score"]),
-                    "final": r is fin, "pool": pool, "blend": None if pool else blend_spec(t, r, own),
+                    "final": r is fin, "pool": pool, "blend_script": script,
                     **code_of(t, r)})
     return out
 
@@ -219,11 +193,41 @@ def long_history(t: Path, meta: dict, out: Path):
                 w.writerow([row[meta["id_column"]], c, row[meta["timestamp_column"]], row[c]])
 
 
-def blended_pool(t: Path, env: Path, c: dict, out: Path):
-    """A blend champion's pool.csv from its members' (errors_blend.py), in the task's environment."""
-    spec = out.parent / "blend.json"
-    spec.write_text(json.dumps(c["blend"], indent=1) + "\n")  # kept: which forecasts were blended, how
-    cli.sh("python", "-I", Path(__file__).with_name("errors_blend.py"), spec, out, cwd=t, env=cli.in_env(env))
+def rerun_blends(t: Path, env: Path):
+    """kit/pool.py, then kit/dwabi_tsf.py (as tsf train runs them), today's versions: they run no model, only blend the
+    saved forecasts, and now also write each blend's pool.csv."""
+    for script in ("pool.py", "dwabi_tsf.py"):
+        cli.sh("python", cli.RECIPE / script, cwd=t, env=cli.in_env(env))
+
+
+def blend_file(t: Path, env: Path, c: dict):
+    """The pool.csv of a blend from a task trained before kit/pool.py wrote it: its scripts once more, kept only if
+    every file they wrote before comes out the same (the same blend); pool/ and recipes/ are then as trained, plus
+    the pool.csv of each blend the task has (else all put back). The path, or why not."""
+    name = c["blend_script"]
+    paths = ["pool", "recipes"]
+
+    def status():
+        return subprocess.run(cli.GIT + ["-C", str(t), "status", "--porcelain", "--", *paths], capture_output=True,
+                              text=True, check=True).stdout.splitlines()
+
+    def tracked(p):
+        return subprocess.run(cli.GIT + ["-C", str(t), "ls-files", "--error-unmatch", p], capture_output=True,
+                              check=False).returncode == 0
+
+    if status():
+        return f"pool/ or recipes/ has uncommitted changes; kit/{name} not run again"
+    rerun_blends(t, env)
+    changed = [x[3:] for x in status() if "M" in x[:2]]  # deleted: an older script's file today's do not write
+    subprocess.run(cli.GIT + ["-C", str(t), "checkout", "--", *paths], check=True)  # back as trained
+    keep = [] if changed else [f"pool/{f}" for r, (_, f) in BLENDS.items() if tracked(f"recipes/{r}")]
+    subprocess.run(cli.GIT + ["-C", str(t), "clean", "-fdq", *[x for k in keep for x in ("-e", k)], "--", *paths],
+                   check=True)  # what it just wrote, but the trained blends' pool.csv (a blend it did not train: gone)
+    if changed:
+        return (f"kit/{name} run again makes another blend than the one trained ({', '.join(changed[:3])} differ); "
+                "pool/ and recipes/ put back")
+    p = blend_pool(t, {"recipe": t / "recipes" / next(k for k, v in BLENDS.items() if v[0] == name)})[1]
+    return p or f"kit/{name} run again wrote no forecasts of the blend"
 
 
 def validated_pool(t: Path, env: Path, c: dict) -> Path:
@@ -240,12 +244,12 @@ def fea(t: Path, env: Path, c: dict, ctx: dict) -> dict:
     """errors/<champion>/pool.csv and fea/ (the skill's report); the champion's status: reproduced or why not."""
     d = t / "errors" / c["name"]
     d.mkdir(parents=True)
-    if isinstance(c["blend"], str):
-        return {"reproduced": False, "why": f"no forecasts to analyse: {c['blend']}"}
-    if c["blend"]:
-        blended_pool(t, env, c, d / "pool.csv")
-    else:
-        shutil.copy(c["pool"] or validated_pool(t, env, c), d / "pool.csv")
+    src = c["pool"]
+    if src is None and c.get("blend_script"):
+        src = blend_file(t, env, c)
+        if isinstance(src, str):
+            return {"reproduced": False, "why": f"no forecasts to analyse: {src}"}
+    shutil.copy(src or validated_pool(t, env, c), d / "pool.csv")
     meta, metric = ctx["meta"], ctx["metric"]
     if metric.lower() not in METRICS:
         return {"reproduced": False, "why": f"the skill's report cannot recompute {metric}"}
@@ -568,6 +572,6 @@ def run(t: Path, env: Path, parallel: bool = True) -> bool:
         raise cli.Failed(f"errors/hypotheses.json misses forms: {bad[:3]}")  # code built it: a bug, not the agent's
     add_result_line(t)
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
-               "champions accepted)", "errors", "RESULT.md")
+               "champions accepted)", "errors", "RESULT.md", *(["pool"] if (t / "pool").exists() else []))  # a blend's pool.csv
     print(f"errors: {t / 'errors/ERRORS.md'}", flush=True)
     return True
