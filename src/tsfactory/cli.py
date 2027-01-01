@@ -288,13 +288,22 @@ def descendants(pid: int) -> list:
     return sorted((found | tree) - {pid})
 
 
+def on_stops():
+    """A `--foreground` long run stops with its children on `kill` and when its terminal closes (SIGHUP), unless the
+    hang-up is ignored already (`nohup`)."""
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN:
+            signal.signal(s, stop_with_children)
+
+
 def stop_with_children(signum, _frame):
     """`kill <pid>` of a run (the pid `tsf status` shows) stops what it started too: the zero run's model training, the
     AutoHelix runs and their agents would go on without it. They get the same signal, and those still there 10 s later
     are killed. The run ends as a killed process does (no exit recorded: `tsf status` says STOPPED)."""
     kids = descendants(os.getpid())
-    print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
-    for sig, wait in ((signum, 10), (signal.SIGKILL, 0)):
+    with contextlib.suppress(OSError):  # a hang-up: the terminal may be gone
+        print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 0)):  # SIGTERM: a child may ignore a hang-up
         kids = [p for p in kids if alive(p)]
         for p in kids:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -687,6 +696,11 @@ def make_task(t: Path, a):
 
 def cmd_prep(a):
     t, env = task(a.dir), ensure_env()
+    with task_lock(t):  # it commits: not while another command changes the task
+        prep(t, env, a)
+
+
+def prep(t: Path, env: Path, a):
     migrate_agents(t)
     if a.request and not a.redo:
         sys.exit("-m goes with --redo: the answers are for a new prep run")
@@ -715,7 +729,13 @@ def cmd_custom_baseline(a):
     earlier task folder (its champion/ and kit/, run by kit's custom_forecast.py; source.json for the reproduction
     check in the zero run). Kept only if it forecasts one validation window; committed. The next `tsf train` scores it
     in the zero run, blends it in the pool and starts its branch, custom-baseline-branch, from a copy of it."""
-    t, src = task(a.dir), Path(a.src).resolve()
+    t = task(a.dir)
+    with task_lock(t):  # it commits: not while another command changes the task
+        custom_baseline(t, a)
+
+
+def custom_baseline(t: Path, a):
+    src = Path(a.src).resolve()
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first (the custom baseline is checked on a validation window)")
     if "--custom" not in (t / KIT / "zero_run.py").read_text():
@@ -780,13 +800,22 @@ def train(t: Path, env: Path, a) -> list:
     """Zero run of each family not run yet and one AutoHelix run per family, each starting once its zero run is done;
     returns the families whose run failed. One train at a time per task, in the background or not."""
     print(f"tsf {skill.release()}", flush=True)  # the version in the run's log: what a result was made with
+    with task_lock(t):
+        return train_locked(t, env, a)
+
+
+@contextlib.contextmanager
+def task_lock(t: Path):
+    """Held by the commands that commit to the task (train, prep, custom-baseline): one at a time, another refuses.
+    ponytail: the file keeps its old name and refusal text (train was its only holder)."""
     (t / ".tsf").mkdir(exist_ok=True)
     with open(t / ".tsf" / "train.lock", "w") as lk:
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Failed(f"`tsf train` is already running in {t}; follow it with `tsf status {t}`") from None
-        return train_locked(t, env, a)
+            raise Failed(f"`tsf train` (or prep, custom-baseline) is already running in {t}; follow it with "
+                         f"`tsf status {t}`") from None
+        yield
 
 
 def train_locked(t: Path, env: Path, a) -> list:
@@ -1662,7 +1691,7 @@ def main():
     job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
     code = 0
     if a.command in LONG and getattr(a, "foreground", False):
-        signal.signal(signal.SIGTERM, stop_with_children)
+        on_stops()
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)
