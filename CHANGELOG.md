@@ -37,14 +37,19 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
 - One of `tsf prep`, `tsf train`, `tsf report`, `tsf errors`, `tsf custom-baseline` at a time per task (the lock
   `tsf train` already took, .tsf/train.lock): another one refuses at once, naming the one that runs. A background
-  job starts holding the lock and hands it to its job (and `tsf report` its own to the analysis it starts), so the
-  task is never free in between. RESULT.md's line of the step says `running` while it runs, then the result, or
-  `failed (why)` with the previous analysis kept. A step that died half way (kill -9, out of memory, a restart):
-  `tsf status` says so, and `tsf errors` puts its files back first. `tsf batch`'s table says how each task's error
-  analysis went.
-- A step stopped by `kill` puts the task back as a failed one does (pool/ and recipes/ included). A task trained
-  before has kit scripts without the analysts' guard: they get it for the analysis only, byte for byte as before
-  after it. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
+  job starts holding the lock and hands it to its job (and `tsf report` its own to the analysis it starts in the
+  background), so no other command gets in between there; `tsf report --foreground` and `tsf batch` let go between
+  the report and the analysis (a command that gets in then makes the analysis refuse; the report stands). RESULT.md's
+  line of the step says `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
+  A step that died half way (kill -9, out of memory, a restart): `tsf status` says so (without taking the lock), and
+  the next `tsf errors` or `tsf report` puts its files back first, from the commit it began from. `tsf batch`'s
+  table says how each task's error analysis went.
+- A `--foreground` run (prep, train, batch, errors) whose terminal closes (SIGHUP) stops as a `kill` does; one
+  under `nohup` keeps running. The processes a stopped run started get SIGTERM, whatever signal stopped it.
+- A step stopped by `kill` starts no new agent and puts the task back as a failed one does (pool/ and recipes/
+  included). Every script that runs a champion (the kit's, a free branch's own forecast.py, the custom baseline's,
+  champion/forecast.py) refuses the analysts and the summary agent; one without the guard (a task trained before)
+  gets it for the analysis only, byte for byte as before after it. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
   name in settings.yaml that is no champion is refused, the zone name NULL is reserved for the null forms, and the
   skill's cache folder names its commit. A blend's pool.csv holds only the columns it blended (no member's quantiles
   beside a blended point forecast). The step commits only its own files.
