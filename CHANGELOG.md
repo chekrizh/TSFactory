@@ -42,14 +42,15 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   the report and the analysis (a command that gets in then makes the analysis refuse; the report stands). RESULT.md's
   line of the step says `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
   A step that died half way (kill -9, out of memory, a restart): `tsf status` says so (without taking the lock), and
-  the next `tsf errors` or `tsf report` puts its files back first, from the commit it began from. `tsf batch`'s
+  the next command that takes the task lock (any of the five) puts its files back first, from the commit it began
+  from; one killed after its last commit is left as it ended. `tsf batch`'s
   table says how each task's error analysis went.
 - A `--foreground` run (prep, train, batch, errors) whose terminal closes (SIGHUP) stops as a `kill` does; one
   under `nohup` keeps running. The processes a stopped run started get SIGTERM, whatever signal stopped it.
 - A step stopped by `kill` starts no new agent and puts the task back as a failed one does (pool/ and recipes/
-  included). Every script that runs a champion (the kit's, a free branch's own forecast.py, the custom baseline's,
-  champion/forecast.py) refuses the analysts and the summary agent; one without the guard (a task trained before)
-  gets it for the analysis only, byte for byte as before after it. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
+  included); a second `kill` meanwhile changes nothing. The analysts' and the summary agent's shells cannot open any
+  forecast.py, forecast_new.py, validate.py or zero_run.py of the task (a sandbox rule; their file tools still read
+  them), nor git's objects; the step edits no model script. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
   name in settings.yaml that is no champion is refused, the zone name NULL is reserved for the null forms, and the
   skill's cache folder names its commit. A blend's pool.csv holds only the columns it blended (no member's quantiles
   beside a blended point forecast). The step commits only its own files.
