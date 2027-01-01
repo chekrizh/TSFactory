@@ -1323,7 +1323,26 @@ def cmd_status(a):
     if bases := baselines(families(t)):
         name = min(bases, key=bases.get)
         print(f"  best simple baseline (a bar; the champion only when nothing beats it): {name} {bases[name]}")
+    if stale := stale_analysis(t):
+        print(stale)
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
+
+
+def stale_analysis(t: Path):
+    """RESULT.md's "running" line of the error analysis, left by a step that died without putting the task back
+    (kill -9, out of memory, a restart): its lock died with it. None when it runs, or when the line is not that."""
+    from tsfactory import errors
+
+    lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
+    if not (lines and lines[-1].startswith(f"{errors.LINE_START} running")):
+        return None
+    with open(t / TASK_LOCK, "a+") as lk:  # a look, no claim: let go at once, the holder's name kept
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+    return (f"error analysis: RESULT.md says it is running, but no tsf command holds the task: it stopped without "
+            f"putting the task back (kill -9, out of memory, a restart); run `tsf errors {t}` again")
 
 
 def known_lines(t: Path) -> list:

@@ -840,6 +840,18 @@ def restore(t: Path, start: str, why: str, also: tuple = ()):
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
+def died(t: Path):
+    """A step before this one that died half way (kill -9, out of memory, a restart: RESULT.md still says running,
+    and this step holds the lock): its own files put back as they were before it (the guarded kit scripts too)."""
+    lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
+    if not (lines and lines[-1].startswith(f"{LINE_START} running")):
+        return
+    c = git(t, "log", "-1", "--format=%H", "--fixed-strings", "--grep=Error analysis: running").stdout.strip()
+    if c:
+        print("errors: the previous analysis stopped half way; its files are put back first", flush=True)
+        restore(t, f"{c}^", "stopped half way, without putting the task back")
+
+
 def run(t: Path, env: Path, parallel=False) -> bool:
     """The step on task t; False when settings.yaml switches it off. Failed half way, or stopped (`kill`: the signal
     tsf's own stop handler would take): everything put back (restore)."""
@@ -849,6 +861,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         return False
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
     with cli.task_lock(t, "errors"):
+        died(t)
         cli.migrate_agents(t)  # a task made before settings.yaml agents
         skill = skill_dir()
         start = git(t, "rev-parse", "HEAD").stdout.strip()

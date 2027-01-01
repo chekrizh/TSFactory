@@ -1144,3 +1144,44 @@ def test_the_handed_lock_stays_held_by_a_real_job_after_the_caller_lets_go(tmp_p
         cli.lock_free(t, "train")
     p.wait(10)
     cli.lock_free(t, "train")
+
+
+def test_status_says_when_the_running_line_is_left_by_a_step_that_died(tmp_path, capsys, monkeypatch):
+    t = finished(tmp_path)
+    errors.add_result_line(t, "running (started 2026-01-01 10:00; `tsf status t`)")
+    monkeypatch.setattr(cli, "families", lambda t_: [])
+    lk = hold(t, "errors")  # still at work: nothing to say
+    cli.cmd_status(argparse.Namespace(dir=str(t)))
+    assert "stopped" not in capsys.readouterr().out
+    lk.close()  # gone without putting the task back (kill -9, out of memory, a restart): the lock goes with it
+    cli.cmd_status(argparse.Namespace(dir=str(t)))
+    out = capsys.readouterr().out
+    assert "error analysis: RESULT.md says it is running, but no tsf command holds the task" in out
+    assert f"run `tsf errors {t}` again" in out
+    cli.lock_free(t, "train")  # status only looked
+    errors.add_result_line(t)
+    cli.cmd_status(argparse.Namespace(dir=str(t)))
+    assert "error analysis:" not in capsys.readouterr().out
+
+
+def test_a_step_that_died_half_way_is_put_back_by_the_next_one(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    was = old_kit(t)
+    result = (t / "RESULT.md").read_text()
+    stand_ins(monkeypatch, t)
+
+    def died(t_, env, configs, roles, **k):  # kill -9 while the analysts work: its commits stay, nothing put back
+        raise SystemExit("killed")
+
+    agents, restore = errors.run_agents, errors.restore
+    monkeypatch.setattr(errors, "run_agents", died)
+    monkeypatch.setattr(errors, "restore", lambda *a, **k: None)
+    with pytest.raises(SystemExit):
+        errors.run(t, None)
+    assert (t / "kit/forecast.py").read_bytes() != was["forecast.py"]  # left guarded, committed
+    monkeypatch.setattr(errors, "run_agents", agents)
+    monkeypatch.setattr(errors, "restore", restore)
+    assert errors.run(t, None) is True
+    assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
+    assert (t / "RESULT.md").read_text().startswith(result.rstrip("\n").rsplit("\nError analysis:", 1)[0])
+    assert "running" not in (t / "RESULT.md").read_text().splitlines()[-1]
