@@ -819,3 +819,30 @@ def test_independent_keeps_the_exact_future():
     assert list(kept.components) == ["closed_copy"]  # deterministic before forecast before as_of
     kept = forecast.independent(c, y, {"closed": "as_of", "closed_planned": "forecast"})
     assert list(kept.components) == ["closed_copy"]  # no kind: deterministic
+
+
+def member_ctx(meta, cfg):
+    return {"horizon": meta["horizon"], "season": max(1, meta["seasonality"]), "cfg": cfg, "metric": meta["metric"],
+            "quantile_levels": [], "known_kind": {}}
+
+
+def test_member_cache_keeps_the_store_a_learned_combine_needs(tmp_path):
+    # a tune grid over ensemble.combine: mean and median read no inner-window store, stacking does. A member cached
+    # for mean is reused for median, but not handed to stacking without its store (it would score as equal weights)
+    sys.path.insert(0, str(HERE))
+    import forecast
+    window(tmp_path, {"model": {"class": "NaiveMean", "params": {}}})
+    meta = json.loads((tmp_path / "task.json").read_text())
+    models = [{"class": "NaiveDrift", "params": {}}, {"class": "NaiveMean", "params": {}}]
+    data = forecast.load(tmp_path, meta, {})
+    forecast.MEMBER_CACHE.clear()
+
+    def member(combine):
+        cfg = {"model": models[0], "ensemble": {"models": models, "combine": combine, "windows": 4}}
+        return forecast.cached_member(0, models[0], data, meta, member_ctx(meta, cfg), tmp_path)
+    mean = member("mean")
+    assert mean[1] is None  # no store for mean
+    assert member("median") is mean  # combine alone does not refit the member
+    stacking = member("stacking")
+    assert stacking[1], "stacking got the member cached for mean, without the inner-window store"
+    assert member("inverse_error") is stacking  # both learn from the same store

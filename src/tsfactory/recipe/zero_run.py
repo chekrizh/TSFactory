@@ -265,7 +265,8 @@ def prober(out, name):
         rp = d / f"{stem}.yaml"
         rp.write_text(yaml.safe_dump(recipe, sort_keys=False))
         st, _ = run(rp.relative_to(ROOT), out / "logs" / f"{stem}.txt", pool=d / f"{stem}.pool.csv",
-                    args=("--windows", "1"))
+                    args=("--windows", "1"), env={"TSF_MEMBER_CACHE_READ": "0"})  # timed: computed, never read
+        # from the member cache (it writes what it computes, for the full run of the context chosen)
         sec = json.loads((ROOT / "output/valid_results.json").read_text())["forecast_seconds"] if st == "ok" else None
         print(f"foundation {name}: context {label} on one window: {st}" + (f", {sec} s" if sec is not None else ""),
               flush=True)

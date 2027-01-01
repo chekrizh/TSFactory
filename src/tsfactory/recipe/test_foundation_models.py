@@ -161,3 +161,104 @@ def test_chronos3_forecasts_on_mps_as_on_cpu():
     t = torch.randn(4, 512, 1, generator=torch.Generator().manual_seed(1)).cumsum(1)
     a, b = cpu.predict(t, None, None, 24, LEVELS), mps.predict(t, None, None, 24, LEVELS)
     assert torch.allclose(a.cpu(), b.cpu(), rtol=1e-4, atol=1e-4)
+
+
+class Counting(Fake):
+    """Fake that records every load; its load draws a random number, as building a network does."""
+    loads = []
+
+    def load(self, hub, device):
+        Counting.loads.append((hub, device))
+        torch.rand(1)
+
+
+class CountingModel(fm._Model):
+    backend, hub_default = Counting, "org/count"
+
+
+def counting(**kw):
+    return CountingModel(input_chunk_length=(4, 16), output_chunk_length=5, likelihood=QuantileRegression(LEVELS),
+                         pl_trainer_kwargs={"accelerator": "cpu", "enable_progress_bar": False, "logger": False}, **kw)
+
+
+def fit_predict(m):
+    m.fit(series())
+    return m.predict(5, series=series(), predict_likelihood_parameters=True).values()
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    monkeypatch.delenv("TSF_BACKEND_CACHE", raising=False)
+    monkeypatch.delenv("TSF_BACKEND_KEEP", raising=False)
+    fm.BACKENDS.clear()
+    Counting.loads.clear()
+    yield
+    fm.BACKENDS.clear()
+
+
+def test_one_load_per_backend_hub_and_device(fresh):
+    """Every fit (tune candidates, inner windows) builds a new model: the weights are loaded once per process."""
+    first = fit_predict(counting())
+    for _ in range(3):
+        assert np.array_equal(fit_predict(counting()), first)
+    assert Counting.loads == [("org/count", "cpu")]
+
+
+def test_another_hub_or_the_cache_off_loads_again(fresh, monkeypatch):
+    fit_predict(counting())
+    fit_predict(counting(hub_model_name="org/other"))
+    assert Counting.loads == [("org/count", "cpu"), ("org/other", "cpu")]
+    monkeypatch.setenv("TSF_BACKEND_CACHE", "off")
+    fit_predict(counting())
+    fit_predict(counting())
+    assert len(Counting.loads) == 4
+
+
+def test_a_backend_that_may_not_be_shared_loads_per_model(fresh, monkeypatch):
+    monkeypatch.setattr(Counting, "share", False, raising=False)
+    fit_predict(counting())
+    fit_predict(counting())
+    assert len(Counting.loads) == 2
+
+
+def test_the_oldest_backend_is_dropped_beyond_the_bound(fresh, monkeypatch):
+    import weakref
+    monkeypatch.setenv("TSF_BACKEND_KEEP", "1")
+    fit_predict(counting(hub_model_name="org/a"))
+    gone = weakref.ref(next(iter(fm.BACKENDS.values())))
+    fit_predict(counting(hub_model_name="org/b"))
+    fit_predict(counting(hub_model_name="org/a"))
+    assert [h for h, _ in Counting.loads] == ["org/a", "org/b", "org/a"]
+    assert gone() is None and len(fm.BACKENDS) == 1
+
+
+def test_loading_leaves_the_random_state_alone(fresh):
+    """A load may draw random numbers (a network's initial weights): it must not move the generator that the seeded
+    fit and predict use, so a forecast is the same whether its backend was loaded now or before."""
+    torch.manual_seed(3)
+    fm.backend_for(Counting, "org/count", "cpu")
+    assert torch.equal(torch.rand(1), torch.manual_seed(3) and torch.rand(1))
+
+
+def test_weights_load_once_directly_on_the_trainer_device(fresh):
+    """No CPU copy first: the module loads when the trainer names its device (configure_model), on that device."""
+    from types import SimpleNamespace
+    m = counting()
+    m.fit(series())
+    mod = m.model
+    assert Counting.loads == []  # building the module loads nothing
+    mod._trainer = SimpleNamespace(strategy=SimpleNamespace(root_device=torch.device("meta")))
+    mod.configure_model()
+    assert Counting.loads == [("org/count", "meta")]
+
+
+def test_a_fitted_model_drops_its_module_after_forecasting():
+    """fit_predict frees a torch model's module (with a pretrained model's weights) once it has forecast."""
+    import weakref
+
+    import forecast
+    m = counting()
+    fit_predict(m)
+    gone = weakref.ref(m.model)
+    forecast.drop(m)
+    assert gone() is None and m.model is None

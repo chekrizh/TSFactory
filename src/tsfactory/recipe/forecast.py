@@ -545,7 +545,20 @@ def fit_predict(spec, units, ys, ctx):
         preds = predict(ys)
         if spec.get("flip"):  # the forecast of -x, mirrored and averaged with that of x (flip_mean)
             preds = [flip_mean(p, q) for p, q in zip(preds, predict([-y for y in ys]))]
-        return preds
+    drop(model)
+    return preds
+
+
+def drop(model):
+    """Free a torch model's module and trainer now: model, trainer and module hold each other, so without this every
+    fit's copy of the weights (a pretrained model's: up to gigabytes) waits for the garbage collector (issue #25).
+    Collected at once for a pretrained model only (a small trained net is not worth a collection per fit).
+    foundation_models' backends stay loaded for the next fit (backend_for)."""
+    if isinstance(model, TorchForecastingModel):
+        model.model, model.trainer = None, None
+        if foundation(model):
+            import foundation_models
+            foundation_models.free()
 
 
 def flip_mean(p, q):
@@ -762,20 +775,180 @@ MEMBER_CACHE = {}  # (member position, origin) -> (what determines it, run_group
 # memory stays at members x origins
 
 
+def member_key(spec, cfg):
+    """What determines one member's forecast on a given origin, as JSON: its spec and every recipe section but tune,
+    post, model, ensemble and blend (a section added later counts until it is excluded here). Of `ensemble` only what
+    run_member reads: whether the member keeps its inner-window store (combine.needs_store: a learned combine, select,
+    by_calendar, bias_correction) and that store's windows and step; not the combine itself (mean and median reuse one
+    member, stacking does not reuse mean's, which has no store)."""
+    ens = cfg.get("ensemble") or {}
+    rest = {k: v for k, v in cfg.items() if k not in ("tune", "post", "model", "ensemble", "blend")}
+    rest["ensemble"] = ({"store": True, "windows": ens.get("windows"), "step": ens.get("step")}
+                        if combine_stage.needs_store(ens) else {"store": False})
+    return json.dumps([spec, rest], sort_keys=True, default=str)
+
+
+MEMBER_HITS = []  # members of this process answered from the disk cache (main's last line says how many)
+DIGESTS = {}  # what the disk key hashes once per process: the environment, the kit, each window's input files
+
+
+# the kit's own forecast.py is this process: a script that imports the kit (a free branch's) may change its data or
+# functions before forecast.main(), and its code is not in the key, so it gets no disk cache
+KIT_MAIN = Path(getattr(sys.modules["__main__"], "__file__", None) or "-").resolve() == Path(__file__).resolve()
+
+
+def member_cache():
+    """The member cache folder, or None: $TSF_MEMBER_CACHE (validate.py sets <tsf home>/cache/members for the windows
+    it runs; unset or `off`: no disk cache, as forecast.py by hand and `tsf forecast` on new data), for the kit's own
+    forecast.py only (KIT_MAIN)."""
+    v = os.environ.get("TSF_MEMBER_CACHE")
+    return Path(v) if KIT_MAIN and v and v != "off" else None
+
+
+def once(name, make):
+    if name not in DIGESTS:
+        DIGESTS[name] = make()
+    return DIGESTS[name]
+
+
+def env_digest():
+    """Python, the platform and every installed package with its version: a library upgrade refits."""
+    import platform
+    from importlib import metadata
+
+    import torch
+    pk = sorted(f"{d.metadata['Name']}=={d.version} {d.read_text('direct_url.json') or ''}"  # a git or local install
+                for d in metadata.distributions() if d.metadata["Name"])
+    threads = [f"{v}={os.environ.get(v, '')}" for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                       "VECLIB_MAXIMUM_THREADS")] + [str(torch.get_num_threads())]
+    return hashlib.sha256("\n".join([sys.version, platform.platform(), platform.processor(), *threads, *pk]).encode()
+                          ).hexdigest()
+
+
+def kit_digest():
+    """This kit's code and the task's settings.yaml, as the blend cache hashes them."""
+    h = hashlib.sha256()
+    files_hash(h, [p for p in list(HERE.glob("*.py")) + list(HERE.glob("stages/*.py"))], HERE)
+    files_hash(h, [p for p in [Path("settings.yaml")] if p.exists()], Path("."))
+    return h.hexdigest()
+
+
+def window_digest(wdir):
+    """Name and bytes of the window's input files (past.csv, future.csv, static.csv, task.json): its data, horizon,
+    season, metric, quantile levels and column kinds."""
+    h = hashlib.sha256()
+    files_hash(h, [p for p in wdir.iterdir() if p.is_file() and p.name not in BLEND_OUT], wdir)
+    return h.hexdigest()
+
+
+def hub_digest():
+    """Which weights the Hugging Face cache serves (its refs): weights published again under the same name refit."""
+    try:
+        from huggingface_hub import constants
+        refs = [p for p in Path(constants.HF_HUB_CACHE).glob("models--*/refs/*") if p.is_file()]
+    except (ImportError, OSError):
+        return ""
+    h = hashlib.sha256()
+    files_hash(h, refs, Path(constants.HF_HUB_CACHE))
+    return h.hexdigest()
+
+
+def names_a_path(v):
+    """A member parameter naming an existing file or folder (a checkpoint, work_dir): its content is not in the key."""
+    if isinstance(v, dict):
+        return any(names_a_path(x) for x in v.values())
+    if isinstance(v, list):
+        return any(names_a_path(x) for x in v)
+    return isinstance(v, str) and len(v) > 1 and not v.startswith("$") and os.path.exists(v)
+
+
+def member_disk_key(spec, cfg, origin, wdir):
+    """The file of member spec on this origin of window wdir, or None when it is not cached. Its name hashes all that
+    determines the forecast: member_key (the spec, the recipe sections it reads), the origin, the window's input files,
+    the kit and settings.yaml, the installed packages, the device (CPU and GPU differ in the last digits), the cores
+    it gets ($TSF_CORES moves a CPU torch model slightly), TSF_KNOWN_FUTURE (inner cuts read it) and, for a pretrained
+    model, the Hugging Face refs. Not the member's position, post, tune, the combine or the other members, and no path:
+    a reweighted, re-tuned or recombined ensemble, a later iteration and another copy of the task reuse it."""
+    root = member_cache()
+    if root is None or names_a_path(spec) or (cfg.get("tune") or {}).get("timeout"):  # tune.timeout: an instant
+        return None  # cached candidate lets more candidates into the limit, so the choice would follow the cache
+    cls = find_class(spec["class"])
+    from darts.models.forecasting.foundation_model import FoundationModel
+    h = hashlib.sha256(b"members-v1\0")
+    for part in (member_key(spec, cfg), json.dumps(origin, default=str), once(("w", str(wdir)), lambda: window_digest(wdir)),
+                 once("kit", kit_digest), once("env", env_digest), device(cfg),
+                 os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK", ""), os.environ.get("TSF_KNOWN_FUTURE", ""), str(CORES),
+                 once("hub", hub_digest) if isinstance(cls, type) and issubclass(cls, FoundationModel) else ""):
+        h.update(str(part).encode() + b"\0")
+    return root / f"{h.hexdigest()}.pkl"
+
+
+def room(folder):
+    """Whether the disk holds another entry: at least $TSF_CACHE_FREE_GB (default 10) stay free, since validate.py
+    trims the cache to TSF_CACHE_GB only after a run, and a run with many tune candidates may write a lot."""
+    try:
+        free_b = shutil.disk_usage(folder if folder.exists() else folder.parent).free
+    except OSError:
+        return True  # blend_cache_put finds out
+    return free_b > float(os.environ.get("TSF_CACHE_FREE_GB") or 10) * 2**30
+
+
+def cache_get(path):
+    """The value stored at path, or None (no entry, a torn or foreign file). A hit marks the entry used (pruning)."""
+    try:
+        name, value = pd.read_pickle(path)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError, TypeError, AttributeError, ImportError):
+        return None
+    if name != path.name:
+        return None
+    with contextlib.suppress(OSError):
+        os.utime(path)
+    return value
+
+
+def same(a, b):
+    """Equal to the last bit (NaN equal to NaN): a cached member against a refit one (TSF_MEMBER_CACHE_VERIFY)."""
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, type(a)) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, np.ndarray):
+        if a.dtype.kind in "mM":  # NaT equal to NaT
+            a, b = a.view("i8"), b.view("i8") if isinstance(b, np.ndarray) and b.dtype == a.dtype else b
+        return isinstance(b, np.ndarray) and a.dtype == b.dtype and np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
+    return bool(a == b)
+
+
 def cached_member(n, spec, data, meta, ctx, wdir):
-    """run_grouped, reused within this process when nothing that determines member n's forecast changed: its spec,
-    the recipe sections it reads (all but tune, post and the other members) and the origin (each series' cut). A tune
-    candidate that changes one member refits only that one. Each fit starts from the recipe's seed, so a reused
-    forecast equals a refitted one."""
+    """run_grouped, reused when nothing that determines member n's forecast changed: its spec, the recipe sections it
+    reads (member_key) and the origin (each series' cut). Within this process from memory; across processes (windows,
+    iterations, the agent's tries, the gate) from the disk cache (member_disk_key) when $TSF_MEMBER_CACHE names one.
+    A tune candidate that changes one member refits only that one. Each fit starts from the recipe's seed, so a reused
+    forecast equals a refitted one. Settings and zero-run refusals are checked before a disk entry is used; an entry is
+    written once, never replaced (a member that is not bit-for-bit repeatable keeps its first forecast).
+    TSF_MEMBER_CACHE_READ=0: compute, and write what is missing; TSF_MEMBER_CACHE_VERIFY=1: compute on a hit too, and
+    stop when the two differ."""
     cfg = ctx["cfg"]
-    rest = {k: v for k, v in cfg.items() if k not in ("tune", "post", "model", "ensemble")}
-    rest["ensemble"] = {k: v for k, v in (cfg.get("ensemble") or {}).items() if k != "models"}
     origin = tuple((i, None if d["y"] is None else (len(d["y"]), str(d["y"].end_time()))) for i, d in data.items())
-    key, slot = json.dumps([spec, rest], sort_keys=True, default=str), (n, origin, str(wdir))
+    key, slot = member_key(spec, cfg), (n, origin, str(wdir))
     if slot in MEMBER_CACHE and MEMBER_CACHE[slot][0] == key:
         return MEMBER_CACHE[slot][1]
+    path = member_disk_key(spec, cfg, origin, wdir)
+    hit = None
+    if path is not None and os.environ.get("TSF_MEMBER_CACHE_READ") != "0":
+        horizon_models(spec)
+        settings_check(spec)
+        hit = cache_get(path)
+    if hit is not None and os.environ.get("TSF_MEMBER_CACHE_VERIFY") != "1":
+        MEMBER_HITS.append(spec["class"])
+        MEMBER_CACHE[slot] = (key, hit)
+        return hit
     seed_all(int(cfg.get("seed", 0)))
     MEMBER_CACHE[slot] = (key, run_grouped(spec, data, meta, ctx, wdir))
+    if hit is not None and not same(hit, MEMBER_CACHE[slot][1]):
+        sys.exit(f"member cache: {spec['class']} refit differs from its entry {path} (TSF_MEMBER_CACHE_VERIFY)")
+    if path is not None and hit is None and not path.exists() and room(path.parent):
+        blend_cache_put(path, (path.name, MEMBER_CACHE[slot][1]))
     return MEMBER_CACHE[slot][1]
 
 
@@ -998,13 +1171,14 @@ def blend_cache_put(key, value):
     no cache, no error."""
     if key is None:
         return
+    tmp = key.with_suffix(f".{os.getpid()}.tmp")
     try:
         key.parent.mkdir(parents=True, exist_ok=True)
-        tmp = key.with_suffix(f".{os.getpid()}.tmp")
         pd.to_pickle(value, tmp)
         os.replace(tmp, key)
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # a full disk leaves no half file
 
 
 def blend_member(m, meta, wdir, base):
@@ -1080,6 +1254,8 @@ def main():
     else:
         fc, methods, mrows = run_recipe(cfg, meta, wdir)
         what = f"{len((cfg.get('ensemble') or {}).get('models') or [cfg['model']])} model(s)"
+        if MEMBER_HITS:  # its time is not the models' fit time
+            what += f", {len(MEMBER_HITS)} member forecast(s) from the member cache"
     if methods:  # none from a blend of script members only (their methods stay in their own copy of the window)
         pd.DataFrame(methods).to_csv(wdir / "methods.csv", index=False)
     if mrows:  # members' own forecasts (id, step 0.., target, member, value)

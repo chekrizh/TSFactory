@@ -102,6 +102,17 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   `parallel_windows` in settings.yaml (or `TSF_PARALLEL_WINDOWS`; default from the machine: the first window alone, then as many as half the cores and half the free memory
   hold at its peak; 1 = one after another) forecasts that many validation windows at once, each with its share of the cores: 4 made a 13-window check
   about 2.5x faster, the same scores for statistical and tree models (a neural model on the CPU moves slightly).
+- Caches (the same forecasts, bit for bit, only sooner): a pretrained model of `kit/foundation_models.py` loads its
+  weights once per forecast process, directly on the GPU, not once per fit and twice (`TSF_BACKEND_KEEP`, default 4,
+  stay loaded; `TSF_BACKEND_CACHE=off` loads per fit). Every validation window's member forecasts are kept in
+  `<tsf home>/cache/members` (`$TSF_HOME`, else `~/.cache/tsfactory`): a check after a step that left the members as
+  they were (post steps, the combine, their tuning), the one-window gate, the agents' tries and the zero run's models
+  are not refitted. An entry is found only for the same member, the same recipe sections it reads, the same window
+  data, kit, packages, device and cores; `tsf reproduce` never reads it. `TSF_MEMBER_CACHE` names another folder or
+  `off`; `TSF_CACHE_GB` (default 20) caps it, the oldest-used entries going first; `TSF_MEMBER_CACHE_VERIFY=1`
+  refits on every hit and stops if the two differ. The agents' sandbox cannot read it, wherever it is. The gate (all
+  cores) and the checks (windows at once, a share of the cores each) reuse each other's entries only with
+  `TSF_PARALLEL_WINDOWS=1`.
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
   them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
   the task's `free_par/` folder (any installed model, its own features and code, calling the kit or not; no package

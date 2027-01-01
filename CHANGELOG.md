@@ -2,6 +2,33 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.13.0 — Caches: weights loaded once, member forecasts kept (2026-12-31)
+
+- Pretrained models of `kit/foundation_models.py` (Chronos-3, Toto-2, iAmTime, Timestral, ci-proto, Simons) loaded
+  their weights for every fit, which is up to ~40 times per window with `tune`, and twice each (on the CPU, then again
+  on the GPU), holding 9–50 GB (issue #25). Now once per forecast process, directly on the trainer's device, reused by
+  every fit; the load keeps the random state, so a forecast does not depend on which fit loaded it. At most
+  `TSF_BACKEND_KEEP` (4) stay loaded; `TSF_BACKEND_CACHE=off` loads per fit as before. A torch model's module is
+  dropped as soon as it has forecast. Darts' own pretrained models (Chronos-2, TimesFM, TiRex-2, T0, PatchTST-FM) are
+  not shared: a recipe may fine-tune them.
+- The in-process member cache missed on every tune candidate when `ensemble.combine` was tuned, because the key held
+  the combine (issue #26 A). The key now holds only what a member's own fit reads: whether it keeps its inner-window
+  store (a learned combine, select, by_calendar, bias_correction) and that store's windows and step. A grid over mean
+  and median refits nothing; stacking never gets mean's member, which has no store (the issue's one-line fix would
+  have scored it as equal weights).
+- Member forecasts are kept on disk across processes (issue #26 B): `<tsf home>/cache/members`. A check after a step
+  that changed only post steps, the combine or their tuning, the one-window gate, the agents' tries and the zero run's
+  models reuse them. The key hashes the member, every recipe section but tune, post, model, ensemble and blend, the
+  store part above, the origin, the window's input files, the kit and settings.yaml, the installed packages, device,
+  cores, `TSF_KNOWN_FUTURE` and, for pretrained models, the Hugging Face refs; any change refits. Settings and
+  zero-run refusals are checked before an entry is used; a member naming an existing path is not cached; an entry is
+  written once. `tsf reproduce` and the zero run's timed context probes never read it, and the first window computes
+  when its peak memory sets the windows at once. Forecasts are byte-identical with the cache cold, warm and off.
+  Cores are in the key (thread counts can move a fit's last digits): with windows run at once, the one-window gate
+  (all cores) and the check windows (a share each) find each other's entries only under a fixed
+  `TSF_PARALLEL_WINDOWS=1`. The agents' tries keep the person's cache switches, and the agents' sandbox is denied the
+  cache folder wherever it is.
+
 ## 0.11.12 — AutoARIMA with copied known columns (2026-12-31)
 
 - Known columns that on a series' history are a linear combination of others (a closed day and a planned closed

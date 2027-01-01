@@ -62,7 +62,7 @@ def test_sandbox_settings_written_by_tsf(tmp_path, monkeypatch):
     reads = [str(p) for p in cli.shared_reads()] + [str((tmp_path / "t").resolve() / ".autohelix/runs"),
                                                    str((tmp_path / "t").resolve() / ".git/objects")]
     assert str(tmp_path / "hf") in reads and str(cli.env_dir()) in reads
-    assert sb["filesystem"] == {"denyRead": ["~/"], "allowRead": [str(cli.copies(tmp_path / "t")), *reads]}
+    assert sb["filesystem"] == {"denyRead": ["~/", *[str(p) for p in [cli.member_cache_dir()] if p]], "allowRead": [str(cli.copies(tmp_path / "t")), *reads]}
     assert {"path": "~/.ssh", "mode": "deny"} in sb["credentials"]["files"]
     assert {"name": "ANTHROPIC_API_KEY", "mode": "deny"} in sb["credentials"]["envVars"]
     # file tools: only the working copy and those folders; no mode that skips the checks
@@ -196,3 +196,14 @@ def test_unsaved_run_summary_is_reported(tmp_path, capsys, monkeypatch):
     with open(tmp_path / "log", "w") as log:
         assert cli.autohelix_run(t, env, "prep", a, log=log) == 0
     assert "run summary was not saved" not in capsys.readouterr().out
+
+
+def test_the_sandbox_cannot_read_the_member_cache_outside_the_home_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("TSF_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TSF_MEMBER_CACHE", raising=False)
+    deny = cli.sandbox_settings(tmp_path / "t")["sandbox"]["filesystem"]["denyRead"]
+    assert str(tmp_path / "home/cache/members") in deny  # a member's forecast on a check window would leak it
+    monkeypatch.setenv("TSF_MEMBER_CACHE", str(tmp_path / "elsewhere"))
+    assert str(tmp_path / "elsewhere") in cli.sandbox_settings(tmp_path / "t")["sandbox"]["filesystem"]["denyRead"]
+    monkeypatch.setenv("TSF_MEMBER_CACHE", "off")
+    assert cli.sandbox_settings(tmp_path / "t")["sandbox"]["filesystem"]["denyRead"] == ["~/"]
