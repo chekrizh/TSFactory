@@ -719,6 +719,11 @@ def make_task(t: Path, a):
 
 def cmd_prep(a):
     t, env = task(a.dir), ensure_env()
+    with task_lock(t, "prep"):  # it commits: not while another command changes the task
+        prep(t, env, a)
+
+
+def prep(t: Path, env: Path, a):
     migrate_agents(t)
     if a.request and not a.redo:
         sys.exit("-m goes with --redo: the answers are for a new prep run")
@@ -747,7 +752,13 @@ def cmd_custom_baseline(a):
     earlier task folder (its champion/ and kit/, run by kit's custom_forecast.py; source.json for the reproduction
     check in the zero run). Kept only if it forecasts one validation window; committed. The next `tsf train` scores it
     in the zero run, blends it in the pool and starts its branch, custom-baseline-branch, from a copy of it."""
-    t, src = task(a.dir), Path(a.src).resolve()
+    t = task(a.dir)
+    with task_lock(t, "custom-baseline"):  # it commits: not while another command changes the task
+        custom_baseline(t, a)
+
+
+def custom_baseline(t: Path, a):
+    src = Path(a.src).resolve()
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first (the custom baseline is checked on a validation window)")
     if "--custom" not in (t / KIT / "zero_run.py").read_text():
@@ -831,7 +842,7 @@ def task_lock(t: Path, command: str):
 
 
 LOCK_FD = "TSF_LOCK_FD"
-LOCKED = ("train", "errors")  # the background jobs that take the task lock: started holding it
+LOCKED = ("prep", "train", "errors")  # the background jobs that take the task lock: started holding it
 
 
 def name(lk, command: str):

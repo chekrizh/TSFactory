@@ -1211,3 +1211,23 @@ def test_batch_shows_the_error_analysis_in_its_table(tmp_path, monkeypatch, caps
         cli.cmd_batch(argparse.Namespace(dir=str(tmp_path), foreground=True, parallel=False))
     row = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("| t |"))
     assert want in row, row
+
+
+@pytest.mark.parametrize("command", ["prep", "custom-baseline"])
+def test_prep_and_custom_baseline_refuse_while_another_command_holds_the_task(tmp_path, monkeypatch, command):
+    t = finished(tmp_path)
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    head = errors.git(t, "rev-parse", "HEAD").stdout
+    lk = hold(t, "errors")
+    a = argparse.Namespace(dir=str(t), redo=True, request=None, src=str(tmp_path), note=None, replace=True)
+    with pytest.raises(cli.Failed, match="`tsf errors` is already running"):
+        cli.cmd_prep(a) if command == "prep" else cli.cmd_custom_baseline(a)
+    assert errors.git(t, "rev-parse", "HEAD").stdout == head  # nothing committed
+    lk.close()
+
+
+def test_a_background_prep_starts_holding_the_task_lock(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    got = spawned(monkeypatch, t)
+    cli.start_background(argparse.Namespace(command="prep", dir=str(t)), t, ["prep", str(t)])
+    assert "`tsf prep` is already running" in got[0][0]

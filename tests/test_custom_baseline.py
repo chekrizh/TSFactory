@@ -61,7 +61,7 @@ def test_a_folder_becomes_the_custom_baseline_after_one_window(tmp_path, monkeyp
     assert seen["FORECAST"] == ".tsf/custom_baseline.new/forecast.py"
     assert (t / "custom_baseline/forecast.py").read_text() == "# mine\n"
     assert "our SARIMA" in (t / "custom_baseline/SOURCE.md").read_text()
-    assert not subprocess.run(["git", "-C", str(t), "status", "--porcelain"], capture_output=True,
+    assert not subprocess.run(["git", "-C", str(t), "status", "--porcelain", "--", ".", ":!.tsf"], capture_output=True,
                               text=True, check=True).stdout.strip()  # committed
     with pytest.raises(cli.Failed, match="--replace"):
         add(t, src, monkeypatch)
