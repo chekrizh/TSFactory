@@ -4,7 +4,7 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
 ## Unreleased — Stops and the task lock
 
-- A `--foreground` run of a long command (prep, train, report, batch) whose terminal closes (SIGHUP) now stops as a
+- A `--foreground` run of a long command (prep, train, batch) whose terminal closes (SIGHUP) now stops as a
   `kill` does: the processes it started (zero-run training, AutoHelix runs, agents) are stopped too. Under `nohup` it
   keeps running. Those processes now always get SIGTERM, then SIGKILL 10 s later, whatever signal stopped the run (a
   child may ignore a hang-up).
