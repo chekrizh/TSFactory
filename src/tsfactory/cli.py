@@ -840,8 +840,8 @@ def task_lock(t: Path, command: str):
     start_background started gets the lock already held (TSF_LOCK_FD): it takes that one over, so the task is never
     free between the start and the job's own step. Yields the lock file (start_background hands it on)."""
     (t / ".tsf").mkdir(exist_ok=True)
-    fd = os.environ.pop(LOCK_FD, None)
-    with os.fdopen(int(fd), "a+") if fd else open(t / TASK_LOCK, "a+") as lk:
+    fd = handed(t)
+    with os.fdopen(fd, "a+") if fd is not None else open(t / TASK_LOCK, "a+") as lk:
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -851,6 +851,21 @@ def task_lock(t: Path, command: str):
                          f"`tsf {command}` again") from None
         name(lk, command)
         yield lk
+
+
+def handed(t: Path):
+    """The lock start_background handed to this job (TSF_LOCK_FD), if it is this task's lock file; kept from the job's
+    own children. None otherwise (a stale or foreign value is left alone)."""
+    fd = os.environ.pop(LOCK_FD, "")
+    if not fd.isdigit():
+        return None
+    try:
+        same = os.path.samestat(os.fstat(int(fd)), os.stat(t / TASK_LOCK))
+    except OSError:
+        return None
+    if same:
+        os.set_inheritable(int(fd), False)
+    return int(fd) if same else None
 
 
 LOCK_FD = "TSF_LOCK_FD"

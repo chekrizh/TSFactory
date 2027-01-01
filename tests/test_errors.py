@@ -1414,3 +1414,22 @@ def test_the_lock_names_its_holder_and_its_pid(tmp_path):
         assert (t / cli.TASK_LOCK).read_text().split() == ["errors", str(errors.os.getpid())]
         with pytest.raises(cli.Failed, match=r"`tsf errors` is already running"):
             cli.lock_free(t, "train")
+
+
+def test_a_handed_lock_is_checked_and_not_passed_on(tmp_path, monkeypatch):
+    import fcntl
+    import os
+    t = finished(tmp_path)
+    (t / ".tsf").mkdir(exist_ok=True)
+    with open(tmp_path / "other", "a+") as other:  # not this task's lock: a stale or foreign TSF_LOCK_FD
+        monkeypatch.setenv(cli.LOCK_FD, str(other.fileno()))
+        with cli.task_lock(t, "errors") as lk:
+            assert os.fstat(lk.fileno()).st_ino == os.stat(t / cli.TASK_LOCK).st_ino
+        assert not other.closed and other.read() == ""  # left alone
+    with open(t / cli.TASK_LOCK, "a+") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.dup(lk.fileno())
+        os.set_inheritable(fd, True)  # as pass_fds hands it to the job
+        monkeypatch.setenv(cli.LOCK_FD, str(fd))
+    with cli.task_lock(t, "errors") as got:
+        assert got.fileno() == fd and not os.get_inheritable(fd)  # the job's own children do not get it
