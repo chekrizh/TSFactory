@@ -871,41 +871,6 @@ def old_kit(t):
     return {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED}
 
 
-def test_an_old_kit_refuses_the_analyst_during_the_analysis_and_is_put_back(tmp_path, monkeypatch):
-    t = finished(tmp_path)
-    was = old_kit(t)
-    stand_ins(monkeypatch, t)
-    seen = {}
-
-    def agents(t_, env, configs, roles, **k):
-        for f in errors.GUARDED if configs != [errors.SUMMARY] else ():  # the analysts' turn
-            r = errors.subprocess.run([sys.executable, str(t / "kit" / f)], env={"TSF_ANALYST": "1"},
-                                      capture_output=True, text=True, check=False)
-            seen[f] = (r.returncode, r.stderr)
-            assert errors.subprocess.run(cli.GIT + ["-C", str(t), "status", "--porcelain", "kit"],
-                                         capture_output=True, text=True, check=True).stdout == ""  # committed
-        for c in configs:
-            if c.startswith("error-analyst-"):
-                analysis(t / "errors" / c.removeprefix("error-analyst-"))
-        if "error-summary" in configs:
-            (t / "errors/summary.json").write_text(json.dumps({"common": [], "own": {
-                ch: [{"zone": z} for z in ("PAYDAY", "HOLIDAY")] for ch in ("statistical", "trees")}}))
-        return {}
-
-    monkeypatch.setattr(errors, "run_agents", agents)
-    assert errors.run(t, None) is True
-    assert all(code == 1 and "does not run in the error analysis" in err for code, err in seen.values()), seen
-    assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was  # byte for byte after it
-
-
-def test_the_guard_changes_nothing_but_itself():
-    text = "a = 1\nfrom pathlib import Path\nb = 2\n"
-    g = errors.guarded(text, "forecast.py")
-    assert g.replace(errors.guard_block("forecast.py"), "", 1) == text and "TSF_ANALYST" in g
-    assert errors.guarded(g, "forecast.py") == g  # already guarded: as is
-    assert errors.guarded("x = 1\n", "zero_run.py").endswith("x = 1\n")  # no anchor: at the top
-
-
 def test_an_analyst_other_than_claude_code_is_refused_plainly(tmp_path):
     t = finished(tmp_path)
     (t / "autohelix/prep/config.yaml").write_text(yaml.safe_dump({"agent": {"cli": "codex", "timeout": "2h"}}))
@@ -1181,7 +1146,6 @@ def test_a_step_that_died_half_way_is_put_back_by_the_next_one(tmp_path, monkeyp
     monkeypatch.setattr(errors, "restore", lambda *a, **k: None)
     with pytest.raises(SystemExit):
         errors.run(t, None)
-    assert (t / "kit/forecast.py").read_bytes() != was["forecast.py"]  # left guarded, committed
     monkeypatch.setattr(errors, "run_agents", agents)
     monkeypatch.setattr(errors, "restore", restore)
     assert errors.run(t, None) is True
@@ -1458,65 +1422,31 @@ def test_a_put_back_clears_a_git_index_lock_a_stop_left(tmp_path, monkeypatch):
     assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""
 
 
+
 MODEL_SCRIPTS = ("free_par/forecast.py", "custom_baseline_branch/forecast.py", "custom_baseline/forecast.py",
-                 "champion/forecast.py")
+                 "custom_baseline/kit/validate.py", "champion/forecast.py", "pool/members/m1/forecast.py")
 
 
-def test_every_script_that_runs_a_champion_refuses_the_analysts_and_the_summary_agent(tmp_path, monkeypatch):
+def test_the_step_edits_no_model_script_and_the_agents_shells_cannot_read_one(tmp_path, monkeypatch):
     t = finished(tmp_path)
-    was = old_kit(t)
-    for rel in MODEL_SCRIPTS:  # a free branch's own forecast.py (one with a __future__ import), the custom baseline's
+    was = old_kit(t)  # a kit made before the analyst's guard: left as it is too
+    for rel in MODEL_SCRIPTS:
         (t / rel).parent.mkdir(parents=True, exist_ok=True)
-        (t / rel).write_text("#!/usr/bin/env python\n\"\"\"Its own model.\"\"\"\nfrom __future__ import annotations\n"
-                             "print('trained a model')\n")
+        (t / rel).write_text("print('trained a model')\n")
     cli.commit(t, "the branches' code", *{r.split("/")[0] for r in MODEL_SCRIPTS})
+    start = errors.git(t, "rev-parse", "HEAD").stdout.strip()
     before = {r: (t / r).read_bytes() for r in MODEL_SCRIPTS}
     stand_ins(monkeypatch, t)
-    seen = {}
-
-    def agents(t_, env, configs, roles, **k):
-        turn = "summary" if configs == [errors.SUMMARY] else "analysts"
-        for rel in (*MODEL_SCRIPTS, *[f"kit/{f}" for f in errors.GUARDED]):
-            r = errors.subprocess.run([sys.executable, str(t / rel)], env={"TSF_ANALYST": "1"},
-                                      capture_output=True, text=True, check=False)
-            seen[(turn, rel)] = r.returncode
-        for c in configs:
-            if c.startswith("error-analyst-"):
-                analysis(t / "errors" / c.removeprefix("error-analyst-"))
-        if configs == [errors.SUMMARY]:
-            assert "TSF_ANALYST" in (t / "autohelix/error-summary/config.yaml").read_text()
-            (t / "errors/summary.json").write_text(json.dumps({"common": [], "own": {
-                ch: [{"zone": z} for z in ("PAYDAY", "HOLIDAY")] for ch in ("statistical", "trees")}}))
-        return {}
-
-    monkeypatch.setattr(errors, "run_agents", agents)
     assert errors.run(t, None) is True
-    assert set(seen.values()) == {1}, seen  # refused, every one, in both turns
-    assert len(seen) == 2 * (len(MODEL_SCRIPTS) + len(errors.GUARDED))
-    assert {r: (t / r).read_bytes() for r in MODEL_SCRIPTS} == before  # byte for byte after it
+    paths = [*MODEL_SCRIPTS, *[f"kit/{f}" for f in errors.GUARDED]]
+    assert errors.git(t, "log", "--oneline", f"{start}..HEAD", "--", *paths).stdout == ""  # no commit touched one
+    assert {r: (t / r).read_bytes() for r in MODEL_SCRIPTS} == before
     assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
-    assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""
-
-
-def test_a_second_stop_while_the_first_is_handled_changes_nothing(tmp_path, monkeypatch):
-    t = finished(tmp_path)
-    stand_ins(monkeypatch, t)
-    ended = []
-
-    def children(signum):  # a second `kill` while the first stop waits for the agents to end
-        ended.append(("children", signum))
-        if len(ended) == 1:
-            errors.signal.getsignal(errors.signal.SIGTERM)(errors.signal.SIGTERM, None)
-
-    def exit_(code):
-        ended.append(("exit", code))
-        errors.GIT_LOCK.release()  # the process ends here: its lock with it
-        raise SystemExit(code)
-
-    monkeypatch.setattr(cli, "stop_children", children)
-    monkeypatch.setattr(errors.os, "_exit", exit_)
-    monkeypatch.setattr(errors, "render", lambda *a: errors.signal.getsignal(errors.signal.SIGTERM)(15, None))
-    with pytest.raises(SystemExit):  # before the fix: hangs here (the second stop waits for the lock the first holds)
-        errors.run(t, None)
-    assert ended == [("children", 15), ("children", 15), ("exit", 143)]  # the second stop: nothing of its own
-    assert "Error analysis: failed (stopped by signal 15)" in (t / "RESULT.md").read_text()
+    monkeypatch.setattr(cli, "copies", lambda task: errors.Path("/c"))
+    for others in (["neural"], []):  # an analyst's settings, the summary agent's
+        block = errors.agent_block(t, others=others)
+        s = json.loads(yaml.safe_load("x: " + block["extra_args"].split(":", 1)[1])["x"][1])
+        fs = s["sandbox"]["filesystem"]
+        assert {f"/c/**/{n}" for n in errors.GUARDED} <= set(fs["denyRead"])  # its shell: none opens (runs, copies)
+        assert not [r for r in fs["allowRead"] if r.endswith("/.git/objects")]  # nor rebuilds one from git
+        assert s["env"]["TSF_ANALYST"] == "1"

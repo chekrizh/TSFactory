@@ -20,7 +20,7 @@ goal: |
     share_rows, share_scaled_err, lift, n_windows (shares as fractions, 0.29 for 29%); more columns are welcome. The
     two null forms' zone is "NULL". not_checked_on is a field of the form (dates, or null).
   - After your turn a check (code) reads these files: if it fails, you get its text and one more turn to fix them.
-  - Your shell runs no model (kit/forecast.py, validate.py and the like refuse to start) and cannot read the other
+  - Your shell runs no model (it cannot open forecast.py, validate.py and the like) and cannot read the other
     champions' folders in errors/. Do not install packages: the environment is prebuilt. Put multi-statement Python
     in a file and run one command per shell call (no `;` or `&&` chains): your commands run in a sandbox that asks
     approval for compound commands, and nobody answers.

@@ -397,14 +397,21 @@ def windows_text(w: dict, meta: dict) -> tuple:
 def agent_block(t: Path, others=None) -> dict:
     """The agent CLI and turn limit of the task's prep agent; for Claude Code its sandbox as `tsf init` writes it, for
     the task where it is now (a copied task's configs name the folder it was made in), and no scoring tool. An analyst
-    (others: the other champions' names; the summary agent: none) runs no model (TSF_ANALYST: every script of
-    model_code refuses to start) and reads no other champion's folder (errors/<other>/ in any copy of the task: its
-    shell's sandbox and its file tools refuse) nor git."""
+    (others: the other champions' names; the summary agent: none) runs no model: its shell opens no script named
+    in GUARDED anywhere in its copies (the kit's, a free branch's or custom baseline's forecast.py, champion/, pool
+    members; a wildcard read-deny of the sandbox: no run, import or copy of one), nor git's objects; its file tools
+    still read them (the champion's code is part of its brief). The kit scripts also refuse to start under
+    TSF_ANALYST. It reads no other champion's folder (errors/<other>/ in any copy of the task: its shell's sandbox
+    and its file tools refuse).
+    ponytail: a shell rule, not a wall: the agent can still write a model of its own, or copy a script through
+    its file tools (Read, then Write) and run the copy."""
     ag = yaml.safe_load((t / "autohelix/prep/config.yaml").read_text())["agent"]
     s = cli.sandbox_settings(t)
     if others is not None:
         hidden = [f"{cli.copies(t)}/**/errors/{o}" for o in others] + [f"{cli.copies(t)}/**/.git"]  # git show: too
-        s["sandbox"]["filesystem"]["denyRead"] += hidden
+        fs = s["sandbox"]["filesystem"]
+        fs["denyRead"] += hidden + [f"{cli.copies(t)}/**/{n}" for n in GUARDED]
+        fs["allowRead"] = [r for r in fs["allowRead"] if not r.endswith("/.git/objects")]
         s["permissions"]["deny"] += [f"Read(/{h}/**)" for h in hidden]  # `//`: absolute in permission rules
         s["env"] = {**s.get("env", {}), "TSF_ANALYST": "1"}
     args = ["--settings", json.dumps(s), "--strict-mcp-config"]
@@ -412,65 +419,7 @@ def agent_block(t: Path, others=None) -> dict:
             "extra_args": f"  extra_args: {json.dumps(args)}\n" if ag["cli"] == "claude-code" else ""}
 
 
-GUARDED = ("forecast.py", "forecast_new.py", "validate.py", "zero_run.py")  # the kit scripts that run models
-ANCHOR = "from pathlib import Path\n"  # where each of them has the guard (every version since it was written)
-
-
-def model_code(t: Path) -> list:
-    """Every script of the task that runs a model, as a path in it: the kit's, each free branch's own forecast.py,
-    the custom baseline's and the champion's copy (whichever exist). The analysts and the summary agent run none."""
-    return [f"{cli.KIT}/{n}" for n in GUARDED] + [f"{d}/forecast.py" for d in (*cli.FREE.values(), cli.CUSTOM,
-                                                                                   "champion")]
-
-
-def guard_block(name: str) -> str:
-    """The analyst's guard for a task's kit script made before it had one (self-contained: its own imports)."""
-    return (f"\nimport os as _tsf_os  # tsf errors: the error analysts run no model (put back after the analysis)\n"
-            f"import sys as _tsf_sys\n\nif _tsf_os.environ.get(\"TSF_ANALYST\"):\n"
-            f"    _tsf_sys.exit(\"{name} does not run in the error analysis: it runs no model. Read the champion's "
-            f"forecasts (errors/<champion>/pool.csv) and the skill's report (errors/<champion>/fea/) instead.\")\n")
-
-
-def guarded(text: str, name: str) -> str:
-    """`text` with the guard: as it is if it has one; else the block after ANCHOR (none: at the top), nothing else
-    changed (checked: the block taken out gives `text` back)."""
-    if "TSF_ANALYST" in text:
-        return text
-    i = text.find(ANCHOR)
-    i = i + len(ANCHOR) if i >= 0 else after_future(text)
-    out = text[:i] + guard_block(name) + text[i:]
-    if out.replace(guard_block(name), "", 1) != text:
-        raise cli.Failed(f"{name}: the analyst's guard would change more than itself")
-    try:
-        compile(out, name, "exec")
-    except SyntaxError as e:
-        raise cli.Failed(f"{name}: the analyst's guard cannot go in it ({e})") from None
-    return out
-
-
-def after_future(text: str) -> int:
-    """Where code may go first in a script: after its last `from __future__` import (none: its top, after a #! line)."""
-    lines = text.splitlines(keepends=True)
-    n = max((k + 1 for k, x in enumerate(lines) if x.startswith("from __future__ ")), default=0)
-    n = n or int(bool(lines) and lines[0].startswith("#!"))
-    return sum(len(x) for x in lines[:n])
-
-
-def guard_code(t: Path) -> dict:
-    """The task's scripts that run a model (model_code) and lack the guard, guarded for the analysis; their bytes
-    before it (to put back), by path in the task."""
-    was = {}
-    for rel in model_code(t):
-        p = t / rel
-        if p.exists() and (g := guarded(text := p.read_text(), rel)) != text:
-            was[rel] = p.read_bytes()
-            p.write_text(g)
-    return was
-
-
-def unguard_code(t: Path, was: dict):
-    for rel, b in was.items():
-        (t / rel).write_bytes(b)
+GUARDED = ("forecast.py", "forecast_new.py", "validate.py", "zero_run.py")  # the scripts that run models, by name
 
 
 PLACEHOLDERS = ("<STAGE_DIR>", "<HISTORY_END>", "<CHAMPION_DESCRIPTION>", "<N_WINDOWS>", "<HORIZON>", "<CUTS>",
@@ -785,9 +734,8 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
                      champion=label(c),
                      where=c["where"], metric=ctx["metric"], score=str(c["score"]), name=c["name"], code=c["code"],
                      history_end=ctx["meta"]["history_end"], windows=ctx["windows"], not_covered=ctx["not_covered"])
-    was = ctx["guarded"] = guard_code(t)  # refuses under the agents too (their copies come from git); put back in work
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
-               "autohelix", SKILL_IN_TASK, *was)
+               "autohelix", SKILL_IN_TASK)
     runs = run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
         (f"{ANALYST}-{c['name']}" for c in todo), ANALYST), parallel=ctx.get("parallel", False))
     data = {}
@@ -867,11 +815,11 @@ def git(t: Path, *args) -> subprocess.CompletedProcess:
 
 
 def restore(t: Path, start: str, why: str, also: tuple = ()):
-    """errors/, the skill's copy, the guarded kit scripts and RESULT.md as they were at commit `start` (a step that
+    """errors/, the skill's copy and RESULT.md as they were at commit `start` (a step that
     failed half way leaves the previous analysis, and RESULT.md never points to an ERRORS.md that is gone), RESULT.md's
     line saying `why`; `also` (pool/, recipes/: clean when the step began, so anything there now is the step's) too."""
     (t / ".git/index.lock").unlink(missing_ok=True)  # a git of ours that a stop killed half way
-    own = ("errors", SKILL_IN_TASK, "RESULT.md", *model_code(t), *also)
+    own = ("errors", SKILL_IN_TASK, "RESULT.md", *also)
     paths = [p for p in own if (t / p).exists() or not git(t, "cat-file", "-e", f"HEAD:{p}").returncode]
     for p in paths:
         shutil.rmtree(t / p, ignore_errors=True) if (t / p).is_dir() else (t / p).unlink(missing_ok=True)
@@ -890,7 +838,7 @@ FROM = re.compile(r"from commit ([0-9a-f]{40})")  # in RESULT.md's running line 
 def died(t: Path):
     """A step before this one that died half way (kill -9, out of memory, a restart: its STARTED file, or RESULT.md's
     running line in a copy, is still there, and the caller holds the task lock): its own files put back as they were
-    when it began (the guarded kit scripts, pool/ and recipes/ too). Called by `tsf errors` and `tsf report`."""
+    when it began (pool/ and recipes/ too). Called by `tsf errors` and `tsf report`."""
     f = t / STARTED
     if f.exists():
         s = json.loads(f.read_text())
@@ -989,9 +937,6 @@ def work(t: Path, env: Path, chs: list, skill: Path, parallel=False):
     ctx["parallel"] = parallel
     data = analyse(t, env, chs, ctx)
     summary, problem = summarise(t, env, data) if data else ({"common": [], "own": {}}, "")
-    if was := ctx.get("guarded"):  # after the summary agent too: it runs no model either
-        unguard_code(t, was)
-        cli.commit(t, "Error analysis: the scripts that run models as they were", *was)
     ctx.update(summary=summary, summary_problem=problem, groups=groups_of(summary, data))
     rejected = rejected_forms(t, chs)
     (t / "errors/hypotheses.json").write_text(json.dumps(hypotheses(summary, data, rejected), indent=1) + "\n")
