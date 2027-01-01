@@ -35,9 +35,13 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks
   that no zone is lost and builds ERRORS.md and hypotheses.json from that and the analysts' files: every number is
   copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
-- One of `tsf train`, `tsf report`, `tsf errors` at a time per task (the lock `tsf train` already took,
-  .tsf/train.lock): another one refuses at once, naming the one that runs. RESULT.md's line of the step says
-  `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
+- One of `tsf prep`, `tsf train`, `tsf report`, `tsf errors`, `tsf custom-baseline` at a time per task (the lock
+  `tsf train` already took, .tsf/train.lock): another one refuses at once, naming the one that runs. A background
+  job starts holding the lock and hands it to its job (and `tsf report` its own to the analysis it starts), so the
+  task is never free in between. RESULT.md's line of the step says `running` while it runs, then the result, or
+  `failed (why)` with the previous analysis kept. A step that died half way (kill -9, out of memory, a restart):
+  `tsf status` says so, and `tsf errors` puts its files back first. `tsf batch`'s table says how each task's error
+  analysis went.
 - A step stopped by `kill` puts the task back as a failed one does (pool/ and recipes/ included). A task trained
   before has kit scripts without the analysts' guard: they get it for the analysis only, byte for byte as before
   after it. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
