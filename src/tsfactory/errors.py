@@ -848,9 +848,9 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         print("errors: switched off (settings.yaml error_analysis: false)", flush=True)
         return False
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
-    cli.migrate_agents(t)  # a task made before settings.yaml agents
-    skill = skill_dir()
     with cli.task_lock(t, "errors"):
+        cli.migrate_agents(t)  # a task made before settings.yaml agents
+        skill = skill_dir()
         start = git(t, "rev-parse", "HEAD").stdout.strip()
         also = tuple(p for p in ("pool", "recipes") if not git(t, "status", "--porcelain", "--", p).stdout)
         add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M}; `tsf status {t}`)")

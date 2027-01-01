@@ -318,7 +318,7 @@ def test_parallel_is_the_same_flag_as_train(command, monkeypatch):
 def test_the_step_after_the_report_keeps_parallel(tmp_path, monkeypatch):
     t = finished(tmp_path)
     got, ran = [], []
-    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None: got.append(argv))
+    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None, held=None: got.append(argv))
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, parallel=True))
     assert got == [["errors", str(t), "--parallel"]]
     monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append(parallel))
@@ -494,7 +494,7 @@ def test_a_bug_in_the_step_does_not_stop_the_report_or_the_batch(tmp_path, monke
 def test_the_step_starts_in_the_background(tmp_path, monkeypatch):
     t = finished(tmp_path)
     got = []
-    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None: got.append((where, argv)))
+    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None, held=None: got.append((where, argv)))
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False))
     assert got == [(t, ["errors", str(t)])]
 
@@ -752,8 +752,7 @@ def test_while_the_error_analysis_runs_train_report_and_errors_refuse(tmp_path, 
         with pytest.raises(cli.Failed, match="`tsf errors` is already running in .*; follow it with `tsf status"):
             call()
     assert (t / "RESULT.md").read_bytes() == was
-    started = []
-    monkeypatch.setattr(cli, "start_background", lambda *a, **k: started.append(a))
+    started = spawned(monkeypatch, t)
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False))
     assert started == [] and "`tsf errors` is already running" in capsys.readouterr().err  # said here, not in a log
     lk.close()
@@ -1066,3 +1065,82 @@ def test_the_agents_configs_are_final_and_committed_before_any_run_starts(tmp_pa
     monkeypatch.setattr(errors, "run_agents", check_then)
     assert errors.run(t, None) is True and real
     assert "model: some-model" in (t / "autohelix/error-analyst-trees/config.yaml").read_text()
+
+
+def spawned(monkeypatch, t):
+    """subprocess.Popen in start_background, recorded: whether the task was locked while the job started, and how."""
+    got = []
+
+    class P:
+        pid = 4242
+
+        def __init__(self, cmd, **k):
+            try:
+                cli.lock_free(t, "train")
+                got.append(("free", k))
+            except cli.Failed as e:
+                got.append((str(e), k))
+
+    monkeypatch.setattr(cli.subprocess, "Popen", P)
+    return got
+
+
+@pytest.mark.parametrize("command", ["errors", "train"])
+def test_a_background_job_starts_holding_the_task_lock_and_hands_it_over(tmp_path, monkeypatch, command):
+    t = finished(tmp_path)
+    got = spawned(monkeypatch, t)
+    monkeypatch.setattr(cli, "prep_written", lambda t_: True)
+    cli.start_background(argparse.Namespace(command=command, dir=str(t)), t, [command, str(t)])
+    (why, k), = got
+    assert f"`tsf {command}` is already running" in why  # no moment with the task free for another command
+    fd = int(k["env"]["TSF_LOCK_FD"])
+    assert k["pass_fds"] == (fd,)
+
+
+def test_the_report_hands_its_own_lock_to_the_analysis_it_starts(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    got = spawned(monkeypatch, t)
+    monkeypatch.setattr(cli, "report", lambda t_: "reported")
+    cli.cmd_report(argparse.Namespace(dir=str(t), foreground=False))
+    (why, k), = got
+    assert "`tsf errors` is already running" in why and "TSF_LOCK_FD" in k["env"]
+    cli.lock_free(t, "train")  # the report itself has let go
+
+
+def test_a_job_takes_over_the_lock_it_was_handed(tmp_path, monkeypatch):
+    import fcntl
+    import os
+    t = finished(tmp_path)
+    (t / ".tsf").mkdir(exist_ok=True)
+    with open(t / cli.TASK_LOCK, "a+") as lk:  # the parent's lock, inherited: this process holds it
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        monkeypatch.setenv("TSF_LOCK_FD", str(os.dup(lk.fileno())))
+    with cli.task_lock(t, "errors"), pytest.raises(cli.Failed, match="`tsf errors` is already running"):
+        cli.lock_free(t, "train")
+    cli.lock_free(t, "train")  # freed when the job's step ends
+    assert "TSF_LOCK_FD" not in os.environ
+
+
+def test_the_step_takes_the_lock_before_it_commits_anything(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    seen = []
+    monkeypatch.setattr(cli, "migrate_agents", lambda t_: seen.append(pytest.raises(cli.Failed, cli.lock_free, t_, "x")))
+    monkeypatch.setattr(errors, "skill_dir", lambda: (_ for _ in ()).throw(cli.Failed("stop here")))
+    with pytest.raises(cli.Failed, match="stop here"):
+        errors.run(t, None)
+    assert seen
+
+
+def test_the_handed_lock_stays_held_by_a_real_job_after_the_caller_lets_go(tmp_path):
+    import subprocess
+    t = finished(tmp_path)
+    job = ("import sys, time; from pathlib import Path; from tsfactory import cli\n"
+           "with cli.task_lock(Path(sys.argv[1]), 'errors'):\n    print('in', flush=True); time.sleep(3)\n")
+    with cli.task_lock(t, "errors") as lk:
+        p = subprocess.Popen([sys.executable, "-c", job, str(t)], pass_fds=(lk.fileno(),), stdout=subprocess.PIPE,
+                             text=True, env={**__import__("os").environ, cli.LOCK_FD: str(lk.fileno())})
+    assert p.stdout.readline() == "in\n"  # the job took the lock over, with the caller gone from it
+    with pytest.raises(cli.Failed, match="`tsf errors` is already running"):
+        cli.lock_free(t, "train")
+    p.wait(10)
+    cli.lock_free(t, "train")

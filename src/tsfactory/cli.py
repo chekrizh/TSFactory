@@ -258,10 +258,11 @@ def job_state(where: Path, command: str):
     return j
 
 
-def start_background(a, where: Path, argv=None):
+def start_background(a, where: Path, argv=None, held=None):
     """Start this same command (or `argv`, a tsf command line) again with --foreground, detached from the caller (own
     session, output to a log), and return at once. Training outlives the 10-minute limit of an agent's shell tool,
-    which would otherwise kill it."""
+    which would otherwise kill it. A job that takes the task lock (LOCKED) starts holding it: `held` (the caller's
+    own, still held) or taken here, and handed to the job (task_lock), so no other command gets in between."""
     argv = argv or sys.argv[1:]
     j = job_state(where, a.command)
     if j and j["state"] == "running":
@@ -276,14 +277,22 @@ def start_background(a, where: Path, argv=None):
         t = task(a.dir)  # not a task folder: say so now, not in a log
         if a.command == "train" and not (prep_written(t) and (t / "data/task.json").exists()):
             raise Failed(f"{t}: data/ is not built yet: run `tsf prep {a.dir}` first")  # a check of 0 s, not a job
+    if a.command in LOCKED and held is None:
+        with task_lock(where, a.command) as lk:
+            return start_background(a, where, argv, lk)
+    if held:
+        name(held, a.command)
     (where / ".tsf").mkdir(exist_ok=True)
     log, jf = where / ".tsf" / f"{a.command}.log", job_file(where, a.command)
     write_json(jf, {"command": " ".join(["tsf", *argv]), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "log": str(log)})  # before the start: the run adds its exit to this file
     cmd = [sys.executable, "-m", "tsfactory.cli", *argv, "--foreground"]
     with open(log, "w") as out:
+        lock = {"pass_fds": (held.fileno(),)} if held else {}
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=os.getcwd(),
-                             start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1", "TSF_JOB": str(jf)})
+                             start_new_session=True, **lock, env={
+                                 **os.environ, "PYTHONUNBUFFERED": "1", "TSF_JOB": str(jf),
+                                 **({LOCK_FD: str(held.fileno())} if held else {})})
     write_json(jf, {**json.loads(jf.read_text()), "pid": p.pid})
     print(f"`tsf {a.command}` runs in the background (pid {p.pid}); it takes minutes to hours.\n"
           f"log: {log}\nfollow: tsf status {a.dir}")
@@ -804,9 +813,12 @@ TASK_LOCK = ".tsf/train.lock"  # one of tsf train, report, errors at a time per 
 
 @contextlib.contextmanager
 def task_lock(t: Path, command: str):
-    """Held while `command` changes the task (its git included); another one refuses, naming who holds it."""
+    """Held while `command` changes the task (its git included); another one refuses, naming who holds it. A job
+    start_background started gets the lock already held (TSF_LOCK_FD): it takes that one over, so the task is never
+    free between the start and the job's own step. Yields the lock file (start_background hands it on)."""
     (t / ".tsf").mkdir(exist_ok=True)
-    with open(t / TASK_LOCK, "a+") as lk:
+    fd = os.environ.pop(LOCK_FD, None)
+    with os.fdopen(int(fd), "a+") if fd else open(t / TASK_LOCK, "a+") as lk:
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -814,10 +826,19 @@ def task_lock(t: Path, command: str):
             who = lk.read().strip() or "train"  # a lock of a tsf before this one: only train took it
             raise Failed(f"`tsf {who}` is already running in {t}; follow it with `tsf status {t}`, then run "
                          f"`tsf {command}` again") from None
-        lk.truncate(0)
-        lk.write(command)
-        lk.flush()
-        yield
+        name(lk, command)
+        yield lk
+
+
+LOCK_FD = "TSF_LOCK_FD"
+LOCKED = ("train", "errors")  # the background jobs that take the task lock: started holding it
+
+
+def name(lk, command: str):
+    """The task lock's holder, as a refusal names it."""
+    lk.truncate(0)
+    lk.write(command)
+    lk.flush()
 
 
 def lock_free(t: Path, command: str):
@@ -1348,16 +1369,16 @@ def plan_of(results) -> tuple | None:
 
 def cmd_report(a):
     t = task(a.dir)
-    try:
-        with task_lock(t, "report"):
+    with task_lock(t, "report") as lk:  # held until the analysis's job has it (errors_after_report)
+        try:
             print(report(t))
-    except NotAccepted:  # the error analysis runs then too: where the models err matters most
-        errors_after_report(t, a)
-        raise
-    errors_after_report(t, a)
+        except NotAccepted:  # the error analysis runs then too: where the models err matters most
+            errors_after_report(t, a, lk)
+            raise
+        errors_after_report(t, a, lk)
 
 
-def errors_after_report(t: Path, a):
+def errors_after_report(t: Path, a, held=None):
     """The error-analysis step after `tsf report` (errors.run): in the background (it takes as long as its agents), or
     here with --foreground (`tsf batch` runs it here too). A failed step does not change the report's result."""
     from tsfactory import errors
@@ -1367,11 +1388,12 @@ def errors_after_report(t: Path, a):
             return
         parallel = getattr(a, "parallel", False)
         if getattr(a, "foreground", True):
+            if held:  # the report's lock: the step takes its own
+                fcntl.flock(held, fcntl.LOCK_UN)
             errors.run(t, ensure_env(), parallel=parallel)
         else:
-            lock_free(t, "errors")
             start_background(argparse.Namespace(command="errors", dir=a.dir), t,
-                             ["errors", a.dir] + (["--parallel"] if parallel else []))
+                             ["errors", a.dir] + (["--parallel"] if parallel else []), held)
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
@@ -1769,7 +1791,6 @@ def main():
         if a.command == "errors" and not a.foreground:  # nothing to analyse: said here, not in a background log
             from tsfactory import errors
             errors.plan(task(a.dir))
-            lock_free(task(a.dir), "errors")
         if a.command in LONG and not a.foreground:
             start_background(a, Path(a.dir).resolve())
         else:
