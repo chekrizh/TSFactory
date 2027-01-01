@@ -841,6 +841,7 @@ def test_a_stopped_step_puts_everything_back(tmp_path, monkeypatch, sig):
 
     def exit_(code):
         ended.append(("exit", code))
+        errors.GIT_LOCK.release()  # the process ends here: its lock with it
         raise SystemExit(code)
 
     monkeypatch.setattr(errors.os, "_exit", exit_)
@@ -1262,3 +1263,33 @@ def test_stopping_the_children_survives_a_closed_terminal(monkeypatch):
     monkeypatch.setattr("builtins.print", gone)
     cli.stop_children(cli.signal.SIGHUP)
     assert sent == [(111, cli.signal.SIGTERM)]
+
+
+def test_a_stop_lets_no_new_analyst_start(tmp_path, monkeypatch):
+    # one after another: the worker would start the next analyst as soon as the stop kills the first one's run
+    started, gate = [], threading.Event()
+
+    def autohelix_run(t_, env, config, a, lock=None, **k):
+        with lock:  # as cli.autohelix_run: the run starts under the lock
+            started.append(config)
+        gate.wait(5)  # the run, until the stop kills it
+        return 143
+
+    monkeypatch.setattr(cli, "autohelix_run", autohelix_run)
+    monkeypatch.setattr(cli, "merge_run", lambda *a: None)
+    def agents():
+        with contextlib.suppress(Exception):  # the stopped worker's own error: the process would be ending
+            errors.run_agents(tmp_path, None, ["a", "b"], dict.fromkeys("ab", "error-analyst"))
+
+    th = threading.Thread(target=agents, daemon=True)
+    th.start()
+    end = time.time() + 5
+    while not started and time.time() < end:
+        time.sleep(0.01)
+    errors.halt()  # what a stop does first: no run starts after it
+    gate.set()
+    time.sleep(0.3)
+    errors.GIT_LOCK.release()  # the stop's put-back done (in a real stop the process ends here)
+    th.join(5)
+    errors.STOPPING.clear()
+    assert started == ["a"]

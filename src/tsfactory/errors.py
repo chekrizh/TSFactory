@@ -486,6 +486,34 @@ def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values
 
 
 GIT_LOCK = threading.Lock()  # held by whoever commits to the task while the agents run (and by a stop: restore)
+STOPPING = threading.Event()  # set by a stop: no agent's run starts after it
+
+
+class Stopped(Exception):
+    """A run that was to start after a stop."""
+
+
+class StartLock:
+    """GIT_LOCK as cli.autohelix_run takes it to start a run: refused once a stop began (halt), so a worker cannot
+    start the next analyst while the stop kills the last one's run."""
+
+    def __enter__(self):
+        if STOPPING.is_set():
+            raise Stopped
+        GIT_LOCK.acquire()
+        if STOPPING.is_set():
+            GIT_LOCK.release()
+            raise Stopped
+
+    def __exit__(self, *exc):
+        GIT_LOCK.release()
+
+
+def halt():
+    """A stop's first move: no agent's run starts from now on, and a start or a merge under way ends first (it holds
+    GIT_LOCK, taken here and kept: the stop puts the task back under it)."""
+    STOPPING.set()
+    GIT_LOCK.acquire()
 
 
 def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel=False) -> dict:
@@ -495,15 +523,14 @@ def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel=False) -
     if not configs:  # no champion reproduced: nothing to run
         return {}
     a = argparse.Namespace(command="errors", iterations=2, time=None, cost=None)
-    lock = GIT_LOCK
 
     def one(config):
         run = {}
         log = t / ".tsf" / f"{config}.log"
         with open(log, "w") as lg:
-            code = cli.autohelix_run(t, env, config, a, land_manual=True, log=lg, lock=lock, run=run,
+            code = cli.autohelix_run(t, env, config, a, land_manual=True, log=lg, lock=StartLock(), run=run,
                                      role=roles[config], no_report=True)
-        with lock:
+        with GIT_LOCK:
             merged = cli.merge_run(t, config, run.get("dir"))
         return " and ".join(x for x in (f"its run ended with exit {code}" if code else "",
                                         "its files could not be merged" if merged else "") if x)
@@ -862,6 +889,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         return False
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
     with cli.task_lock(t, "errors"):
+        STOPPING.clear()
         died(t)
         cli.migrate_agents(t)  # a task made before settings.yaml agents
         skill = skill_dir()
@@ -882,13 +910,9 @@ def run(t: Path, env: Path, parallel=False) -> bool:
                           flush=True)
 
         def stop(signum, _frame):
-            cli.stop_children(signum)  # the agents and their runs first: nothing commits while it is put back
-            held = GIT_LOCK.acquire(timeout=60)  # a merge of an agent's files that was under way: let it end
-            try:
-                put_back(f"stopped by signal {signum}")
-            finally:
-                if held:
-                    GIT_LOCK.release()
+            halt()  # no new run; a start or a merge of an agent's files under way ends first
+            cli.stop_children(signum)  # the agents and their runs: nothing commits while it is put back
+            put_back(f"stopped by signal {signum}")
             os._exit(128 + signum)
 
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
