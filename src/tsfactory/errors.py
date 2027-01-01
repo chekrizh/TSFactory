@@ -530,10 +530,8 @@ class StartLock:
 
 
 def halt():
-    """A stop's first move: no agent's run starts from now on, and a start or a merge under way ends first (it holds
-    GIT_LOCK, taken here and kept: the stop puts the task back under it)."""
+    """A stop's first move: no agent's run starts from now on (StartLock refuses)."""
     STOPPING.set()
-    GIT_LOCK.acquire()
 
 
 def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel=False) -> dict:
@@ -907,6 +905,21 @@ def died(t: Path):
     f.unlink(missing_ok=True)
 
 
+def stopper(put_back):
+    """The step's handler of a stop signal: the agents stopped, the task put back (put_back), the process ended."""
+    def stop(signum, _frame):
+        if STOPPING.is_set():  # a second signal while this stop runs: it is already under way
+            return
+        halt()  # no new run from now on
+        cli.stop_children(signum)  # the agents and their runs (a start under way too: it holds GIT_LOCK)
+        GIT_LOCK.acquire()  # a start or merge under way has ended: its process was stopped
+        cli.stop_children(signum)  # one started just before the first look, if any: none can start now
+        put_back(f"stopped by signal {signum}")
+        os._exit(128 + signum)
+
+    return stop
+
+
 def run(t: Path, env: Path, parallel=False, out=None) -> bool:
     """The step on task t; False when settings.yaml switches it off. Failed half way, or stopped (`kill`: the signal
     tsf's own stop handler would take): everything put back (restore). `out` (a dict) gets how many champions were
@@ -940,12 +953,7 @@ def run(t: Path, env: Path, parallel=False, out=None) -> bool:
                     print(f"errors: putting the task back failed too: {type(e).__name__}: {e}", file=sys.stderr,
                           flush=True)
 
-        def stop(signum, _frame):
-            halt()  # no new run; a start or a merge of an agent's files under way ends first
-            cli.stop_children(signum)  # the agents and their runs: nothing commits while it is put back
-            put_back(f"stopped by signal {signum}")
-            os._exit(128 + signum)
-
+        stop = stopper(put_back)
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
         prev = cli.on_stops(stop) if main else {}
         try:

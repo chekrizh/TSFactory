@@ -854,7 +854,7 @@ def test_a_stopped_step_puts_everything_back(tmp_path, monkeypatch, sig):
     monkeypatch.setattr(errors, "render", stopped)
     with pytest.raises(SystemExit):
         errors.run(t, None)
-    assert ended == [("children", sig), ("exit", 128 + sig)]
+    assert ended == [("children", sig), ("children", sig), ("exit", 128 + sig)]  # again once no run can start
     assert {p: (t / p).read_bytes() for p in before} == before and not (t / "pool/pool.pool.csv").exists()
     assert f"Error analysis: failed (stopped by signal {sig})" in (t / "RESULT.md").read_text()
     assert errors.signal.getsignal(errors.signal.SIGTERM) is not None
@@ -1268,32 +1268,32 @@ def test_stopping_the_children_survives_a_closed_terminal(monkeypatch):
 
 def test_a_stop_lets_no_new_analyst_start(tmp_path, monkeypatch):
     # one after another: the worker would start the next analyst as soon as the stop kills the first one's run
+    errors.STOPPING.clear()  # a stop in an earlier test ends no process here
     started, gate = [], threading.Event()
 
     def autohelix_run(t_, env, config, a, lock=None, **k):
         with lock:  # as cli.autohelix_run: the run starts under the lock
             started.append(config)
-        gate.wait(5)  # the run, until the stop kills it
+        gate.wait(5)  # the run, until the stop kills it (5 s: a bound in case the test is wrong, never reached)
         return 143
 
     monkeypatch.setattr(cli, "autohelix_run", autohelix_run)
     monkeypatch.setattr(cli, "merge_run", lambda *a: None)
+
     def agents():
         with contextlib.suppress(Exception):  # the stopped worker's own error: the process would be ending
             errors.run_agents(tmp_path, None, ["a", "b"], dict.fromkeys("ab", "error-analyst"))
 
     th = threading.Thread(target=agents, daemon=True)
     th.start()
-    end = time.time() + 5
+    end = time.time() + 5  # a bound in case the test is wrong: the first run starts at once
     while not started and time.time() < end:
         time.sleep(0.01)
     errors.halt()  # what a stop does first: no run starts after it
-    gate.set()
-    time.sleep(0.3)
-    errors.GIT_LOCK.release()  # the stop's put-back done (in a real stop the process ends here)
-    th.join(5)
+    gate.set()  # the first run ends (killed); the worker goes on to the next one
+    th.join(5)  # a bound in case the test is wrong: the worker ends at once
     errors.STOPPING.clear()
-    assert started == ["a"]
+    assert started == ["a"] and not th.is_alive()
 
 
 def dead_step(monkeypatch, t, at="agents", before=None):
@@ -1496,3 +1496,27 @@ def test_every_script_that_runs_a_champion_refuses_the_analysts_and_the_summary_
     assert {r: (t / r).read_bytes() for r in MODEL_SCRIPTS} == before  # byte for byte after it
     assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
     assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""
+
+
+def test_a_second_stop_while_the_first_is_handled_changes_nothing(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    ended = []
+
+    def children(signum):  # a second `kill` while the first stop waits for the agents to end
+        ended.append(("children", signum))
+        if len(ended) == 1:
+            errors.signal.getsignal(errors.signal.SIGTERM)(errors.signal.SIGTERM, None)
+
+    def exit_(code):
+        ended.append(("exit", code))
+        errors.GIT_LOCK.release()  # the process ends here: its lock with it
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli, "stop_children", children)
+    monkeypatch.setattr(errors.os, "_exit", exit_)
+    monkeypatch.setattr(errors, "render", lambda *a: errors.signal.getsignal(errors.signal.SIGTERM)(15, None))
+    with pytest.raises(SystemExit):  # before the fix: hangs here (the second stop waits for the lock the first holds)
+        errors.run(t, None)
+    assert ended == [("children", 15), ("children", 15), ("exit", 143)]  # the second stop: nothing of its own
+    assert "Error analysis: failed (stopped by signal 15)" in (t / "RESULT.md").read_text()
