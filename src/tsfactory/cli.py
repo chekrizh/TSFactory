@@ -846,7 +846,7 @@ def task_lock(t: Path, command: str):
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lk.seek(0)
-            who = lk.read().strip() or "train"  # a lock of a tsf before this one: only train took it
+            who = (lk.read().split() or ["train"])[0]  # a lock of a tsf before this one: only train took it
             raise Failed(f"`tsf {who}` is already running in {t}; follow it with `tsf status {t}`, then run "
                          f"`tsf {command}` again") from None
         name(lk, command)
@@ -858,10 +858,19 @@ LOCKED = ("prep", "train", "errors")  # the background jobs that take the task l
 
 
 def name(lk, command: str):
-    """The task lock's holder, as a refusal names it."""
+    """The task lock's holder, as a refusal names it, and its pid (`tsf status` sees from it whether it still runs)."""
     lk.truncate(0)
-    lk.write(command)
+    lk.write(f"{command} {os.getpid()}\n")
     lk.flush()
+
+
+def holder(t: Path):
+    """The pid of the task lock's holder if it still runs, read without taking the lock (a look must not refuse a
+    command that starts at that moment); None when none does."""
+    f = t / TASK_LOCK
+    words = f.read_text().split() if f.exists() else []
+    pid = int(words[1]) if len(words) > 1 and words[1].isdigit() else None
+    return pid if pid and alive(pid) else None  # ponytail: a reused pid reads as running; flock it if that bites
 
 
 def lock_free(t: Path, command: str):
@@ -1365,11 +1374,8 @@ def stale_analysis(t: Path):
     lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
     if not (lines and lines[-1].startswith(f"{errors.LINE_START} running")):
         return None
-    with open(t / TASK_LOCK, "a+") as lk:  # a look, no claim: let go at once, the holder's name kept
-        try:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return None
+    if holder(t):
+        return None
     return (f"error analysis: RESULT.md says it is running, but no tsf command holds the task: it stopped without "
             f"putting the task back (kill -9, out of memory, a restart); run `tsf errors {t}` again")
 

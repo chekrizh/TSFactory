@@ -738,7 +738,7 @@ def hold(t, command):
     lk = open(t / cli.TASK_LOCK, "a+")  # noqa: SIM115 -- held until the test closes it
     errors.fcntl.flock(lk, errors.fcntl.LOCK_EX | errors.fcntl.LOCK_NB)
     lk.truncate(0)
-    lk.write(command)
+    lk.write(f"{command} {errors.os.getpid()}\n")
     lk.flush()
     return lk
 
@@ -1156,6 +1156,7 @@ def test_status_says_when_the_running_line_is_left_by_a_step_that_died(tmp_path,
     cli.cmd_status(argparse.Namespace(dir=str(t)))
     assert "stopped" not in capsys.readouterr().out
     lk.close()  # gone without putting the task back (kill -9, out of memory, a restart): the lock goes with it
+    (t / cli.TASK_LOCK).write_text("errors 999999999\n")  # and its record names a pid that no longer runs
     cli.cmd_status(argparse.Namespace(dir=str(t)))
     out = capsys.readouterr().out
     assert "error analysis: RESULT.md says it is running, but no tsf command holds the task" in out
@@ -1390,3 +1391,26 @@ def test_nohup_still_keeps_a_foreground_run_alive_when_the_terminal_closes(tmp_p
     finally:
         for s, h in old.items():
             S.signal(s, h)
+
+
+def test_status_looks_at_a_dead_step_without_the_lock_and_without_tsf(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    errors.add_result_line(t, "running (started 2026-01-01 10:00 from commit " + "a" * 40 + "; `tsf status t`)")
+    took = []
+    monkeypatch.setattr(cli.fcntl, "flock", lambda *a: took.append(a))
+    assert not (t / ".tsf").exists()  # a copy of the task: .tsf/ is not in git
+    assert "run `tsf errors" in cli.stale_analysis(t)
+    (t / ".tsf").mkdir()
+    (t / cli.TASK_LOCK).write_text("errors 999999999\n")  # its holder is gone
+    assert "run `tsf errors" in cli.stale_analysis(t)
+    (t / cli.TASK_LOCK).write_text(f"errors {errors.os.getpid()}\n")  # it runs
+    assert cli.stale_analysis(t) is None
+    assert took == []  # a look only: a command starting now is not refused by it
+
+
+def test_the_lock_names_its_holder_and_its_pid(tmp_path):
+    t = finished(tmp_path)
+    with cli.task_lock(t, "errors"):
+        assert (t / cli.TASK_LOCK).read_text().split() == ["errors", str(errors.os.getpid())]
+        with pytest.raises(cli.Failed, match=r"`tsf errors` is already running"):
+            cli.lock_free(t, "train")
