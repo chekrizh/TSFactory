@@ -28,7 +28,8 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   (validate.py's averaging, window weights, 6 decimals); where the skill supports the metric, its report
   (fea_report.py, run with the history) checks it too. A score that does not reproduce stops that champion's
   analysis, and ERRORS.md says so. Then one analyst agent per champion
-  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; all at once) writes ANALYSIS.md, zones.csv
+  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; one after another,
+  or at once with `--parallel`, as the branches) writes ANALYSIS.md, zones.csv
   and forms.json, which code checks (3 forms of 3 kinds per idea, the two null forms, oracle and not_checked_on on
   every form); a failed check gives the agent its text and one more turn, then the analysis is "not accepted" and the
   step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks

@@ -185,7 +185,7 @@ def stand_ins(monkeypatch, t, broken=()):
 
     calls = []
 
-    def run_agents(t_, env, configs, roles):
+    def run_agents(t_, env, configs, roles, **k):
         calls.append((configs, roles))
         assert errors.git(t_, "status", "--porcelain", "--untracked-files=no").stdout == ""  # AutoHelix refuses else
         for cfg in configs:
@@ -285,21 +285,47 @@ def test_a_champion_whose_score_does_not_reproduce_or_whose_analysis_fails_twice
 def test_report_runs_the_step_also_when_not_accepted_and_still_fails(tmp_path, monkeypatch):
     t = make_task(tmp_path / "t", {"statistical": ("AutoTheta", 1.9)}, {}, {"seasonal_naive": 1.68})
     ran = []
-    monkeypatch.setattr(errors, "run", lambda t_, env: ran.append(t_))
+    monkeypatch.setattr(errors, "run", lambda t_, env, **k: ran.append(t_))
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
     with pytest.raises(cli.NotAccepted):
         cli.cmd_report(argparse.Namespace(dir=str(t), foreground=True))
     assert ran == [t]
 
 
-def test_the_analysts_always_run_all_at_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("parallel, threads", [(False, 1), (True, 3)])
+def test_the_analysts_run_as_the_branches_do_one_at_a_time_or_all_at_once_with_parallel(
+        tmp_path, monkeypatch, parallel, threads):
     seen = []
     monkeypatch.setattr(cli, "autohelix_run", lambda t_, env, config, a, **k: seen.append(threading.get_ident())
                         or time.sleep(0.2))
     monkeypatch.setattr(cli, "merge_run", lambda *a: None)
     configs = ["a", "b", "c"]
-    errors.run_agents(tmp_path, None, configs, dict.fromkeys(configs, "error-analyst"))
-    assert len(set(seen)) == 3
+    errors.run_agents(tmp_path, None, configs, dict.fromkeys(configs, "error-analyst"), parallel=parallel)
+    assert len(set(seen)) == threads
+
+
+@pytest.mark.parametrize("command", ["report", "errors", "batch"])
+def test_parallel_is_the_same_flag_as_train(command, monkeypatch):
+    got = []
+    monkeypatch.setattr(cli, f"cmd_{command}", lambda a: got.append(a.parallel))
+    monkeypatch.setattr(cli, "sandbox_tools", lambda: None)
+    for argv, want in ((["tsf", command, "x", "--foreground"], False), (["tsf", command, "x", "--foreground", "--parallel"], True)):
+        monkeypatch.setattr(sys, "argv", argv)
+        cli.main()
+        assert got.pop() is want
+
+
+def test_the_step_after_the_report_keeps_parallel(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    got, ran = [], []
+    monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None: got.append(argv))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, parallel=True))
+    assert got == [["errors", str(t), "--parallel"]]
+    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append(parallel))
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True, parallel=True))
+    cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True))  # tsf batch without --parallel
+    assert ran == [True, False]
 
 
 @pytest.mark.parametrize("command", ["report", "errors"])
@@ -850,7 +876,7 @@ def test_an_old_kit_refuses_the_analyst_during_the_analysis_and_is_put_back(tmp_
     stand_ins(monkeypatch, t)
     seen = {}
 
-    def agents(t_, env, configs, roles):
+    def agents(t_, env, configs, roles, **k):
         for f in errors.GUARDED if configs != [errors.SUMMARY] else ():  # the analysts' turn
             r = errors.subprocess.run([sys.executable, str(t / "kit" / f)], env={"TSF_ANALYST": "1"},
                                       capture_output=True, text=True, check=False)
@@ -994,7 +1020,7 @@ def test_a_summary_not_accepted_is_said_plainly_and_every_zone_kept_under_its_ch
     calls = stand_ins(monkeypatch, t)
     real = errors.run_agents
 
-    def agents(t_, env, configs, roles):
+    def agents(t_, env, configs, roles, **k):
         got = real(t_, env, configs, roles)
         if configs == [errors.SUMMARY]:  # both of its turns: a summary that loses every zone
             (t_ / "errors/summary.json").write_text(json.dumps({"common": [], "own": {}}))
@@ -1031,7 +1057,7 @@ def test_the_agents_configs_are_final_and_committed_before_any_run_starts(tmp_pa
     calls = stand_ins(monkeypatch, t)
     real = calls.copy
 
-    def check_then(t_, env, configs, roles):
+    def check_then(t_, env, configs, roles, **k):
         for c in configs:
             assert not cli.set_agent(t_, c, roles[c]), c  # nothing left for autohelix_run to write
         return stand(t_, env, configs, roles)

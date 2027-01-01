@@ -45,8 +45,8 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    champion) its own validation forecasts go into `errors/<champion>/pool.csv` (the pool's or D-wabi-TSF's blend: the
    pool.csv its script wrote, `pool/pool.pool.csv`, `pool/dwabi_tsf.pool.csv`; a task trained before: the scripts once
    more, kept only if the blend comes out the same; a simple baseline: validated once); code runs the pinned skill's report (`fea_report.py`, `src/tsfactory/FEA_VERSION`) with the history and the
-   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, all at once,
-   runs no model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
+   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, one after
+   another, or at once with `--parallel` as the branches; runs no model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
    summary agent sorts the accepted zones into common errors and each champion's own (`errors/summary.json`, checked:
    no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number (hypotheses.json
    also keeps the forms of analyses not accepted, marked `not_accepted` with the reason, and is checked by code).

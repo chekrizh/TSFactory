@@ -97,7 +97,7 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   frequency holds; not the models that take no future covariates), trees also with static covariates (when there
   are any), a window of known-covariate lags and the target step level_scale; RESULTS.md shows the best model with
   the covariates off, with the calendar off and with level_scale off.
-- Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
+- Machine: `--cores N` per model (default all), `--parallel` runs the family branches (and `tsf report`/`errors` the analysts) at once instead of one after
   another. A family's branch starts as soon as its own zero run is done, without waiting for the other families'.
   Torch models on the GPU (neural, foundation) take turns on it across everything tsf runs on the machine (zero
   runs, checks, the agents' tries of every task): `TSF_GPU_SLOTS` (default 1) of them at once; CPU models never wait.

@@ -471,9 +471,10 @@ def brief(t: Path, c: dict, ctx: dict) -> str:
     return "\n".join(f"  {x}" if x else "" for x in text.splitlines())
 
 
-def write_config(t: Path, config: str, tmpl: str, others=None, text="", role=None, **values):
+def write_config(t: Path, config: str, tmpl: str, others=None, text="", **values):
     """autohelix/CONFIG/config.yaml, final: its agent's model and effort from settings.yaml for ROLE set here (the
     runs start all at once; one that still wrote and committed its config would move the others' checkout)."""
+    role = values.pop("role")
     d = t / "autohelix" / config
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
@@ -486,9 +487,10 @@ def write_config(t: Path, config: str, tmpl: str, others=None, text="", role=Non
 GIT_LOCK = threading.Lock()  # held by whoever commits to the task while the agents run (and by a stop: restore)
 
 
-def run_agents(t: Path, env: Path, configs: list, roles: dict) -> dict:
+def run_agents(t: Path, env: Path, configs: list, roles: dict, parallel=False) -> dict:
     """One AutoHelix run per config (2 iterations: the work, and one retry with the check's text; it stops once the
-    check passes), landing manually and merged when it ends, as the branches are (cli.branches)."""
+    check passes), landing manually and merged when it ends, as the branches are (cli.branches): one at a time, or all
+    at once with --parallel (the flag of tsf train)."""
     if not configs:  # no champion reproduced: nothing to run
         return {}
     a = argparse.Namespace(command="errors", iterations=2, time=None, cost=None)
@@ -506,7 +508,7 @@ def run_agents(t: Path, env: Path, configs: list, roles: dict) -> dict:
                                         "its files could not be merged" if merged else "") if x)
 
     (t / ".tsf").mkdir(exist_ok=True)
-    with ThreadPoolExecutor(len(configs)) as ex:  # all at once: an analyst trains no model
+    with ThreadPoolExecutor(len(configs) if parallel else 1) as ex:
         return {c: f"{why} (.tsf/{c}.log)" for c, why in zip(configs, ex.map(one, configs)) if why}
 
 
@@ -741,7 +743,7 @@ def analyse(t: Path, env: Path, chs: list, ctx: dict) -> dict:
     cli.commit(t, "Error analysis: champions' forecasts, the skill's reports, the analysts' configs", "errors",
                "autohelix", SKILL_IN_TASK, *[f"{cli.KIT}/{n}" for n in was])
     runs = run_agents(t, env, [f"{ANALYST}-{c['name']}" for c in todo], dict.fromkeys(
-        (f"{ANALYST}-{c['name']}" for c in todo), ANALYST))
+        (f"{ANALYST}-{c['name']}" for c in todo), ANALYST), parallel=ctx.get("parallel", False))
     if was:
         unguard_kit(t, was)
         cli.commit(t, "Error analysis: the kit as it was", *[f"{cli.KIT}/{n}" for n in was])
@@ -838,7 +840,7 @@ def restore(t: Path, start: str, why: str, also: tuple = ()):
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
-def run(t: Path, env: Path) -> bool:
+def run(t: Path, env: Path, parallel=False) -> bool:
     """The step on task t; False when settings.yaml switches it off. Failed half way, or stopped (`kill`: the signal
     tsf's own stop handler would take): everything put back (restore)."""
     chs = plan(t)
@@ -876,7 +878,7 @@ def run(t: Path, env: Path) -> bool:
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
         prev = signal.signal(signal.SIGTERM, stop) if main else None
         try:
-            work(t, env, chs, skill)
+            work(t, env, chs, skill, parallel)
         except BaseException as e:
             if not done:
                 put_back("stopped" if isinstance(e, KeyboardInterrupt | SystemExit) else
@@ -888,7 +890,7 @@ def run(t: Path, env: Path) -> bool:
     return True
 
 
-def work(t: Path, env: Path, chs: list, skill: Path):
+def work(t: Path, env: Path, chs: list, skill: Path, parallel=False):
     shutil.rmtree(t / "errors", ignore_errors=True)  # the previous analysis is in git
     shutil.rmtree(t / SKILL_IN_TASK, ignore_errors=True)
     shutil.copytree(skill, t / SKILL_IN_TASK, ignore=shutil.ignore_patterns("__pycache__"))
@@ -902,6 +904,7 @@ def work(t: Path, env: Path, chs: list, skill: Path):
         print(f"errors: {c['name']}: " + ("score reproduced" if c["status"]["reproduced"] else c["status"]["why"]),
               flush=True)
     ctx = context(t, chs)
+    ctx["parallel"] = parallel
     data = analyse(t, env, chs, ctx)
     summary, problem = summarise(t, env, data) if data else ({"common": [], "own": {}}, "")
     ctx.update(summary=summary, summary_problem=problem, groups=groups_of(summary, data))
