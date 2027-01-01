@@ -1450,3 +1450,87 @@ def test_the_step_edits_no_model_script_and_the_agents_shells_cannot_read_one(tm
         assert {f"/c/**/{n}" for n in errors.GUARDED} <= set(fs["denyRead"])  # its shell: none opens (runs, copies)
         assert not [r for r in fs["allowRead"] if r.endswith("/.git/objects")]  # nor rebuilds one from git
         assert s["env"]["TSF_ANALYST"] == "1"
+
+
+def test_a_command_after_a_dead_step_puts_it_back_first_so_its_own_work_stays(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    (t / "pool").mkdir(exist_ok=True)
+    cli.commit(t, "trained", "recipes", "pool")
+    stand_ins(monkeypatch, t)
+    dead_step(monkeypatch, t)  # kill -9 in the analysis
+    with cli.task_lock(t, "train"):  # what `tsf train` does next: a new recipe, a branch's code, a pool
+        (t / "recipes/trees.yaml").write_text("retrained\n")
+        (t / "free_par").mkdir(exist_ok=True)
+        (t / "free_par/forecast.py").write_text("print('new')\n")
+        (t / "pool").mkdir(exist_ok=True)
+        (t / "pool/pool.yaml").write_text("new\n")
+        cli.commit(t, "trained again", "recipes", "free_par", "pool")
+    assert "stopped half way" in (t / "RESULT.md").read_text()  # put back when train took the lock, not after it
+    errors.died(t)  # what `tsf report` does first
+    assert (t / "recipes/trees.yaml").read_text() == "retrained\n" and (t / "pool/pool.yaml").exists()
+    assert (t / "free_par/forecast.py").read_text() == "print('new')\n"
+
+
+def test_a_step_killed_after_its_last_commit_is_not_rolled_back(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    record = []
+    unlink = errors.Path.unlink
+
+    def killed(self, *a, **k):  # kill -9 between the last commit and the removal of its record
+        if self.name == errors.Path(errors.STARTED).name:
+            record.append(self.read_text())
+            raise SystemExit("killed")
+        return unlink(self, *a, **k)
+
+    monkeypatch.setattr(errors.Path, "unlink", killed)
+    with pytest.raises(SystemExit):
+        errors.run(t, None)
+    monkeypatch.setattr(errors.Path, "unlink", unlink)
+    assert record and (t / errors.STARTED).exists()
+    done = (t / "errors/ERRORS.md").read_bytes()
+    errors.died(t)
+    assert (t / "errors/ERRORS.md").read_bytes() == done and not (t / errors.STARTED).exists()
+    assert "failed" not in (t / "RESULT.md").read_text().splitlines()[-1]
+
+
+def test_a_failed_step_leaves_uncommitted_files_of_others_alone(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    (t / "custom_baseline").mkdir(exist_ok=True)
+    (t / "custom_baseline/forecast.py").write_text("v1\n")
+    cli.commit(t, "a custom baseline", "custom_baseline")
+    (t / "custom_baseline/forecast.py").write_text("v2, not committed\n")
+    (t / "free_par").mkdir(exist_ok=True)
+    (t / "free_par/forecast.py").write_text("untracked\n")
+    stand_ins(monkeypatch, t)
+    monkeypatch.setattr(errors, "run_agents", lambda *a, **k: (_ for _ in ()).throw(cli.Failed("the agents failed")))
+    with pytest.raises(cli.Failed):
+        errors.run(t, None)
+    assert (t / "custom_baseline/forecast.py").read_text() == "v2, not committed\n"
+    assert (t / "free_par/forecast.py").read_text() == "untracked\n"
+
+
+
+def test_a_second_stop_while_the_first_is_handled_changes_nothing(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    ended = []
+
+    def children(signum):  # a second `kill` while the first stop waits for the agents to end
+        ended.append(("children", signum))
+        if len(ended) == 1:
+            errors.signal.getsignal(errors.signal.SIGTERM)(errors.signal.SIGTERM, None)
+
+    def exit_(code):
+        ended.append(("exit", code))
+        errors.GIT_LOCK.release()  # the process ends here: its lock with it
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli, "stop_children", children)
+    monkeypatch.setattr(errors.os, "_exit", exit_)
+    monkeypatch.setattr(errors, "render", lambda *a: errors.signal.getsignal(errors.signal.SIGTERM)(15, None))
+    with pytest.raises(SystemExit):  # before the fix: hangs here (the second stop waits for the lock the first holds)
+        errors.run(t, None)
+    assert ended == [("children", 15), ("children", 15), ("exit", 143)]  # the second stop: nothing of its own
+    assert "Error analysis: failed (stopped by signal 15)" in (t / "RESULT.md").read_text()
+
