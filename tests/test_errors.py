@@ -1456,3 +1456,43 @@ def test_a_put_back_clears_a_git_index_lock_a_stop_left(tmp_path, monkeypatch):
     errors.restore(t, start, "stopped")
     assert not (t / ".git/index.lock").exists()
     assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""
+
+
+MODEL_SCRIPTS = ("free_par/forecast.py", "custom_baseline_branch/forecast.py", "custom_baseline/forecast.py",
+                 "champion/forecast.py")
+
+
+def test_every_script_that_runs_a_champion_refuses_the_analysts_and_the_summary_agent(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    was = old_kit(t)
+    for rel in MODEL_SCRIPTS:  # a free branch's own forecast.py (one with a __future__ import), the custom baseline's
+        (t / rel).parent.mkdir(parents=True, exist_ok=True)
+        (t / rel).write_text("#!/usr/bin/env python\n\"\"\"Its own model.\"\"\"\nfrom __future__ import annotations\n"
+                             "print('trained a model')\n")
+    cli.commit(t, "the branches' code", *{r.split("/")[0] for r in MODEL_SCRIPTS})
+    before = {r: (t / r).read_bytes() for r in MODEL_SCRIPTS}
+    stand_ins(monkeypatch, t)
+    seen = {}
+
+    def agents(t_, env, configs, roles, **k):
+        turn = "summary" if configs == [errors.SUMMARY] else "analysts"
+        for rel in (*MODEL_SCRIPTS, *[f"kit/{f}" for f in errors.GUARDED]):
+            r = errors.subprocess.run([sys.executable, str(t / rel)], env={"TSF_ANALYST": "1"},
+                                      capture_output=True, text=True, check=False)
+            seen[(turn, rel)] = r.returncode
+        for c in configs:
+            if c.startswith("error-analyst-"):
+                analysis(t / "errors" / c.removeprefix("error-analyst-"))
+        if configs == [errors.SUMMARY]:
+            assert "TSF_ANALYST" in (t / "autohelix/error-summary/config.yaml").read_text()
+            (t / "errors/summary.json").write_text(json.dumps({"common": [], "own": {
+                ch: [{"zone": z} for z in ("PAYDAY", "HOLIDAY")] for ch in ("statistical", "trees")}}))
+        return {}
+
+    monkeypatch.setattr(errors, "run_agents", agents)
+    assert errors.run(t, None) is True
+    assert set(seen.values()) == {1}, seen  # refused, every one, in both turns
+    assert len(seen) == 2 * (len(MODEL_SCRIPTS) + len(errors.GUARDED))
+    assert {r: (t / r).read_bytes() for r in MODEL_SCRIPTS} == before  # byte for byte after it
+    assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
+    assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""
