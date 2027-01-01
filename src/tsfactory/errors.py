@@ -868,16 +868,26 @@ def restore(t: Path, start: str, why: str, also: tuple = ()):
         cli.commit(t, "Error analysis failed: errors/ and RESULT.md as before it", *staged)
 
 
+STARTED = ".tsf/errors.start"  # a step under way: the commit it began from and what it may put back (gone at its end)
+FROM = re.compile(r"from commit ([0-9a-f]{40})")  # in RESULT.md's running line too: a copy of the task has no .tsf/
+
+
 def died(t: Path):
-    """A step before this one that died half way (kill -9, out of memory, a restart: RESULT.md still says running,
-    and this step holds the lock): its own files put back as they were before it (the guarded kit scripts too)."""
-    lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
-    if not (lines and lines[-1].startswith(f"{LINE_START} running")):
-        return
-    c = git(t, "log", "-1", "--format=%H", "--fixed-strings", "--grep=Error analysis: running").stdout.strip()
-    if c:
-        print("errors: the previous analysis stopped half way; its files are put back first", flush=True)
-        restore(t, f"{c}^", "stopped half way, without putting the task back")
+    """A step before this one that died half way (kill -9, out of memory, a restart: its STARTED file, or RESULT.md's
+    running line in a copy, is still there, and the caller holds the task lock): its own files put back as they were
+    when it began (the guarded kit scripts, pool/ and recipes/ too). Called by `tsf errors` and `tsf report`."""
+    f = t / STARTED
+    if f.exists():
+        s = json.loads(f.read_text())
+    else:
+        lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
+        m = FROM.search(lines[-1]) if lines and lines[-1].startswith(f"{LINE_START} running") else None
+        if not m:
+            return
+        s = {"start": m[1], "also": []}
+    print("errors: the previous analysis stopped half way; its files are put back first", flush=True)
+    restore(t, s["start"], "stopped half way, without putting the task back", tuple(s["also"]))
+    f.unlink(missing_ok=True)
 
 
 def run(t: Path, env: Path, parallel=False) -> bool:
@@ -895,7 +905,9 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         skill = skill_dir()
         start = git(t, "rev-parse", "HEAD").stdout.strip()
         also = tuple(p for p in ("pool", "recipes") if not git(t, "status", "--porcelain", "--", p).stdout)
-        add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M}; `tsf status {t}`)")
+        cli.write_json(t / STARTED, {"start": start, "also": also})  # before the step changes anything
+        add_result_line(t, f"running (started {datetime.datetime.now():%Y-%m-%d %H:%M} from commit {start}; "
+                           f"`tsf status {t}`)")
         if (t / "RESULT.md").exists():  # committed: AutoHelix starts no run on uncommitted tracked files
             cli.commit(t, "Error analysis: running", "RESULT.md")
         done = []
@@ -904,6 +916,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
             done.append(why)
             try:
                 restore(t, start, why, also)
+                (t / STARTED).unlink(missing_ok=True)  # put back: nothing left for the next step to do
             except Exception as e:  # noqa: BLE001 -- said, so that it does not hide why the step stopped
                 with contextlib.suppress(OSError):  # SIGHUP: the terminal may be gone
                     print(f"errors: putting the task back failed too: {type(e).__name__}: {e}", file=sys.stderr,
@@ -927,6 +940,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         finally:
             for s, h in prev.items():
                 signal.signal(s, h)
+        (t / STARTED).unlink(missing_ok=True)  # done
     return True
 
 

@@ -1532,6 +1532,9 @@ def report(t: Path) -> str:
     """RESULT.md and champion/. The champion is the result with the lowest score; it is accepted only if it beats the
     best simple baseline and the custom baseline (when there is one). Otherwise nothing better was found: champion/ is
     the better of those two (so `tsf forecast` delivers it), and the report says so and fails."""
+    from tsfactory import errors
+
+    errors.died(t)  # an error analysis that died half way: its files back before the report writes anything
     rows = families(t)
     scored = [r for r in rows if r["score"] is not None]
     if not scored:

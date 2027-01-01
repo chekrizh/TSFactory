@@ -1293,3 +1293,79 @@ def test_a_stop_lets_no_new_analyst_start(tmp_path, monkeypatch):
     th.join(5)
     errors.STOPPING.clear()
     assert started == ["a"]
+
+
+def dead_step(monkeypatch, t, at="agents", before=None):
+    """errors.run killed with kill -9: at the agents (its commits made), or in the commit of its running line; nothing
+    put back, as a process that dies leaves it. `before`: done to the task just before it dies. After stand_ins()."""
+    agents, restore, commit = errors.run_agents, errors.restore, cli.commit
+
+    def killed(*a, **k):
+        if before:
+            before()
+        raise SystemExit("killed")
+
+    if at == "agents":
+        monkeypatch.setattr(errors, "run_agents", killed)
+    else:
+        monkeypatch.setattr(cli, "commit", lambda t_, msg, *p: killed() if msg == "Error analysis: running"
+                            else commit(t_, msg, *p))
+    def no_put_back(*a, **k):  # a dead process puts nothing back
+        raise RuntimeError("dead")
+
+    monkeypatch.setattr(errors, "restore", no_put_back)
+    with pytest.raises(SystemExit):
+        errors.run(t, None)
+    monkeypatch.setattr(errors, "run_agents", agents)
+    monkeypatch.setattr(errors, "restore", restore)
+    monkeypatch.setattr(cli, "commit", commit)
+
+
+def test_a_report_after_a_step_that_died_puts_its_files_back_first(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    was = old_kit(t)
+    stand_ins(monkeypatch, t)
+    dead_step(monkeypatch, t)
+    cli.report(t)  # what the person runs next: it rewrites RESULT.md, the running line with it
+    assert errors.run(t, None) is True
+    assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
+    assert (t / "champion/forecast.py").read_bytes() == (t / "kit/forecast.py").read_bytes()
+
+
+def test_a_step_that_died_before_committing_its_running_line_brings_back_no_older_report(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    assert errors.run(t, None) is True  # an earlier analysis, all well
+    new = (t / "RESULT.md").read_text().replace("# Result", "# NEW REPORT", 1)
+    (t / "RESULT.md").write_text(new)
+    cli.commit(t, "a new report", "RESULT.md")
+    dead_step(monkeypatch, t, at="running")
+    assert errors.run(t, None) is True
+    assert (t / "RESULT.md").read_text().startswith("# NEW REPORT")
+
+
+def test_a_step_that_died_in_the_blend_rerun_gets_pool_and_recipes_back(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    (t / "pool").mkdir(exist_ok=True)
+    cli.commit(t, "trained", "recipes", "pool")
+    was = {p: p.read_bytes() for p in (t / "recipes").glob("*")}
+
+    def rewritten():  # what kit/pool.py leaves half way
+        (t / "recipes/trees.yaml").write_text("half written\n")
+        (t / "pool/pool.pool.csv").write_text("half")
+
+    stand_ins(monkeypatch, t)
+    dead_step(monkeypatch, t, before=rewritten)
+    errors.died(t)
+    assert {p: p.read_bytes() for p in (t / "recipes").glob("*")} == was
+    assert not (t / "pool/pool.pool.csv").exists()
+
+
+def test_a_copy_without_tsf_still_knows_where_the_dead_step_began(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    was = old_kit(t)
+    stand_ins(monkeypatch, t)
+    dead_step(monkeypatch, t)
+    errors.shutil.rmtree(t / ".tsf")  # not in git: a copy or clone of the task has none
+    errors.died(t)
+    assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
