@@ -22,7 +22,7 @@ VALIDATION = {  # validation_windows.py explains each key; a task's settings.yam
 DEFAULT = {"allow_noncommercial": False, "allow_slow": False, "exclude": [], "cores": None, "target_score": None,
            "parallel_windows": None, "foundation_context": "auto", "foundation_context_cost": 4,
            "foundation_context_cheap_seconds": 60, "known_bounds": False,
-           "validation": VALIDATION, "agents": None}
+           "validation": VALIDATION, "agents": None, "error_analysis": {"champions": "all"}}
 CONTEXTS = ("auto", "long", "short", "choose")  # foundation_context (HEADER)
 HEADER = """# Your choices for training this task; `tsf train` flags write them, and you may edit them here.
 # allow_noncommercial: pretrained weights not under a permissive licence (a forecast made with them may not be usable
@@ -47,9 +47,13 @@ HEADER = """# Your choices for training this task; `tsf train` flags write them,
 #   agent: the windows the agent scores its own tries on (default AutoGluon's 5/3/2, the last of the same ones).
 #   windows: auto = AutoGluon's 5/3/2 by series count, as TSFactory 0.3 and earlier used for both.
 # agents: the model and reasoning effort of every agent tsf starts. default: all of them; then one entry per role
-#   that differs (prep, statistical, trees, foundation, neural, free-par, custom-baseline-branch, ensemble), e.g.
+#   that differs (prep, statistical, trees, foundation, neural, free-par, custom-baseline-branch, ensemble, and the error
+#   analysis's error-analyst, one per champion, and error-summary), e.g.
 #   free-par: {model: claude-opus-5-5}. A key a role leaves out comes from default; one default leaves out is the agent
 #   CLI's own. `tsf init --model/--prep-model/--effort` write it; each run writes it into autohelix/<role>/config.yaml.
+# error_analysis: the champions `tsf errors` (and `tsf report` after it) analyses. {champions: all}: each family's
+#   result, the free branches', the ensemble branch's and the final champion; or a list of their names, e.g.
+#   {champions: [ensemble, trees]}; false: no error analysis.
 """
 
 

@@ -2,6 +2,63 @@
 
 Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
 
+## 0.12.0 — Error analysis (2026-12-31)
+
+- New step at the end of a run, error analysis: where each champion errs and what it may lack. `tsf report` starts
+  it in the background (`--foreground` waits for it); `tsf batch` runs it after each report; `tsf errors DIR` runs it
+  alone. It runs also when the report is NOT ACCEPTED (the report still fails). Output: `errors/ERRORS.md` (one
+  line in RESULT.md points to it), `errors/hypotheses.json` (every hypothesis, with the champions it belongs to; the forms of an analysis
+  that was not accepted too, each marked `not_accepted` with the reason; code checks the file) and
+  `errors/<champion>/` (each champion's forecasts, the skill's report and its analyst's files).
+- Champions: each family's result, the free branches' best accepted step, the ensemble branch's result and the final
+  champion, without repeats, each on its own forecasts on the validation windows (never the task's output/pool.csv).
+  The pool's and D-wabi-TSF's blends (the ensemble branch's start) now write their forecasts like any other result:
+  kit/pool.py `pool/pool.pool.csv`, kit/dwabi_tsf.py `pool/dwabi_tsf.pool.csv`, in validate.py's pool.csv format, the
+  rows their in-sample score is scored on (their other files unchanged, byte for byte). For a task trained before,
+  `tsf errors` runs both scripts once more (they blend saved forecasts, no model runs) and keeps the new files only if
+  every other file comes out the same; else that champion stops, and ERRORS.md says why. A simple baseline champion
+  is validated once. settings.yaml
+  `error_analysis: {champions: all}` (default), a list such as `{champions: [ensemble, trees]}`, or `false`.
+- The skill is [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis), pinned like AutoHelix:
+  `src/tsfactory/FEA_VERSION` names its tag (v0.2.1) and the commit it names; `tsf setup` (or the first `tsf errors`)
+  fetches exactly that commit by git into tsfactory's cache (a host that cannot be reached is said plainly). Updating
+  it is one line and a release. The analyst's brief is the skill's own (docs/stage/ANALYST.md of that commit), filled
+  in for the task.
+- Per champion, code first recomputes the champion's score from its pool.csv with the factory's own scoring code
+  (validate.py's averaging, window weights, 6 decimals); where the skill supports the metric, its report
+  (fea_report.py, run with the history) checks it too. A score that does not reproduce stops that champion's
+  analysis, and ERRORS.md says so. Then one analyst agent per champion
+  (an AutoHelix run, `autohelix/error-analyst-<champion>/`; one after another,
+  or at once with `--parallel`, as the branches) writes ANALYSIS.md, zones.csv
+  and forms.json, which code checks (3 forms of 3 kinds per idea, the two null forms, oracle and not_checked_on on
+  every form); a failed check gives the agent its text and one more turn, then the analysis is "not accepted" and the
+  step goes on. A summary agent arranges the accepted zones into common errors and each champion's own; code checks
+  that no zone is lost and builds ERRORS.md and hypotheses.json from that and the analysts' files: every number is
+  copied, none computed by an agent. settings.yaml `agents` roles: `error-analyst`, `error-summary`.
+- One of `tsf prep`, `tsf train`, `tsf report`, `tsf errors`, `tsf custom-baseline` at a time per task (the lock
+  `tsf train` already took, .tsf/train.lock): another one refuses at once, naming the one that runs. A background
+  job starts holding the lock and hands it to its job (and `tsf report` its own to the analysis it starts in the
+  background), so no other command gets in between there; `tsf report --foreground` and `tsf batch` let go between
+  the report and the analysis (a command that gets in then makes the analysis refuse; the report stands). RESULT.md's
+  line of the step says `running` while it runs, then the result, or `failed (why)` with the previous analysis kept.
+  A step that died half way (kill -9, out of memory, a restart): `tsf status` says so (without taking the lock), and
+  the next command that takes the task lock (any of the five) puts its files back first, from the commit it began
+  from; one killed after its last commit is left as it ended. `tsf batch`'s
+  table says how each task's error analysis went.
+- A `--foreground` run (prep, train, batch, errors) whose terminal closes (SIGHUP) stops as a `kill` does; one
+  under `nohup` keeps running. The processes a stopped run started get SIGTERM, whatever signal stopped it.
+- A step stopped by `kill` starts no new agent and puts the task back as a failed one does (pool/ and recipes/
+  included); a second `kill` meanwhile changes nothing. The analysts' and the summary agent's shells cannot open any
+  forecast.py, forecast_new.py, validate.py or zero_run.py of the task (a sandbox rule; their file tools still read
+  them), nor git's objects; the step edits no model script. The analysts need Claude Code (its sandbox is the guard); another agent is refused plainly. A champion
+  name in settings.yaml that is no champion is refused, the zone name NULL is reserved for the null forms, and the
+  skill's cache folder names its commit. A blend's pool.csv holds only the columns it blended (no member's quantiles
+  beside a blended point forecast). The step commits only its own files.
+- Nothing that `tsf report` writes changes (RESULT.md gets one line at its end, its bytes kept). Nothing to analyse is
+  said before the step goes to the background; a step that fails half way leaves the previous analysis and RESULT.md
+  as they were. The analysts run no model (kit/forecast.py, validate.py, zero_run.py, forecast_new.py refuse to start
+  under them) and cannot read the other champions' folders.
+
 ## 0.11.12 — AutoARIMA with copied known columns (2026-12-31)
 
 - Known columns that on a series' history are a linear combination of others (a closed day and a planned closed

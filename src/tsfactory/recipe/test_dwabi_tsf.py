@@ -91,3 +91,18 @@ def test_roster_is_ours_not_dwabis(tmp_path):
     r = task(tmp_path, {"T0": 1, "Simons": 2, "TimesFM-2.5": 3, "Chronos-2": 0, "Timestral": 0, "TimesFM-3": 0},
              windows=4)
     assert r["roster_found"] == ["T0", "Simons", "TimesFM-2.5"]
+
+
+def test_the_median_writes_the_forecasts_it_scores(tmp_path):
+    # pool/dwabi_tsf.pool.csv: the weighted median's rows in validate.py's pool.csv format, scored back to its score
+    r = task(tmp_path, {"Chronos-3": 1.0, "TiRex-2": -2.0, "T0": 0.5}, windows=4)
+    f = pd.read_csv(tmp_path / "pool/dwabi_tsf.pool.csv")
+    member = pd.read_csv(tmp_path / "zero/foundation/runs/T0.pool.csv")
+    assert list(f.columns) == list(member.columns) and len(f) == len(member)
+    mae = f.assign(e=(f.forecast - f.actual).abs()).groupby("window").e.mean().mean()
+    assert abs(mae - r["in_sample_score"]) < 1e-9
+
+
+def test_no_blend_writes_no_median_forecasts(tmp_path):
+    task(tmp_path, {"T0": 0.5}, windows=4)
+    assert not (tmp_path / "pool/dwabi_tsf.pool.csv").exists()

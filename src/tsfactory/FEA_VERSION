@@ -1,0 +1,7 @@
+v0.2.1 a692f04777c274cef33155c95dd4a5c0f315ea69
+https://github.com/chekrizh/forecast-error-analysis
+forecast-error-analysis 0.2.1 (tag v0.2.1 = commit a692f04), the skill of `tsf errors` (the error analysis), no fork.
+Line 1: the tag and the full sha of the commit it names; line 2: the repository. `tsf setup` (or the first
+`tsf errors`) fetches exactly that commit by git (which checks every object against its hash) into tsfactory's
+cache: the skill folder (skills/forecast-error-analysis) and its analyst brief (docs/stage/ANALYST.md). To update the
+skill: change line 1 (a new tag and its commit), then a new release.

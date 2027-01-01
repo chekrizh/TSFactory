@@ -16,8 +16,9 @@ rule (the 3 best by quantile loss, plain median); here quantile columns take the
 Honest score: leave one window out as kit/pool.py (fit on the other windows, score the one left out, average).
 Window weights (settings.yaml validation.checks.weights: decay) weight the scores' means over windows, as kit/pool.py;
 the allocation is still chosen by D-wabi's rule above, which weighs windows equally.
-Writes recipes/dwabi_tsf.yaml (blend: [{recipe: ../zero/<family>/recipes/<model>.yaml, weight: shares}], combine: median)
-and pool/dwabi_tsf.json."""
+Writes recipes/dwabi_tsf.yaml (blend: [{recipe: ../zero/<family>/recipes/<model>.yaml, weight: shares}], combine: median),
+pool/dwabi_tsf.json and pool/dwabi_tsf.pool.csv: the median's forecasts on the validation windows, the rows its
+in-sample score is scored on, in validate.py's pool.csv format (as kit/pool.py's pool/pool.pool.csv)."""
 import json
 from itertools import combinations
 from pathlib import Path
@@ -123,6 +124,7 @@ def main(root=Path(".")):
     (root / "recipes/dwabi_tsf.yaml").write_text(
         "# D-wabi-TSF's blend (kit/dwabi_tsf.py, pool/dwabi_tsf.json): the weighted median of the pretrained models.\n"
         + yaml.safe_dump({"blend": blend, "combine": "median"}, sort_keys=False))
+    pool.write(out / "dwabi_tsf.pool.csv", wmedian(pool.P, w))  # as score(w): the in-sample rows
     res.update(honest_score=None if honest is None else round(honest, 6), in_sample_score=round(score(w), 6),
                equal_shares_score=round(score(np.ones(n)), 6),
                members=[{"name": nm, "weight": int(w[j]),

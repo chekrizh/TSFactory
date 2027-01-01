@@ -448,6 +448,16 @@ delivers it. With a custom baseline, also give its ladder line: how much it is
 better than the simple forecasts, and how much the factory's best result is
 better than it (and, for an earlier task, whether its score reproduced).
 
+After the report, `tsf report` starts the error analysis in the background
+(`tsf errors DIR` runs it alone; `tsf status DIR` shows it running; while it
+runs, `tsf train` and `tsf report` on that task refuse, so wait for it): an agent
+per champion finds where it errs and what it may lack, and `errors/ERRORS.md`
+sums them up (`errors/hypotheses.json`: the hypotheses). It takes minutes and
+some agent spend per champion; settings.yaml `error_analysis` narrows the
+champions or turns it off (`false`). When it ends, give the common errors first,
+then each champion's own, with ERRORS.md's numbers; say which champions'
+analyses were not accepted or whose score did not reproduce, as ERRORS.md says.
+
 When the user asks whether a result is good or usable, answer that in the first
 sentence, from the score against the simple baselines and the licence line;
 they asked a yes/no question. No promise about the future or their test:

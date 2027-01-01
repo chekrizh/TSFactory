@@ -26,9 +26,10 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
 5. **Pool** (`kit/pool.py`, no agent): every scored forecast (each zero-run model, each branch attempt, accepted or
    not, free-par's included) is a member. A greedy ensemble (Caruana et al. 2004) picks at most 5 distinct members
    with weights in tenths. Attempts whose forecasts moved less than `metrics.MOVE_MIN` from an earlier member's count
-   as the same member. Writes `recipes/pool.yaml`, `pool/members/`, `pool/pool.json` and `pool/POOL.md`.
+   as the same member. Writes `recipes/pool.yaml`, `pool/members/`, `pool/pool.json`, `pool/POOL.md` and `pool/pool.pool.csv`
+   (the blend's validation forecasts, in validate.py's pool.csv format).
 6. **D-wabi-TSF** (`kit/dwabi_tsf.py`, no agent): the weighted median of the pretrained models the zero run scored, a port of
-   [D-wabi](https://github.com/AbishekSriramulu/dwabi)'s point rule. Writes `recipes/dwabi_tsf.yaml` and `pool/dwabi_tsf.json`.
+   [D-wabi](https://github.com/AbishekSriramulu/dwabi)'s point rule. Writes `recipes/dwabi_tsf.yaml`, `pool/dwabi_tsf.json` and `pool/dwabi_tsf.pool.csv`.
    The factory's version of D-wabi: its rule, our roster of seven with weights free for commercial use (T0, ci-proto,
    Simons, TiRex-2, TimesFM-2.5, Chronos-3, Toto-2; D-wabi's has Timestral, TimesFM-3 and Chronos-2).
 7. **Ensemble branch** (off with `--no-ensemble` or `--family`): `recipes/ensemble.yaml` starts as the better of the
@@ -39,6 +40,16 @@ is the reference: `src/tsfactory/cli.py` (the run), `src/tsfactory/recipe/` (the
    ensemble branch (its best accepted step, else the better blend's leave-one-window-out score). It is accepted only
    if it beats the best simple baseline. `champion/` gets its recipe (with blend members) or the free branch's folder;
    `RESULT.md` says where it came from.
+9. **Error analysis** (`tsf errors`; also after `tsf report` and in `tsf batch`; settings.yaml `error_analysis`): for
+   each champion (each family's result, the free branches' best accepted step, the ensemble branch's result, the final
+   champion) its own validation forecasts go into `errors/<champion>/pool.csv` (the pool's or D-wabi-TSF's blend: the
+   pool.csv its script wrote, `pool/pool.pool.csv`, `pool/dwabi_tsf.pool.csv`; a task trained before: the scripts once
+   more, kept only if the blend comes out the same; a simple baseline: validated once); code runs the pinned skill's report (`fea_report.py`, `src/tsfactory/FEA_VERSION`) with the history and the
+   stated score, which must reproduce. One analyst agent per champion (`autohelix/error-analyst-<champion>/`, one after
+   another, or at once with `--parallel` as the branches; runs no model) writes ANALYSIS.md, zones.csv and forms.json there; code checks them (one retry with the check's text). A
+   summary agent sorts the accepted zones into common errors and each champion's own (`errors/summary.json`, checked:
+   no zone lost); code builds `errors/ERRORS.md` and `errors/hypotheses.json` from it, copying every number (hypotheses.json
+   also keeps the forms of analyses not accepted, marked `not_accepted` with the reason, and is checked by code).
 
 ### One step of a branch
 

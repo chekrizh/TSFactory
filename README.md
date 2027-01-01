@@ -70,7 +70,9 @@ One task = one folder (its own git repository, so AutoHelix's iteration commits 
     tsf train forecast/sales     # zero run, family and free branches, pool, ensemble branch (-n, --time, --cost)
     tsf train forecast/sales --zero-only   # only the zero run: every model with defaults, no agent
     tsf status forecast/sales    # running / finished / stopped, the log, and the scores so far
-    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json; or the free branch's code)
+    tsf report forecast/sales    # RESULT.md and champion/ (recipe.yaml, forecast.py, score.json; or the free branch's code),
+                                 # then the error analysis in the background
+    tsf errors forecast/sales    # error analysis: where each champion errs, hypotheses (errors/ERRORS.md)
     tsf reproduce forecast/sales # validation of the champion again: the same score
     tsf forecast forecast/sales new_raw/ out.csv   # the champion's forecast on fresh raw files (same names as raw/)
     tsf batch forecast/ -n 10    # train and report every prepared task under forecast/, then a summary
@@ -95,7 +97,7 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   frequency holds; not the models that take no future covariates), trees also with static covariates (when there
   are any), a window of known-covariate lags and the target step level_scale; RESULTS.md shows the best model with
   the covariates off, with the calendar off and with level_scale off.
-- Machine: `--cores N` per model (default all), `--parallel` runs the family branches at once instead of one after
+- Machine: `--cores N` per model (default all), `--parallel` runs the family branches (and `tsf report`/`errors` the analysts) at once instead of one after
   another. A family's branch starts as soon as its own zero run is done, without waiting for the other families'.
   Torch models on the GPU (neural, foundation) take turns on it across everything tsf runs on the machine (zero
   runs, checks, the agents' tries of every task): `TSF_GPU_SLOTS` (default 1) of them at once; CPU models never wait.
@@ -125,7 +127,15 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
 - When no result beats the best simple baseline and the custom baseline, champion/ is the better of those two (so
   `tsf forecast` delivers it), RESULT.md says NOT ACCEPTED: nothing better was found, and `tsf report` fails.
 
-`prep`, `train` and `batch` take minutes to hours, so they return at once and run in the background (output in
+Error analysis (`tsf errors`, also after `tsf report` and in `tsf batch`): for each champion (each family's result,
+the free and ensemble branches', the final one; settings.yaml `error_analysis` narrows them or turns it off) code runs
+the [forecast-error-analysis](https://github.com/chekrizh/forecast-error-analysis) skill's report on its own
+validation forecasts, checking that its score reproduces; an agent per champion (all at once) finds the zones where it errs and,
+per zone, what the model does not know and three ways to give it; a summary agent sorts the zones into errors the
+champions share and their own. `errors/ERRORS.md` is the report, `errors/hypotheses.json` the list of hypotheses.
+The skill's version is pinned in `src/tsfactory/FEA_VERSION`.
+
+`prep`, `train`, `batch` and `errors` take minutes to hours, so they return at once and run in the background (output in
 `DIR/.tsf/<command>.log`): a closed terminal or an agent's command time limit does not stop them halfway. Add
 `--foreground` to watch one in the terminal.
 
@@ -177,10 +187,12 @@ Known limits:
   the branch configs (*.tmpl), STRATEGY.md, MENU.md, tricks/ (one card per option), DARTS_REFERENCE.md, passport
   check, tests, lock files
 - `src/tsfactory/prep/`: the data-preparation stage (PREP_TASK.md, check_prep.sh, the prep.py stub)
+- `src/tsfactory/errors.py`, `errors_check.py`: the error-analysis step and its checks; `FEA_VERSION`: the skill's pin
 - `src/tsfactory/CONTRACTS.md`: what the stages hand over
 - `docs/pipeline-stages.md`: how a run and a recipe are built
 - `docs/map.html`: the interactive map of the repository (generated with Interactive Map Builder)
-- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`)
+- `tests/`: tests of the `tsf` command itself (`uv run --with pytest pytest tests`; with the kit's environment built
+  by `tsf setup`, they run the kit's tests of the blends too)
 
 In a task folder the kit sits in `kit/`; the top level holds what you read and own (REQUEST.md, PREP.md,
 RESULT.md, raw/, prep.py, data/, recipes/, pool/, free_par/, champion/); the task's own README.md lists it.

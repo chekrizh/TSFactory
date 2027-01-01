@@ -11,7 +11,10 @@
   tsf batch ROOT      train and report every prepared task under ROOT, one after another, then a summary
   tsf status DIR      where the task is: prep, zero run, branches and their scores
   tsf report DIR      RESULT.md and champion/ (the best branch's recipe, forecast.py, score; when nothing beats the
-                      best simple baseline and the custom baseline, the better of those two, and the report fails)
+                      best simple baseline and the custom baseline, the better of those two, and the report fails);
+                      then `tsf errors` (in the background; --foreground waits for it)
+  tsf errors DIR      error analysis: where each champion errs and what it may lack (errors/ERRORS.md,
+                      errors/hypotheses.json): the forecast-error-analysis skill's report and one agent per champion
 
 A task folder: what the user reads and owns at its top level (REQUEST.md, PREP.md, RESULT.md, raw/, prep.py, data/,
 recipes/, champion/), the tool's own files in kit/ (see the task's README.md).
@@ -25,7 +28,7 @@ The heavy environment (Darts, torch, AutoHelix; the exact versions of recipe/req
 shared by all tasks; model weights go to the usual Hugging Face cache. The agent is the user's own CLI
 (claude, codex or opencode) with its own login.
 
-prep, train and batch take minutes to hours, so they run in the background and return at once: their output goes to
+prep, train, batch and errors take minutes to hours, so they run in the background and return at once: their output goes to
 DIR/.tsf/<command>.log and `tsf status DIR` says whether they are still running. A caller with a time limit (an agent's
 shell tool, an ssh session) cannot kill them halfway. --foreground keeps one attached to the terminal.
 
@@ -47,6 +50,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import yaml
@@ -96,6 +100,10 @@ class Failed(Exception):
     """A step that failed: main() prints the message, not a traceback."""
 
 
+class NotAccepted(Failed):
+    """`tsf report` found no result better than the bar: RESULT.md and champion/ are written (the bar), and it fails."""
+
+
 def sh(*cmd, **kw):
     try:
         return subprocess.run([str(c) for c in cmd], check=True, **kw)
@@ -143,11 +151,15 @@ def autohelix_spec() -> str:
     return os.environ.get("AUTOHELIX_SPEC") or (PKG / "AUTOHELIX_VERSION").read_text().split()[0]
 
 
+def cache_root() -> Path:
+    """tsfactory's cache: the shared environments, the error-analysis skill (TSF_HOME overrides it)."""
+    return Path(os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsfactory")
+
+
 def env_dir() -> Path:
     """One environment per lock + AutoHelix version: an upgrade that changes them builds a new one, tasks keep theirs."""
     key = hashlib.sha256(lock().read_bytes() + OVERRIDES.read_bytes() + autohelix_spec().encode()).hexdigest()[:12]
-    root = os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsfactory"
-    return Path(root) / f"env-{key}"
+    return cache_root() / f"env-{key}"
 
 
 def relink_libomp(env: Path):
@@ -208,7 +220,7 @@ def in_env(env: Path) -> dict:
 # ---- long commands in the background
 
 
-LONG = ("prep", "train", "batch")
+LONG = ("prep", "train", "batch", "errors")
 
 
 def write_json(path: Path, obj: dict):
@@ -246,9 +258,12 @@ def job_state(where: Path, command: str):
     return j
 
 
-def start_background(a, where: Path):
-    """Start this same command again with --foreground, detached from the caller (own session, output to a log), and
-    return at once. Training outlives the 10-minute limit of an agent's shell tool, which would otherwise kill it."""
+def start_background(a, where: Path, argv=None, held=None):
+    """Start this same command (or `argv`, a tsf command line) again with --foreground, detached from the caller (own
+    session, output to a log), and return at once. Training outlives the 10-minute limit of an agent's shell tool,
+    which would otherwise kill it. A job that takes the task lock (LOCKED) starts holding it: `held` (the caller's
+    own, still held) or taken here, and handed to the job (task_lock), so no other command gets in between."""
+    argv = argv or sys.argv[1:]
     j = job_state(where, a.command)
     if j and j["state"] == "running":
         raise Failed(f"`tsf {a.command}` is already running here (pid {j.get('pid')}, since {j['started']}); "
@@ -262,14 +277,22 @@ def start_background(a, where: Path):
         t = task(a.dir)  # not a task folder: say so now, not in a log
         if a.command == "train" and not (prep_written(t) and (t / "data/task.json").exists()):
             raise Failed(f"{t}: data/ is not built yet: run `tsf prep {a.dir}` first")  # a check of 0 s, not a job
+    if a.command in LOCKED and held is None:
+        with task_lock(where, a.command) as lk:
+            return start_background(a, where, argv, lk)
+    if held:
+        name(held, a.command)
     (where / ".tsf").mkdir(exist_ok=True)
     log, jf = where / ".tsf" / f"{a.command}.log", job_file(where, a.command)
-    write_json(jf, {"command": " ".join(["tsf", *sys.argv[1:]]), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+    write_json(jf, {"command": " ".join(["tsf", *argv]), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "log": str(log)})  # before the start: the run adds its exit to this file
-    cmd = [sys.executable, "-m", "tsfactory.cli", *sys.argv[1:], "--foreground"]
+    cmd = [sys.executable, "-m", "tsfactory.cli", *argv, "--foreground"]
     with open(log, "w") as out:
+        lock = {"pass_fds": (held.fileno(),)} if held else {}
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=os.getcwd(),
-                             start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1", "TSF_JOB": str(jf)})
+                             start_new_session=True, **lock, env={
+                                 **os.environ, "PYTHONUNBUFFERED": "1", "TSF_JOB": str(jf),
+                                 **({LOCK_FD: str(held.fileno())} if held else {})})
     write_json(jf, {**json.loads(jf.read_text()), "pid": p.pid})
     print(f"`tsf {a.command}` runs in the background (pid {p.pid}); it takes minutes to hours.\n"
           f"log: {log}\nfollow: tsf status {a.dir}")
@@ -292,9 +315,27 @@ def stop_with_children(signum, _frame):
     """`kill <pid>` of a run (the pid `tsf status` shows) stops what it started too: the zero run's model training, the
     AutoHelix runs and their agents would go on without it. They get the same signal, and those still there 10 s later
     are killed. The run ends as a killed process does (no exit recorded: `tsf status` says STOPPED)."""
+    stop_children(signum)
+    os._exit(128 + signum)
+
+
+STOPS = (signal.SIGTERM, signal.SIGHUP)  # `kill`; the terminal of a --foreground run closed
+
+
+def on_stops(handler) -> dict:
+    """`handler` for the STOPS; a hang-up that is ignored (`nohup tsf ... --foreground`) stays ignored. Returns the
+    handlers before, to put back."""
+    return {s: signal.signal(s, handler) for s in STOPS
+            if not (s == signal.SIGHUP and signal.getsignal(s) == signal.SIG_IGN)}
+
+
+def stop_children(signum):
+    """What this process started gets SIGTERM (a plain stop, whatever stopped this one); those still there 10 s later
+    are killed."""
     kids = descendants(os.getpid())
-    print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
-    for sig, wait in ((signum, 10), (signal.SIGKILL, 0)):
+    with contextlib.suppress(OSError):  # SIGHUP: the terminal may be gone
+        print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 0)):
         kids = [p for p in kids if alive(p)]
         for p in kids:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -305,7 +346,6 @@ def stop_with_children(signum, _frame):
                 while os.waitpid(-1, os.WNOHANG)[0]:  # our own children: reaped, so that they count as gone
                     pass
             time.sleep(0.1)
-    os._exit(128 + signum)
 
 
 def job_line(where: Path, command: str):
@@ -368,10 +408,11 @@ def agents_for(t: Path, role: str) -> dict:
     return out
 
 
-def set_agent(t: Path, role: str) -> bool:
-    """autohelix/ROLE/config.yaml's agent model and effort set from settings.yaml `agents` (the rest of the file as
-    it was); True if it changed. Without the config: False."""
-    c = t / "autohelix" / role / "config.yaml"
+def set_agent(t: Path, config: str, role: str | None = None) -> bool:
+    """autohelix/CONFIG/config.yaml's agent model and effort set from settings.yaml `agents` for ROLE (default: the
+    config's name; the error analysts' configs, one per champion, share one role); the rest of the file as it was.
+    True if it changed. Without the config: False."""
+    c = t / "autohelix" / config / "config.yaml"
     if not c.exists():
         return False
     lines = c.read_text().splitlines(keepends=True)
@@ -381,7 +422,7 @@ def set_agent(t: Path, role: str) -> bool:
     j = next((k for k in range(i, len(lines)) if not lines[k].startswith("  ")), len(lines))
     block = [ln for ln in lines[i:j] if not ln.startswith(tuple(f"  {k}:" for k in AGENT_KEYS))]
     at = next((k + 1 for k, ln in enumerate(block) if ln.startswith("  cli:")), 0)
-    block[at:at] = [f"  {k}: {v}\n" for k, v in agents_for(t, role).items()]
+    block[at:at] = [f"  {k}: {v}\n" for k, v in agents_for(t, role or config).items()]
     new = "".join(lines[:i] + block + lines[j:])
     if new == c.read_text():
         return False
@@ -414,12 +455,14 @@ def prep_written(t: Path) -> bool:
     return STUB not in (t / "prep.py").read_text()
 
 
-def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None, lock=None, run=None) -> int:
+def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=None, lock=None, run=None, role=None,
+                  no_report=False) -> int:
     """One AutoHelix run of autohelix/CONFIG; it lands its accepted code on the checked-out branch (--land auto).
     Watched: once an iteration's agent is refused its tools, the run is asked to stop after that iteration (the rest
     would be refused too and cost money for nothing); it then counts as failed. With `lock` (held by whoever commits
     to the task while runs go on), the run starts under it: AutoHelix refuses a checkout with staged files, so the
-    lock is held until the run's folder exists (made after that check). `run` (a dict) gets the run's folder."""
+    lock is held until the run's folder exists (made after that check). `run` (a dict) gets the run's folder. `role`:
+    settings.yaml agents' entry (default: the config's name). no_report: no AutoHelix run summary (an agent's cost)."""
     n = a.iterations
     if n is None and not (a.time or a.cost):  # no stop given: the default count; with --time or --cost only, no count
         n = 3 if config == "prep" else DEFAULT_ITERATIONS
@@ -428,6 +471,7 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
         n = MIN_ITERATIONS
     cmd = [env / "bin/autohelix", "run", config, "--why", f"tsf {a.command}"] + (["-n", n] if n is not None else [])
     cmd += ["--land", "manual"] if land_manual else []
+    cmd += ["--no-report"] if no_report else []
     cmd += ["--time", a.time] if a.time else []
     cmd += ["--cost", a.cost] if a.cost else []
     runs = t / ".autohelix/runs"
@@ -436,7 +480,7 @@ def autohelix_run(t: Path, env: Path, config: str, a, land_manual=False, log=Non
         return next(iter(set(runs.glob("[!.]*")) - before), None)
 
     with lock or contextlib.nullcontext():
-        if set_agent(t, config):  # settings.yaml agents changed since the config was written
+        if set_agent(t, config, role):  # settings.yaml agents changed since the config was written
             commit(t, f"{config}: agent from settings.yaml agents", f"autohelix/{config}", "settings.yaml")
         before = set(runs.glob("[!.]*"))
         p = subprocess.Popen([str(c) for c in cmd], cwd=t, env=in_env(env), stdout=log, stderr=log)
@@ -687,6 +731,11 @@ def make_task(t: Path, a):
 
 def cmd_prep(a):
     t, env = task(a.dir), ensure_env()
+    with task_lock(t, "prep"):  # it commits: not while another command changes the task
+        prep(t, env, a)
+
+
+def prep(t: Path, env: Path, a):
     migrate_agents(t)
     if a.request and not a.redo:
         sys.exit("-m goes with --redo: the answers are for a new prep run")
@@ -715,7 +764,13 @@ def cmd_custom_baseline(a):
     earlier task folder (its champion/ and kit/, run by kit's custom_forecast.py; source.json for the reproduction
     check in the zero run). Kept only if it forecasts one validation window; committed. The next `tsf train` scores it
     in the zero run, blends it in the pool and starts its branch, custom-baseline-branch, from a copy of it."""
-    t, src = task(a.dir), Path(a.src).resolve()
+    t = task(a.dir)
+    with task_lock(t, "custom-baseline"):  # it commits: not while another command changes the task
+        custom_baseline(t, a)
+
+
+def custom_baseline(t: Path, a):
+    src = Path(a.src).resolve()
     if not (t / "data/task.json").exists():
         raise Failed(f"{t}: no data/ yet: run `tsf prep` first (the custom baseline is checked on a validation window)")
     if "--custom" not in (t / KIT / "zero_run.py").read_text():
@@ -776,16 +831,76 @@ def cmd_train(a):
     sys.exit(1 if failed else 0)
 
 
+TASK_LOCK = ".tsf/train.lock"  # one command that changes the task at a time (task_lock; its name: kept from before)
+
+
+@contextlib.contextmanager
+def task_lock(t: Path, command: str):
+    """Held while `command` changes the task (its git included); another one refuses, naming who holds it. A job
+    start_background started gets the lock already held (TSF_LOCK_FD): it takes that one over, so the task is never
+    free between the start and the job's own step. Yields the lock file (start_background hands it on)."""
+    (t / ".tsf").mkdir(exist_ok=True)
+    fd = handed(t)
+    with os.fdopen(fd, "a+") if fd is not None else open(t / TASK_LOCK, "a+") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lk.seek(0)
+            who = (lk.read().split() or ["train"])[0]  # a lock of a tsf before this one: only train took it
+            raise Failed(f"`tsf {who}` is already running in {t}; follow it with `tsf status {t}`, then run "
+                         f"`tsf {command}` again") from None
+        name(lk, command)
+        from tsfactory import errors
+        errors.died(t)  # an error analysis that died half way: put back before this command commits anything
+        yield lk
+
+
+def handed(t: Path):
+    """The lock start_background handed to this job (TSF_LOCK_FD), if it is this task's lock file; kept from the job's
+    own children. None otherwise (a stale or foreign value is left alone)."""
+    fd = os.environ.pop(LOCK_FD, "")
+    if not fd.isdigit():
+        return None
+    try:
+        same = os.path.samestat(os.fstat(int(fd)), os.stat(t / TASK_LOCK))
+    except OSError:
+        return None
+    if same:
+        os.set_inheritable(int(fd), False)
+    return int(fd) if same else None
+
+
+LOCK_FD = "TSF_LOCK_FD"
+LOCKED = ("prep", "train", "errors")  # the background jobs that take the task lock: started holding it
+
+
+def name(lk, command: str):
+    """The task lock's holder, as a refusal names it, and its pid (`tsf status` sees from it whether it still runs)."""
+    lk.truncate(0)
+    lk.write(f"{command} {os.getpid()}\n")
+    lk.flush()
+
+
+def holder(t: Path):
+    """The pid of the task lock's holder if it still runs, read without taking the lock (a look must not refuse a
+    command that starts at that moment); None when none does."""
+    f = t / TASK_LOCK
+    words = f.read_text().split() if f.exists() else []
+    pid = int(words[1]) if len(words) > 1 and words[1].isdigit() else None
+    return pid if pid and alive(pid) else None  # ponytail: a reused pid reads as running; flock it if that bites
+
+
+def lock_free(t: Path, command: str):
+    """Refuses (Failed) now if another command holds the task, before a background job is started for `command`."""
+    with task_lock(t, command):
+        pass
+
+
 def train(t: Path, env: Path, a) -> list:
     """Zero run of each family not run yet and one AutoHelix run per family, each starting once its zero run is done;
     returns the families whose run failed. One train at a time per task, in the background or not."""
     print(f"tsf {skill.release()}", flush=True)  # the version in the run's log: what a result was made with
-    (t / ".tsf").mkdir(exist_ok=True)
-    with open(t / ".tsf" / "train.lock", "w") as lk:
-        try:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Failed(f"`tsf train` is already running in {t}; follow it with `tsf status {t}`") from None
+    with task_lock(t, "train"):
         return train_locked(t, env, a)
 
 
@@ -1096,16 +1211,28 @@ def cmd_batch(a):
             rows.append((name, "skipped: not prepared (tsf prep)"))
             continue
         print(f"\n=== {name}", flush=True)
+        note = ""
         try:
             failed = train(t, env, a)
-            report(t)
+            try:
+                with task_lock(t, "report"):  # a `tsf errors` started earlier on this task may hold it
+                    report(t)
+            except NotAccepted:
+                note = errors_after_report(t, a)
+                raise
+            note = errors_after_report(t, a)
             s = json.loads((t / "champion/score.json").read_text())
             rows.append((name, f"{s['metric']} {s['valid_score']} ({s['family']})"
-                         + (f"; failed branches: {', '.join(failed)}" if failed else "")))
+                         + (f"; failed branches: {', '.join(failed)}" if failed else "") + f"; {one_cell(note)}"))
         except (Failed, SystemExit) as e:
-            rows.append((name, f"FAILED: {e}"))
+            rows.append((name, f"FAILED: {e}" + (f"; {one_cell(note)}" if note else "")))
     print("\n| task | result |\n|---|---|\n" + "\n".join(f"| {n} | {r} |" for n, r in rows))
     sys.exit(1 if any(r.startswith("FAILED") for _, r in rows) else 0)
+
+
+def one_cell(text: str) -> str:
+    """Text as one Markdown table cell: one line, no column bars."""
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 # ---- reading the results
@@ -1251,7 +1378,23 @@ def cmd_status(a):
     if bases := baselines(families(t)):
         name = min(bases, key=bases.get)
         print(f"  best simple baseline (a bar; the champion only when nothing beats it): {name} {bases[name]}")
+    if stale := stale_analysis(t):
+        print(stale)
     print("live view of the runs: `autohelix view` in the task folder (from the shared environment)")
+
+
+def stale_analysis(t: Path):
+    """RESULT.md's "running" line of the error analysis, left by a step that died without putting the task back
+    (kill -9, out of memory, a restart): its lock died with it. None when it runs, or when the line is not that."""
+    from tsfactory import errors
+
+    lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
+    if not (lines and lines[-1].startswith(f"{errors.LINE_START} running")):
+        return None
+    if holder(t):
+        return None
+    return (f"error analysis: RESULT.md says it is running, but no tsf command holds the task: it stopped without "
+            f"putting the task back (kill -9, out of memory, a restart); run `tsf errors {t}` again")
 
 
 def known_lines(t: Path) -> list:
@@ -1296,7 +1439,47 @@ def plan_of(results) -> tuple | None:
 
 
 def cmd_report(a):
-    print(report(task(a.dir)))
+    t = task(a.dir)
+    with task_lock(t, "report") as lk:  # held until the analysis's job has it (errors_after_report)
+        try:
+            print(report(t))
+        except NotAccepted:  # the error analysis runs then too: where the models err matters most
+            errors_after_report(t, a, lk)
+            raise
+        errors_after_report(t, a, lk)
+
+
+def errors_after_report(t: Path, a, held=None):
+    """The error-analysis step after `tsf report` (errors.run): in the background (it takes as long as its agents), or
+    here with --foreground (`tsf batch` runs it here too). A failed step does not change the report's result. Returns
+    how it went, in a few words (tsf batch's table)."""
+    from tsfactory import errors
+
+    try:
+        if errors.plan(t) is None:  # switched off; or why not (Failed), here before the background
+            return "error analysis: switched off"
+        parallel = getattr(a, "parallel", False)
+        if getattr(a, "foreground", True):
+            if held:  # the report's lock: the step takes its own
+                fcntl.flock(held, fcntl.LOCK_UN)
+            got = {}
+            errors.run(t, ensure_env(), parallel=parallel, out=got)
+            return f"error analysis: {got['analysed']} of {got['champions']} champions analysed"
+        start_background(argparse.Namespace(command="errors", dir=a.dir), t,
+                         ["errors", a.dir] + (["--parallel"] if parallel else []), held)
+        return f"error analysis: in the background (`tsf status {a.dir}`)"
+    except Failed as e:
+        print(f"tsf errors: {e}", file=sys.stderr, flush=True)
+        return f"error analysis failed ({e})"
+    except Exception as e:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
+        print(f"tsf errors failed on {t}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        return f"error analysis failed (a bug, see above: {type(e).__name__}: {e})"
+
+
+def cmd_errors(a):
+    from tsfactory import errors
+
+    errors.run(task(a.dir), ensure_env(), parallel=a.parallel)
 
 
 def classes(v) -> set:
@@ -1378,6 +1561,9 @@ def report(t: Path) -> str:
     """RESULT.md and champion/. The champion is the result with the lowest score; it is accepted only if it beats the
     best simple baseline and the custom baseline (when there is one). Otherwise nothing better was found: champion/ is
     the better of those two (so `tsf forecast` delivers it), and the report says so and fails."""
+    from tsfactory import errors
+
+    errors.died(t)  # an error analysis that died half way: its files back before the report writes anything
     rows = families(t)
     scored = [r for r in rows if r["score"] is not None]
     if not scored:
@@ -1520,7 +1706,7 @@ def report(t: Path) -> str:
     if not beats:
         print(out)
         what = "the custom baseline" if bar is cb else f"the best simple baseline ({base_name})"
-        raise Failed(f"no result beats {what}; champion/ is it; see {t / 'RESULT.md'}")
+        raise NotAccepted(f"no result beats {what}; champion/ is it; see {t / 'RESULT.md'}")
     return out
 
 
@@ -1632,8 +1818,17 @@ def main():
                                 "the better validation score wins) [auto] (kept for the task)")
             p.add_argument("--parallel", action="store_true",
                            help="the family branches at once instead of one after another (each may take --cores)")
-    for name in ("status", "report", "reproduce"):
+    for name in ("status", "reproduce"):
         sub.add_parser(name).add_argument("dir")
+    for name, hlp in (("report", "RESULT.md and champion/, then the error analysis (`tsf errors`) in the background"),
+                      ("errors", "error analysis of the champions (errors/ERRORS.md); also run by `tsf report`")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("dir")
+        p.add_argument("--parallel", action="store_true",
+                       help="the champions' analysts at once instead of one after another, as in tsf train")
+        p.add_argument("--foreground", action="store_true",
+                       help="stay attached to the terminal" + (" until the error analysis ends" if name == "report"
+                                                                else " (default: in the background, see `tsf status`)"))
     p = sub.add_parser("custom-baseline", help="an existing solution as the bar to beat, and a branch that improves it")
     p.add_argument("dir")
     p.add_argument("src", help="a folder whose forecast.py follows the free branch's contract (`python forecast.py "
@@ -1655,17 +1850,26 @@ def main():
         skill.cmd_skill(a)
         return
     if a.command == "setup":
+        from tsfactory import errors
+
         print(ensure_env())
+        try:
+            print(errors.skill_dir())
+        except Failed as e:  # github.com out of reach, say: a message, not a traceback
+            sys.exit(f"tsf: {e}")
         if sandbox_tools():
             print(sandbox_tools(), file=sys.stderr)
         return
     job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
     code = 0
     if a.command in LONG and getattr(a, "foreground", False):
-        signal.signal(signal.SIGTERM, stop_with_children)
+        on_stops(stop_with_children)
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)
+        if a.command == "errors" and not a.foreground:  # nothing to analyse: said here, not in a background log
+            from tsfactory import errors
+            errors.plan(task(a.dir))
         if a.command in LONG and not a.foreground:
             start_background(a, Path(a.dir).resolve())
         else:

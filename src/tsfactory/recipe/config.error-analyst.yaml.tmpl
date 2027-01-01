@@ -1,0 +1,41 @@
+goal: |
+  Error analysis of one champion of this forecasting task: {champion} ({where}), {metric} {score} on the
+  validation windows (lower is better). Where and why is it wrong, and what could the model be given that it lacks?
+  Your brief is the skill's own stage brief below (forecast-error-analysis, the pinned version), filled in for this
+  task. Its folders are here: the stage folder and `task/` are this task folder (REQUEST.md, PREP.md, data/, kit/);
+  `inputs/champion.valid.pool.csv` is errors/{name}/pool.csv; `inputs/champion.valid.json` is the score above;
+  `skill/` is kit/forecast-error-analysis/; `analysis/` is errors/{name}/, the only folder you may write.
+
+  ----- the skill's brief (docs/stage/ANALYST.md) -----
+{brief}
+  ----- end of the brief -----
+
+  What this task adds to the brief
+  - Step 1 is done: errors/{name}/fea/ (report.md, report.json, worst_points.csv) is the skill's report on the pool,
+    run with the history (errors/history_long.csv: the task's history in the pool's long form, id, target,
+    timestamp, actual) and its stated score reproduced. Rerun the script (`python -I <script> ...`) only if you need
+    other options, and write its output only under errors/{name}/.
+  - The champion's code: {code}.
+  - zones.csv columns at least: zone (a short upper-case name, used in the form ids), condition, idea, direction,
+    share_rows, share_scaled_err, lift, n_windows (shares as fractions, 0.29 for 29%); more columns are welcome. The
+    two null forms' zone is "NULL". not_checked_on is a field of the form (dates, or null).
+  - After your turn a check (code) reads these files: if it fails, you get its text and one more turn to fix them.
+  - Your shell runs no model (it cannot open forecast.py, validate.py and the like) and cannot read the other
+    champions' folders in errors/. Do not install packages: the environment is prebuilt. Put multi-statement Python
+    in a file and run one command per shell call (no `;` or `&&` chains): your commands run in a sandbox that asks
+    approval for compound commands, and nobody answers.
+
+scope:
+  editable: [errors/{name}/]
+
+observe:
+  - name: check
+    command: python "$AUTOHELIX_EXPERIMENT/check.py" analysis errors/{name}
+
+stop:
+  - python "$AUTOHELIX_EXPERIMENT/check.py" analysis errors/{name} --stop
+
+agent:
+  cli: {agent}
+  timeout: {agent_timeout}
+{extra_args}

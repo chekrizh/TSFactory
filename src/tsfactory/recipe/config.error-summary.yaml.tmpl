@@ -1,0 +1,34 @@
+goal: |
+  Arrange the error analyses of this forecasting task's champions into one summary: which errors they share and which
+  are their own. Each champion was analysed alone; its files are errors/<champion>/ (ANALYSIS.md, zones.csv,
+  forms.json, fea/report.md). The champions: {champions}.
+  You arrange, you do not analyse again: recompute nothing, change no number, add no zone. Read every champion's
+  zones.csv and ANALYSIS.md, then write errors/summary.json:
+    {"common": [{"name": "<short name of the shared error, e.g. paydays>",
+                 "seen": "<one line: what is seen, in the analysts' words>",
+                 "zones": [{"champion": "<champion>", "zone": "<its zone name in its zones.csv>",
+                            "nuance": "<one line: how this champion's version of it differs, or empty>"}]}],
+     "own": {"<champion>": [{"zone": "<zone name>", "seen": "<one line: what is seen>"}]}}
+  A common error groups the zones of different champions that are the same error (the same condition and mechanism,
+  whatever their names); with one champion analysed, all its zones are common errors. Every zone of every champion
+  goes exactly once: in a common error with that champion, or in that champion's "own" list. Order the common errors by
+  their largest share of the error (share_scaled_err). The tables, numbers and hypotheses of errors/ERRORS.md are built
+  by code from summary.json and the analysts' files, so write only summary.json.
+  After your turn a check (code) reads it: if it fails, you get its text and one more turn to fix it.
+  Run no model. Put multi-statement Python in a file and run one command per shell call (no `;` or `&&` chains): your
+  commands run in a sandbox that asks approval for compound commands, and nobody answers.
+
+scope:
+  editable: [errors/summary.json]
+
+observe:
+  - name: check
+    command: python "$AUTOHELIX_EXPERIMENT/check.py" summary errors {names}
+
+stop:
+  - python "$AUTOHELIX_EXPERIMENT/check.py" summary errors {names}
+
+agent:
+  cli: {agent}
+  timeout: {agent_timeout}
+{extra_args}
