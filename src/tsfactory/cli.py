@@ -322,6 +322,13 @@ def stop_with_children(signum, _frame):
 STOPS = (signal.SIGTERM, signal.SIGHUP)  # `kill`; the terminal of a --foreground run closed
 
 
+def on_stops(handler) -> dict:
+    """`handler` for the STOPS; a hang-up that is ignored (`nohup tsf ... --foreground`) stays ignored. Returns the
+    handlers before, to put back."""
+    return {s: signal.signal(s, handler) for s in STOPS
+            if not (s == signal.SIGHUP and signal.getsignal(s) == signal.SIG_IGN)}
+
+
 def stop_children(signum):
     """What this process started gets SIGTERM (a plain stop, whatever stopped this one); those still there 10 s later
     are killed."""
@@ -1834,8 +1841,7 @@ def main():
     job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
     code = 0
     if a.command in LONG and getattr(a, "foreground", False):
-        for s in STOPS:
-            signal.signal(s, stop_with_children)
+        on_stops(stop_with_children)
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)

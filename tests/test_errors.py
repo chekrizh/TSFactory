@@ -1369,3 +1369,24 @@ def test_a_copy_without_tsf_still_knows_where_the_dead_step_began(tmp_path, monk
     errors.shutil.rmtree(t / ".tsf")  # not in git: a copy or clone of the task has none
     errors.died(t)
     assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
+
+
+def test_nohup_still_keeps_a_foreground_run_alive_when_the_terminal_closes(tmp_path, monkeypatch):
+    S = cli.signal
+    old = {s: S.getsignal(s) for s in (S.SIGTERM, S.SIGHUP)}
+    S.signal(S.SIGHUP, S.SIG_IGN)  # as nohup starts it
+    try:
+        got = {}
+        monkeypatch.setattr(sys, "argv", ["tsf", "train", "x", "--foreground"])
+        monkeypatch.setattr(cli, "sandbox_tools", lambda: None)
+        monkeypatch.setattr(cli, "cmd_train", lambda a: got.update(main=S.getsignal(S.SIGHUP)))
+        cli.main()
+        t = finished(tmp_path)
+        stand_ins(monkeypatch, t)
+        monkeypatch.setattr(errors, "render", lambda *a, **k: got.update(step=S.getsignal(S.SIGHUP)) or "")
+        with contextlib.suppress(Exception):
+            errors.run(t, None)
+        assert got == {"main": S.SIG_IGN, "step": S.SIG_IGN}
+    finally:
+        for s, h in old.items():
+            S.signal(s, h)

@@ -929,7 +929,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
             os._exit(128 + signum)
 
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
-        prev = {s: signal.signal(s, stop) for s in cli.STOPS} if main else {}
+        prev = cli.on_stops(stop) if main else {}
         try:
             work(t, env, chs, skill, parallel)
         except BaseException as e:
