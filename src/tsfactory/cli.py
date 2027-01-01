@@ -1162,22 +1162,28 @@ def cmd_batch(a):
             rows.append((name, "skipped: not prepared (tsf prep)"))
             continue
         print(f"\n=== {name}", flush=True)
+        note = ""
         try:
             failed = train(t, env, a)
             try:
                 with task_lock(t, "report"):  # a `tsf errors` started earlier on this task may hold it
                     report(t)
             except NotAccepted:
-                errors_after_report(t, a)
+                note = errors_after_report(t, a)
                 raise
-            errors_after_report(t, a)
+            note = errors_after_report(t, a)
             s = json.loads((t / "champion/score.json").read_text())
             rows.append((name, f"{s['metric']} {s['valid_score']} ({s['family']})"
-                         + (f"; failed branches: {', '.join(failed)}" if failed else "")))
+                         + (f"; failed branches: {', '.join(failed)}" if failed else "") + f"; {one_cell(note)}"))
         except (Failed, SystemExit) as e:
-            rows.append((name, f"FAILED: {e}"))
+            rows.append((name, f"FAILED: {e}" + (f"; {one_cell(note)}" if note else "")))
     print("\n| task | result |\n|---|---|\n" + "\n".join(f"| {n} | {r} |" for n, r in rows))
     sys.exit(1 if any(r.startswith("FAILED") for _, r in rows) else 0)
+
+
+def one_cell(text: str) -> str:
+    """Text as one Markdown table cell: one line, no column bars."""
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 # ---- reading the results
@@ -1399,24 +1405,30 @@ def cmd_report(a):
 
 def errors_after_report(t: Path, a, held=None):
     """The error-analysis step after `tsf report` (errors.run): in the background (it takes as long as its agents), or
-    here with --foreground (`tsf batch` runs it here too). A failed step does not change the report's result."""
+    here with --foreground (`tsf batch` runs it here too). A failed step does not change the report's result. Returns
+    how it went, in a few words (tsf batch's table)."""
     from tsfactory import errors
 
     try:
         if errors.plan(t) is None:  # switched off; or why not (Failed), here before the background
-            return
+            return "error analysis: switched off"
         parallel = getattr(a, "parallel", False)
         if getattr(a, "foreground", True):
             if held:  # the report's lock: the step takes its own
                 fcntl.flock(held, fcntl.LOCK_UN)
             errors.run(t, ensure_env(), parallel=parallel)
-        else:
-            start_background(argparse.Namespace(command="errors", dir=a.dir), t,
-                             ["errors", a.dir] + (["--parallel"] if parallel else []), held)
+            head = next((x for x in (t / "errors/ERRORS.md").read_text().splitlines()
+                         if x.startswith("Champions analysed: ")), "")
+            return f"error analysis: {head.removeprefix('Champions analysed: ').split(',')[0]} champions analysed"
+        start_background(argparse.Namespace(command="errors", dir=a.dir), t,
+                         ["errors", a.dir] + (["--parallel"] if parallel else []), held)
+        return f"error analysis: in the background (`tsf status {a.dir}`)"
     except Failed as e:
         print(f"tsf errors: {e}", file=sys.stderr, flush=True)
-    except Exception:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
+        return f"error analysis failed ({e})"
+    except Exception as e:  # noqa: BLE001 -- a bug in the step: shown in full, and the report (and tsf batch) go on
         print(f"tsf errors failed on {t}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        return f"error analysis failed (a bug, see above: {type(e).__name__}: {e})"
 
 
 def cmd_errors(a):

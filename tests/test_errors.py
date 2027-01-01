@@ -980,7 +980,7 @@ def test_batch_reports_under_the_task_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "task_lock", lock)
     monkeypatch.setattr(cli, "train", lambda *a: [])
-    monkeypatch.setattr(cli, "errors_after_report", lambda *a: None)
+    monkeypatch.setattr(cli, "errors_after_report", lambda *a: "error analysis: x")
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
     (t / "RESULT.md").unlink()
     (t / "champion/score.json").unlink()  # not reported yet: batch trains and reports it
@@ -1185,3 +1185,29 @@ def test_a_step_that_died_half_way_is_put_back_by_the_next_one(tmp_path, monkeyp
     assert {f: (t / "kit" / f).read_bytes() for f in errors.GUARDED} == was
     assert (t / "RESULT.md").read_text().startswith(result.rstrip("\n").rsplit("\nError analysis:", 1)[0])
     assert "running" not in (t / "RESULT.md").read_text().splitlines()[-1]
+
+
+@pytest.mark.parametrize("outcome, want", [
+    ("accepted", "error analysis: 2 of 2 champions analysed"),
+    ("failed", "error analysis failed (no skill here)"),
+    ("bug", "error analysis failed (a bug, see above: ValueError: a bug)"),
+    ("off", "error analysis: switched off")])
+def test_batch_shows_the_error_analysis_in_its_table(tmp_path, monkeypatch, capsys, outcome, want):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    monkeypatch.setattr(cli, "train", lambda *a: [])
+    monkeypatch.setattr(cli, "report", lambda t_: "reported")
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    if outcome == "failed":
+        monkeypatch.setattr(errors, "skill_dir", lambda: (_ for _ in ()).throw(cli.Failed("no skill here")))
+    if outcome == "bug":
+        monkeypatch.setattr(errors, "context", lambda *a: (_ for _ in ()).throw(ValueError("a bug")))
+    if outcome == "off":
+        (t / "settings.yaml").write_text("error_analysis: false\n")
+        cli.commit(t, "off", "settings.yaml")
+    (t / "champion/score.json").rename(t / "score.json")
+    monkeypatch.setattr(cli, "report", lambda t_: (t / "score.json").rename(t / "champion/score.json"))
+    with contextlib.suppress(SystemExit):
+        cli.cmd_batch(argparse.Namespace(dir=str(tmp_path), foreground=True, parallel=False))
+    row = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("| t |"))
+    assert want in row, row
