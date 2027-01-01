@@ -116,3 +116,22 @@ def test_a_stopped_try_is_told_what_it_used(tmp_path):
     cpu = float(text.split("used ")[1].split("s of CPU")[0])
     assert cpu < 5, text  # sleeping: no CPU, the sign of a stuck try
     s.p.stdin.close()
+
+
+def test_a_try_keeps_the_persons_cache_switches(tmp_path):
+    t = task(tmp_path)
+    names = ("TSF_MEMBER_CACHE", "TSF_MEMBER_CACHE_VERIFY", "TSF_CACHE_GB", "TSF_CACHE_FREE_GB", "TSF_BACKEND_CACHE",
+             "TSF_BACKEND_KEEP")
+    (t / "kit/validate.py").write_text(f"import os\nprint('cache', [os.environ.get(k) for k in {names!r}], flush=True)\n"
+                                       "print('5 inner windows, MASE 0.5000', flush=True)\n")
+    values = ["off", "1", "7", "0", "off", "2"]
+    old = {k: os.environ.get(k) for k in names}
+    os.environ.update(dict(zip(names, values)))
+    try:
+        s = Server(t)
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    text, err = s.call(recipe="recipes/trees.yaml", deadline_s=120)
+    assert not err and f"cache {values!r}" in text, text
+    s.p.stdin.close()

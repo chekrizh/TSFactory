@@ -24,6 +24,10 @@ Versions are git tags `vX.Y.Z`; the same number is in `pyproject.toml`.
   zero-run refusals are checked before an entry is used; a member naming an existing path is not cached; an entry is
   written once. `tsf reproduce` and the zero run's timed context probes never read it, and the first window computes
   when its peak memory sets the windows at once. Forecasts are byte-identical with the cache cold, warm and off.
+  Cores are in the key (thread counts can move a fit's last digits): with windows run at once, the one-window gate
+  (all cores) and the check windows (a share each) find each other's entries only under a fixed
+  `TSF_PARALLEL_WINDOWS=1`. The agents' tries keep the person's cache switches, and the agents' sandbox is denied the
+  cache folder wherever it is.
 
 ## 0.11.12 — AutoARIMA with copied known columns (2026-12-31)
 

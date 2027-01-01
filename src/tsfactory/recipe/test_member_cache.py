@@ -188,14 +188,23 @@ def test_a_member_naming_a_file_is_not_cached(tmp_path, monkeypatch):
 
 def validate(d, cache, **env):
     from test_validate_windows import first_days
-    os.environ.update({"TSF_MEMBER_CACHE": str(cache), **env})
+    env = {"TSF_MEMBER_CACHE": str(cache), **env}
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
     try:
         out = []
         first_days(d, cuts=3, out=out)
         return out[0]
-    finally:
-        for k in ["TSF_MEMBER_CACHE", *env]:
-            os.environ.pop(k, None)
+    finally:  # as it was: popping TSF_MEMBER_CACHE would hand later tests the person's own cache
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def test_the_validate_helper_leaves_the_cache_switch_as_it_was(tmp_path):
+    assert os.environ.get("TSF_MEMBER_CACHE") == "off"  # conftest.py
+    (tmp_path / "t").mkdir()
+    validate(tmp_path / "t", tmp_path / "c", TSF_PARALLEL_WINDOWS="1")
+    assert os.environ.get("TSF_MEMBER_CACHE") == "off"
 
 
 def test_validate_reuses_members_across_checks_but_not_for_reproduce(tmp_path):

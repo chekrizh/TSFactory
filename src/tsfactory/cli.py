@@ -143,6 +143,15 @@ def autohelix_spec() -> str:
     return os.environ.get("AUTOHELIX_SPEC") or (PKG / "AUTOHELIX_VERSION").read_text().split()[0]
 
 
+def member_cache_dir() -> Path | None:
+    """The member forecast cache that kit/validate.py keeps (<tsf home>/cache/members, TSF_MEMBER_CACHE; None: off)."""
+    named = os.environ.get("TSF_MEMBER_CACHE")
+    if named == "off":
+        return None
+    root = os.environ.get("TSF_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsfactory"
+    return Path(named) if named else Path(root) / "cache" / "members"
+
+
 def env_dir() -> Path:
     """One environment per lock + AutoHelix version: an upgrade that changes them builds a new one, tasks keep theirs."""
     key = hashlib.sha256(lock().read_bytes() + OVERRIDES.read_bytes() + autohelix_spec().encode()).hexdigest()[:12]
@@ -566,7 +575,8 @@ def sandbox_settings(task: Path) -> dict:
                         "network": {"allowedDomains": ["*"]},
                         # the shell reads the working copy (the current folder), the shared environment and the model
                         # caches; nothing else in the home folder, and no credentials anywhere
-                        "filesystem": {"denyRead": ["~/"], "allowRead": [str(copies(task)), *reads]},
+                        # + the member cache wherever it is: its forecasts on the check windows are not the agent's to see
+                        "filesystem": {"denyRead": ["~/", *[str(p) for p in [member_cache_dir()] if p]], "allowRead": [str(copies(task)), *reads]},
                         "credentials": {"files": [{"path": f, "mode": "deny"} for f in SECRET_FILES],
                                         "envVars": [{"name": v, "mode": "deny"} for v in SECRET_VARS]}},
             "permissions": {"allow": ["Read", "Glob", "Grep", "Edit(./**)", copy, draft,  # Edit covers Write

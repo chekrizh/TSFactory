@@ -110,7 +110,9 @@ Options of `tsf train` (and `tsf batch`); the model choices are kept in the task
   are not refitted. An entry is found only for the same member, the same recipe sections it reads, the same window
   data, kit, packages, device and cores; `tsf reproduce` never reads it. `TSF_MEMBER_CACHE` names another folder or
   `off`; `TSF_CACHE_GB` (default 20) caps it, the oldest-used entries going first; `TSF_MEMBER_CACHE_VERIFY=1`
-  refits on every hit and stops if the two differ. The agents' sandbox cannot read it.
+  refits on every hit and stops if the two differ. The agents' sandbox cannot read it, wherever it is. The gate (all
+  cores) and the checks (windows at once, a share of the cores each) reuse each other's entries only with
+  `TSF_PARALLEL_WINDOWS=1`.
 - Free branch (on by default): free-par runs beside the family branches (at once with `--parallel`, else after
   them in the same sequence), starting from the best zero-run model of any family; its agent may change anything in
   the task's `free_par/` folder (any installed model, its own features and code, calling the kit or not; no package
