@@ -19,6 +19,7 @@ a finished task errs, and hypotheses about what it lacks, in errors/ERRORS.md an
    built by code from it and the analysts' files: every number is copied, none computed by an agent.
 Then one line in RESULT.md points to errors/ERRORS.md, and errors/ is committed."""
 import argparse
+import contextlib
 import csv
 import datetime
 import fcntl
@@ -876,7 +877,9 @@ def run(t: Path, env: Path, parallel=False) -> bool:
             try:
                 restore(t, start, why, also)
             except Exception as e:  # noqa: BLE001 -- said, so that it does not hide why the step stopped
-                print(f"errors: putting the task back failed too: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                with contextlib.suppress(OSError):  # SIGHUP: the terminal may be gone
+                    print(f"errors: putting the task back failed too: {type(e).__name__}: {e}", file=sys.stderr,
+                          flush=True)
 
         def stop(signum, _frame):
             cli.stop_children(signum)  # the agents and their runs first: nothing commits while it is put back
@@ -889,7 +892,7 @@ def run(t: Path, env: Path, parallel=False) -> bool:
             os._exit(128 + signum)
 
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
-        prev = signal.signal(signal.SIGTERM, stop) if main else None
+        prev = {s: signal.signal(s, stop) for s in cli.STOPS} if main else {}
         try:
             work(t, env, chs, skill, parallel)
         except BaseException as e:
@@ -898,8 +901,8 @@ def run(t: Path, env: Path, parallel=False) -> bool:
                          " ".join(f"{type(e).__name__}: {e}".split()))  # one line; the full text is in the log
             raise
         finally:
-            if main:
-                signal.signal(signal.SIGTERM, prev)
+            for s, h in prev.items():
+                signal.signal(s, h)
     return True
 
 

@@ -319,11 +319,16 @@ def stop_with_children(signum, _frame):
     os._exit(128 + signum)
 
 
+STOPS = (signal.SIGTERM, signal.SIGHUP)  # `kill`; the terminal of a --foreground run closed
+
+
 def stop_children(signum):
-    """What this process started gets `signum`; those still there 10 s later are killed."""
+    """What this process started gets SIGTERM (a plain stop, whatever stopped this one); those still there 10 s later
+    are killed."""
     kids = descendants(os.getpid())
-    print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
-    for sig, wait in ((signum, 10), (signal.SIGKILL, 0)):
+    with contextlib.suppress(OSError):  # SIGHUP: the terminal may be gone
+        print(f"tsf: stopped (signal {signum}); stopping the {len(kids)} process(es) it started", flush=True)
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 0)):
         kids = [p for p in kids if alive(p)]
         for p in kids:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -1826,7 +1831,8 @@ def main():
     job = os.environ.pop("TSF_JOB", None) if getattr(a, "foreground", False) else None
     code = 0
     if a.command in LONG and getattr(a, "foreground", False):
-        signal.signal(signal.SIGTERM, stop_with_children)
+        for s in STOPS:
+            signal.signal(s, stop_with_children)
     try:
         if a.command in LONG and sandbox_tools():  # before going to the background: seen by the caller
             print(sandbox_tools(), file=sys.stderr, flush=True)

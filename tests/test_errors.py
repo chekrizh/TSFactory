@@ -827,7 +827,8 @@ def test_a_forms_own_champion_key_does_not_move_it(tmp_path, monkeypatch):
     assert {h["champion"] for h in hyp} == {"statistical", "trees"}
 
 
-def test_a_stopped_step_puts_everything_back(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sig", [errors.signal.SIGTERM, errors.signal.SIGHUP])  # kill; the terminal closed
+def test_a_stopped_step_puts_everything_back(tmp_path, monkeypatch, sig):
     t = finished(tmp_path)
     stand_ins(monkeypatch, t)
     errors.run(t, None)
@@ -847,14 +848,14 @@ def test_a_stopped_step_puts_everything_back(tmp_path, monkeypatch):
     def stopped(*a):  # a kill in the middle: as blend_file leaves pool/ and recipes/
         (t / "recipes/trees.yaml").write_text("rewritten\n")
         (t / "pool/pool.pool.csv").write_text("x\n")
-        errors.signal.getsignal(errors.signal.SIGTERM)(15, None)
+        errors.signal.getsignal(sig)(sig, None)
 
     monkeypatch.setattr(errors, "render", stopped)
     with pytest.raises(SystemExit):
         errors.run(t, None)
-    assert ended == [("children", 15), ("exit", 143)]
+    assert ended == [("children", sig), ("exit", 128 + sig)]
     assert {p: (t / p).read_bytes() for p in before} == before and not (t / "pool/pool.pool.csv").exists()
-    assert "Error analysis: failed (stopped by signal 15)" in (t / "RESULT.md").read_text()
+    assert f"Error analysis: failed (stopped by signal {sig})" in (t / "RESULT.md").read_text()
     assert errors.signal.getsignal(errors.signal.SIGTERM) is not None
 
 
@@ -1231,3 +1232,33 @@ def test_a_background_prep_starts_holding_the_task_lock(tmp_path, monkeypatch):
     got = spawned(monkeypatch, t)
     cli.start_background(argparse.Namespace(command="prep", dir=str(t)), t, ["prep", str(t)])
     assert "`tsf prep` is already running" in got[0][0]
+
+
+@pytest.mark.parametrize("command", ["prep", "train", "batch", "errors"])
+def test_a_foreground_job_stops_its_children_when_the_terminal_closes(command, monkeypatch):
+    got = {}
+    monkeypatch.setattr(sys, "argv", ["tsf", command, "x", "--foreground"])
+    monkeypatch.setattr(cli, "sandbox_tools", lambda: None)
+    monkeypatch.setattr(cli, f"cmd_{command}", lambda a: got.update(
+        {s: cli.signal.getsignal(s) for s in (cli.signal.SIGTERM, cli.signal.SIGHUP)}))
+    old = {s: cli.signal.getsignal(s) for s in (cli.signal.SIGTERM, cli.signal.SIGHUP)}
+    try:
+        cli.main()
+    finally:
+        for s, h in old.items():
+            cli.signal.signal(s, h)
+    assert got[cli.signal.SIGTERM] is cli.stop_with_children and got[cli.signal.SIGHUP] is cli.stop_with_children
+
+
+def test_stopping_the_children_survives_a_closed_terminal(monkeypatch):
+    sent = []
+    monkeypatch.setattr(cli, "descendants", lambda pid: [111])
+    monkeypatch.setattr(cli, "alive", lambda p: not sent)
+    monkeypatch.setattr(cli.os, "kill", lambda p, s: sent.append((p, s)))
+
+    def gone(*a, **k):
+        raise OSError(5, "Input/output error")  # print to a terminal that is gone
+
+    monkeypatch.setattr("builtins.print", gone)
+    cli.stop_children(cli.signal.SIGHUP)
+    assert sent == [(111, cli.signal.SIGTERM)]
