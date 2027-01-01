@@ -890,9 +890,10 @@ def died(t: Path):
     f.unlink(missing_ok=True)
 
 
-def run(t: Path, env: Path, parallel=False) -> bool:
+def run(t: Path, env: Path, parallel=False, out=None) -> bool:
     """The step on task t; False when settings.yaml switches it off. Failed half way, or stopped (`kill`: the signal
-    tsf's own stop handler would take): everything put back (restore)."""
+    tsf's own stop handler would take): everything put back (restore). `out` (a dict) gets how many champions were
+    analysed (`analysed`, `champions`)."""
     chs = plan(t)
     if chs is None:
         print("errors: switched off (settings.yaml error_analysis: false)", flush=True)
@@ -931,7 +932,9 @@ def run(t: Path, env: Path, parallel=False) -> bool:
         main = threading.current_thread() is threading.main_thread()  # signals reach the main thread only
         prev = cli.on_stops(stop) if main else {}
         try:
-            work(t, env, chs, skill, parallel)
+            analysed = work(t, env, chs, skill, parallel)
+            if out is not None:
+                out.update(analysed=analysed, champions=len(chs))
         except BaseException as e:
             if not done:
                 put_back("stopped" if isinstance(e, KeyboardInterrupt | SystemExit) else
@@ -971,3 +974,4 @@ def work(t: Path, env: Path, chs: list, skill: Path, parallel=False):
     cli.commit(t, f"Error analysis: errors/ERRORS.md ({sum(c['analysis'] == 'accepted' for c in chs)} of {len(chs)} "
                "champions accepted)", "errors", "RESULT.md", *[k for c in chs for k in c.get("kept", [])])
     print(f"errors: {t / 'errors/ERRORS.md'}", flush=True)
+    return len(data)

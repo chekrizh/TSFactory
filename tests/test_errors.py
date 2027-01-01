@@ -321,7 +321,7 @@ def test_the_step_after_the_report_keeps_parallel(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "start_background", lambda a, where, argv=None, held=None: got.append(argv))
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=False, parallel=True))
     assert got == [["errors", str(t), "--parallel"]]
-    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False: ran.append(parallel))
+    monkeypatch.setattr(errors, "run", lambda t_, env, parallel=False, out=None: ran.append(parallel) or out.update(analysed=0, champions=0))
     monkeypatch.setattr(cli, "ensure_env", lambda: None)
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True, parallel=True))
     cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True))  # tsf batch without --parallel
@@ -1433,3 +1433,26 @@ def test_a_handed_lock_is_checked_and_not_passed_on(tmp_path, monkeypatch):
         monkeypatch.setenv(cli.LOCK_FD, str(fd))
     with cli.task_lock(t, "errors") as got:
         assert got.fileno() == fd and not os.get_inheritable(fd)  # the job's own children do not get it
+
+
+def test_the_batch_note_comes_from_the_step_not_from_errors_md_text(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    stand_ins(monkeypatch, t)
+    monkeypatch.setattr(cli, "ensure_env", lambda: None)
+    monkeypatch.setattr(errors, "render", lambda *a, **k: "# some other header\n")
+    note = cli.errors_after_report(t, argparse.Namespace(dir=str(t), foreground=True))
+    assert note == "error analysis: 2 of 2 champions analysed"
+
+
+def test_a_batch_cell_is_one_line_without_column_bars():
+    assert cli.one_cell("failed (a | b\nc)") == "failed (a \\| b c)"
+
+
+def test_a_put_back_clears_a_git_index_lock_a_stop_left(tmp_path, monkeypatch):
+    t = finished(tmp_path)
+    start = errors.git(t, "rev-parse", "HEAD").stdout.strip()
+    (t / "RESULT.md").write_text("half\n")
+    (t / ".git/index.lock").write_text("")  # a git of the step killed half way
+    errors.restore(t, start, "stopped")
+    assert not (t / ".git/index.lock").exists()
+    assert errors.git(t, "status", "--porcelain", "--untracked-files=no").stdout == ""

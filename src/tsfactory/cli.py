@@ -831,7 +831,7 @@ def cmd_train(a):
     sys.exit(1 if failed else 0)
 
 
-TASK_LOCK = ".tsf/train.lock"  # one of tsf train, report, errors at a time per task (its name: kept from before)
+TASK_LOCK = ".tsf/train.lock"  # one command that changes the task at a time (task_lock; its name: kept from before)
 
 
 @contextlib.contextmanager
@@ -1460,10 +1460,9 @@ def errors_after_report(t: Path, a, held=None):
         if getattr(a, "foreground", True):
             if held:  # the report's lock: the step takes its own
                 fcntl.flock(held, fcntl.LOCK_UN)
-            errors.run(t, ensure_env(), parallel=parallel)
-            head = next((x for x in (t / "errors/ERRORS.md").read_text().splitlines()
-                         if x.startswith("Champions analysed: ")), "")
-            return f"error analysis: {head.removeprefix('Champions analysed: ').split(',')[0]} champions analysed"
+            got = {}
+            errors.run(t, ensure_env(), parallel=parallel, out=got)
+            return f"error analysis: {got['analysed']} of {got['champions']} champions analysed"
         start_background(argparse.Namespace(command="errors", dir=a.dir), t,
                          ["errors", a.dir] + (["--parallel"] if parallel else []), held)
         return f"error analysis: in the background (`tsf status {a.dir}`)"
