@@ -850,6 +850,8 @@ def task_lock(t: Path, command: str):
             raise Failed(f"`tsf {who}` is already running in {t}; follow it with `tsf status {t}`, then run "
                          f"`tsf {command}` again") from None
         name(lk, command)
+        from tsfactory import errors
+        errors.died(t)  # an error analysis that died half way: put back before this command commits anything
         yield lk
 
 

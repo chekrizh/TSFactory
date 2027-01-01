@@ -838,10 +838,15 @@ FROM = re.compile(r"from commit ([0-9a-f]{40})")  # in RESULT.md's running line 
 def died(t: Path):
     """A step before this one that died half way (kill -9, out of memory, a restart: its STARTED file, or RESULT.md's
     running line in a copy, is still there, and the caller holds the task lock): its own files put back as they were
-    when it began (pool/ and recipes/ too). Called by `tsf errors` and `tsf report`."""
+    when it began (pool/ and recipes/ too). Called by every command that takes the task lock, as it takes it (nothing
+    is committed after a dead step before it is put back), and by `tsf report`."""
     f = t / STARTED
     if f.exists():
         s = json.loads(f.read_text())
+        last = (git(t, "show", "HEAD:RESULT.md").stdout.splitlines() or [""])[-1]
+        if git(t, "rev-parse", "HEAD").stdout.strip() != s["start"] and not last.startswith(f"{LINE_START} running"):
+            f.unlink()  # it ended (its last commit: the result, or the put-back), killed before removing its record
+            return
     else:
         lines = (t / "RESULT.md").read_text().splitlines() if (t / "RESULT.md").exists() else []
         m = FROM.search(lines[-1]) if lines and lines[-1].startswith(f"{LINE_START} running") else None
@@ -879,7 +884,6 @@ def run(t: Path, env: Path, parallel=False, out=None) -> bool:
     print(f"errors: {len(chs)} champion(s): {', '.join(c['name'] for c in chs)}", flush=True)
     with cli.task_lock(t, "errors"):
         STOPPING.clear()
-        died(t)
         cli.migrate_agents(t)  # a task made before settings.yaml agents
         skill = skill_dir()
         start = git(t, "rev-parse", "HEAD").stdout.strip()
